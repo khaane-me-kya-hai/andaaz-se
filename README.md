@@ -48,4 +48,47 @@ Open `http://localhost:3000`. Copy `.env.example` to `.env` only when needed. Ne
 
 Core algorithms and AWS integrations remain future work.
 
+## S3 media storage
+
+S3 operations are opt-in. Set `AWS_REGION` and `AWS_S3_BUCKET` in `.env`, then provide credentials through Boto3's standard provider chain, such as an AWS profile/SSO session or an attached workload role. Do not place credentials in `.env`. `AWS_S3_PRESIGNED_URL_EXPIRY_SECONDS` defaults to 900 seconds and `AWS_S3_MAX_VIDEO_UPLOAD_BYTES` defaults to 524288000 bytes (500 MiB). Uploaded objects remain private. No AWS client is created until a storage operation runs.
+
+Create the bucket separately in the configured region. Keep S3 Block Public Access enabled and Object Ownership set to bucket-owner-enforced. The application does not provision or change bucket settings.
+
+The API provides `POST /api/videos/upload-url`, which returns a presigned form POST with a content-length range condition, and `POST /api/media/download-url`, which returns a temporary GET URL for `videos/` and `evidence/` objects. Browser uploads must submit every returned `fields` entry as a multipart form field and the file as `file`. Configure bucket CORS for the exact frontend origin(s), `POST` (and `GET` if the browser reads signed objects directly), and required headers. A minimal development CORS rule is:
+
+```json
+[
+  {
+    "AllowedOrigins": ["http://localhost:3000"],
+    "AllowedMethods": ["POST", "GET"],
+    "AllowedHeaders": ["*"],
+    "ExposeHeaders": ["ETag"],
+    "MaxAgeSeconds": 3000
+  }
+]
+```
+
+Grant the application role only the object access it needs. The following is a minimal policy for generated originals, evidence, and server-side artifacts handled by the storage helpers. Replace the bucket name and narrow prefixes further when deployment paths are fixed:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject"],
+      "Resource": [
+        "arn:aws:s3:::YOUR_BUCKET/videos/*",
+        "arn:aws:s3:::YOUR_BUCKET/audio/*",
+        "arn:aws:s3:::YOUR_BUCKET/evidence/*",
+        "arn:aws:s3:::YOUR_BUCKET/intermediate/*",
+        "arn:aws:s3:::YOUR_BUCKET/recipes/*"
+      ]
+    }
+  ]
+}
+```
+
+For an optional real upload test, run the API with bucket configuration and valid local AWS credentials, request a URL using `curl` with a small MP4 filename, MIME type `video/mp4`, and exact byte count, then submit the returned URL and all returned form fields with `curl -F 'field=value'` plus `-F 'file=@sample.mp4;type=video/mp4'`. The bucket CORS rule is needed for browser-origin requests, not command-line curl. This test is optional and is not run by the automated suite.
+
 The `frontend/components/` folder records the planned interactive recipe player, original voice playback, visual progress comparison, evidence-grounded graph Q&A, and utensil calibration features. These remain unimplemented.
