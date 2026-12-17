@@ -1,0 +1,231 @@
+"""Run an uploaded video through the multimodal evidence pipeline."""
+
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
+from threading import Lock
+
+from pydantic import Field
+
+from app.processing.alignment import AlignmentResult, align_results
+from app.processing.evidence import (
+    ClarificationCandidate,
+    EvidenceRetrievalConfig,
+    EvidenceRetrievalOutcome,
+    run_adaptive_retrieval,
+)
+from app.processing.media import PreprocessingResult, VideoMetadata, preprocess_video
+from app.processing.sampling import SamplingConfig, SamplingResult, sample_timestamp_window, sample_video
+from app.processing.transcription import AudioInputError, TranscriptionResult, TranscriptionService
+from app.processing.vision import VisionAccessBlockedError, VisionAnalysisResult, VisionService
+from app.schemas import ContractModel, ProcessingJob, ProcessingJobStatus, ProcessingStage
+from app.storage.keys import VIDEO_EXTENSIONS, validate_s3_key
+from app.storage.s3 import S3Storage
+
+
+class ProcessingFailure(ContractModel):
+    stage: ProcessingStage
+    error_type: str
+    message: str
+
+
+class ProcessingOutcome(ContractModel):
+    """The evidence job result, including any usable partial evidence."""
+
+    job: ProcessingJob
+    source_key: str
+    stages: list[ProcessingStage] = Field(default_factory=list)
+    failures: list[ProcessingFailure] = Field(default_factory=list)
+    video_metadata: VideoMetadata | None = None
+    transcription: TranscriptionResult | None = None
+    vision: VisionAnalysisResult | None = None
+    alignment: AlignmentResult | None = None
+    retrieval: EvidenceRetrievalOutcome | None = None
+    unresolved: list[ClarificationCandidate] = Field(default_factory=list)
+
+
+def _advance(outcome: ProcessingOutcome, stage: ProcessingStage, progress: int) -> None:
+    status = ProcessingJobStatus.RUNNING
+    error = None
+    if stage == ProcessingStage.COMPLETED:
+        status = ProcessingJobStatus.COMPLETED
+    elif stage == ProcessingStage.FAILED:
+        status = ProcessingJobStatus.FAILED
+        error = " | ".join(f"{failure.stage.value}: {failure.message}" for failure in outcome.failures)
+    outcome.job = ProcessingJob(
+        **{
+            **outcome.job.model_dump(),
+            "stage": stage,
+            "status": status,
+            "progress_percent": progress,
+            "updated_at": max(outcome.job.updated_at, datetime.now(outcome.job.updated_at.tzinfo)),
+            "error_message": error,
+        }
+    )
+    outcome.stages.append(stage)
+
+
+def _record_failure(outcome: ProcessingOutcome, stage: ProcessingStage, error: Exception) -> None:
+    outcome.failures.append(ProcessingFailure(
+        stage=stage, error_type=type(error).__name__, message=str(error).strip() or type(error).__name__,
+    ))
+
+
+class ProcessingOrchestrator:
+    """Run the evidence job synchronously, with independent speech and vision workers."""
+
+    def __init__(
+        self,
+        *,
+        storage: S3Storage | None = None,
+        transcription: TranscriptionService | None = None,
+        vision_factory: Callable[[], VisionService] | None = None,
+        preprocess: Callable[..., PreprocessingResult] = preprocess_video,
+        sampler: Callable[..., SamplingResult] = sample_video,
+        window_sampler: Callable[..., SamplingResult] = sample_timestamp_window,
+        sampling_config: SamplingConfig | None = None,
+        retrieval_config: EvidenceRetrievalConfig | None = None,
+        workspace_root: str | Path | None = None,
+    ) -> None:
+        self._storage = storage if storage is not None else S3Storage()
+        self._transcription = transcription
+        self._vision_factory = vision_factory
+        self._preprocess = preprocess
+        self._sampler = sampler
+        self._window_sampler = window_sampler
+        self._sampling_config = sampling_config or SamplingConfig()
+        self._retrieval_config = retrieval_config or EvidenceRetrievalConfig()
+        self._workspace_root = workspace_root
+        self._in_flight: set[str] = set()
+        self._lock = Lock()
+
+    def run(self, job: ProcessingJob, source_key: str) -> ProcessingOutcome:
+        """Process a queued or failed evidence job and its private original S3 key."""
+        if job.status not in {ProcessingJobStatus.QUEUED, ProcessingJobStatus.FAILED}:
+            raise ValueError("Only queued or failed evidence jobs can be processed")
+        source = PurePosixPath(validate_s3_key(source_key))
+        if (
+            len(source.parts) != 4
+            or source.parts[:2] != ("videos", job.source_video_id)
+            or source.stem != "original"
+            or source.suffix not in VIDEO_EXTENSIONS
+        ):
+            raise ValueError("The source key must be the original upload for this source video ID")
+
+        with self._lock:
+            if job.source_video_id in self._in_flight:
+                raise ValueError("This source video already has an evidence job in progress")
+            self._in_flight.add(job.source_video_id)
+
+        outcome = ProcessingOutcome(job=job, source_key=source_key)
+        try:
+            _advance(outcome, ProcessingStage.PREPROCESSING, 10)
+            with TemporaryDirectory(prefix="andaaz-evidence-", dir=self._workspace_root) as workspace:
+                path = Path(workspace)
+                video = self._storage.download_file(source_key, path / source.name)
+                self._process(outcome, video, path)
+        except Exception as error:
+            _record_failure(outcome, outcome.job.stage, error)
+        finally:
+            with self._lock:
+                self._in_flight.remove(job.source_video_id)
+
+        if outcome.failures:
+            _advance(outcome, ProcessingStage.FAILED, outcome.job.progress_percent)
+        else:
+            _advance(outcome, ProcessingStage.COMPLETED, 100)
+        return outcome
+
+    def _initial_sampling_config(self, vision: VisionService) -> SamplingConfig:
+        cfg = self._retrieval_config
+        request_limit = min(cfg.total_inference_request_budget, vision.max_requests)
+        batches = request_limit // (vision.max_retries + 1)
+        if batches < 1:
+            raise ValueError("The inference budget cannot cover an initial batch and its configured retries")
+        # Leave room for a batch in each retrieval attempt where the cumulative budgets allow.
+        available_frames = min(cfg.total_frame_budget, vision.max_frames)
+        initial_batches = max(1, batches - cfg.max_attempts)
+        initial_frames = max(1, available_frames - cfg.max_attempts)
+        return self._sampling_config.model_copy(update={
+            "frame_budget": min(self._sampling_config.frame_budget, initial_frames, initial_batches * vision.batch_size),
+        })
+
+    def _analyze_visuals(
+        self, video: Path, source_id: str, frames_dir: Path, vision: VisionService, config: SamplingConfig,
+    ) -> tuple[SamplingResult, VisionAnalysisResult]:
+        sampling = self._sampler(video, source_id, frames_dir, config=config)
+        if sampling.source_video_id != source_id:
+            raise ValueError("Initial sampling returned a different source video ID")
+        if not sampling.frames or len(sampling.frames) > config.frame_budget:
+            raise ValueError("Initial sampling returned no frames or exceeded its frame budget")
+        result = vision.analyze_sampling_result(sampling, persist_evidence=True)
+        if result.source_video_id != source_id or result.frames_analyzed != len(sampling.frames):
+            raise ValueError("Initial vision result does not match the sampled source frames")
+        return sampling, result
+
+    def _process(self, outcome: ProcessingOutcome, video: Path, workspace: Path) -> None:
+        source_id = outcome.job.source_video_id
+        media = self._preprocess(source_id, video, workspace / "media")
+        if media.source_video_id != source_id or media.video_metadata.duration_seconds <= 0:
+            raise ValueError("Preprocessing must return metadata for the source with a positive duration")
+        outcome.video_metadata = media.video_metadata
+
+        _advance(outcome, ProcessingStage.TRANSCRIBING, 30)
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="andaaz-evidence") as workers:
+            speech = None
+            try:
+                if media.audio_path is None:
+                    raise AudioInputError("The source video has no audio stream to transcribe")
+                service = self._transcription if self._transcription is not None else TranscriptionService(storage=self._storage)
+                speech = workers.submit(service.transcribe_audio, media.audio_path, source_id)
+            except Exception as error:
+                _record_failure(outcome, ProcessingStage.TRANSCRIBING, error)
+
+            _advance(outcome, ProcessingStage.ANALYZING_VISUALS, 45)
+            try:
+                vision = self._vision_factory() if self._vision_factory is not None else VisionService(storage=self._storage)
+                config = self._initial_sampling_config(vision)
+                visual = workers.submit(self._analyze_visuals, video, source_id, workspace / "frames", vision, config)
+                sampling, outcome.vision = visual.result()
+            except Exception as error:
+                _record_failure(outcome, ProcessingStage.ANALYZING_VISUALS, error)
+            if speech is not None:
+                try:
+                    transcription = speech.result()
+                    if transcription.source_video_id != source_id:
+                        raise ValueError("Transcription returned a different source video ID")
+                    outcome.transcription = transcription
+                except Exception as error:
+                    _record_failure(outcome, ProcessingStage.TRANSCRIBING, error)
+
+        if outcome.failures:
+            return
+
+        assert outcome.transcription is not None and outcome.vision is not None
+        _advance(outcome, ProcessingStage.ALIGNING, 65)
+        outcome.alignment = align_results(outcome.transcription, outcome.vision)
+        if not outcome.alignment.aligned_events:
+            raise ValueError("The source yielded no speech or visual events to align")
+        outcome.unresolved = [
+            ClarificationCandidate(aligned_event_id=event.id, reason=assessment.rationale, evidence=assessment.evidence)
+            for event, assessment in zip(outcome.alignment.aligned_events, outcome.alignment.sufficiency, strict=True)
+            if not assessment.sufficient
+        ]
+        if not outcome.unresolved:
+            return
+
+        _advance(outcome, ProcessingStage.RETRIEVING_EVIDENCE, 80)
+        result = run_adaptive_retrieval(
+            video, workspace / "frames", media.video_metadata.duration_seconds,
+            outcome.transcription, sampling, outcome.vision, vision, alignment=outcome.alignment,
+            config=self._retrieval_config, sample_window=self._window_sampler, persist_evidence=True,
+        )
+        outcome.retrieval = result
+        outcome.alignment = result.alignment
+        outcome.vision = result.vision
+        outcome.unresolved = result.clarification_candidates
+        if result.status == "bedrock_blocked":
+            assert result.attempts[-1].error is not None
+            _record_failure(outcome, ProcessingStage.RETRIEVING_EVIDENCE, VisionAccessBlockedError(result.attempts[-1].error))

@@ -6,7 +6,7 @@ This document follows the locked backend flow in `context.txt` and `architecture
 
 1. React/Next.js presents upload and interactive recipe experiences.
 2. FastAPI issues a private S3 presigned upload policy for a source video.
-3. A future processing orchestrator resolves the stored source and runs local FFmpeg preprocessing.
+3. The processing orchestrator resolves the stored source and runs local FFmpeg preprocessing. Its runnable scope ends at the evidence handoff. [Implementation status](IMPLEMENTATION_STATUS.md#prompt-11-evidence-job)
 4. The resulting audio is transcribed in Amazon Transcribe. In parallel, the local adaptive sampler selects a sparse set of images and Bedrock vision analyzes those selected images in bounded batches.
 5. RecipeAlign aligns timestamped speech and visual/gesture events. Evidence sufficiency checks identify gaps and adaptive retrieval is limited to at most two additional evidence retrieval **attempts**. An attempt may retrieve one or more frames as selected by the retrieval component. The limit counts attempts, not total frames.
 6. The Strands extraction agent turns supported evidence into CookGraph. CookGraph uses NetworkX for ingredient state changes, action ordering, conditional and parallel steps, and evidence edges.
@@ -32,7 +32,7 @@ This document follows the locked backend flow in `context.txt` and `architecture
 | TacitVerify | Deterministic validation | Contracts present, algorithms pending |
 | Human clarification | Questions and response capture | Contracts present, workflow pending |
 | DynamoDB | Recipe/job metadata | Pending |
-| Orchestrator | End-to-end job lifecycle | Pending |
+| Orchestrator | Job stages from stored original through the evidence handoff | Implemented with AWS fakes. Upload-to-job API wiring and job persistence are pending. |
 
 ## Future product integration
 
@@ -60,7 +60,7 @@ processing.vision ──> selected SampledFrame / SamplingResult only
                    └──> optional storage.S3Storage evidence/results
 processing.evidence ──> alignment recommendations + targeted sampling + VisionService
                     └──> alignment reassessment and clarification candidates
-future orchestrator ──> media + transcription + sampling + vision + alignment + evidence + agents + graph + verification
+processing.orchestration ──> storage.S3Storage + media + transcription + sampling + vision + alignment + evidence
 ```
 
 ## Adaptive sampling design
