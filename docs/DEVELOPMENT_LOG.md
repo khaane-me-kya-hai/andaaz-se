@@ -11,7 +11,7 @@ This log records repository history available in the current `vineet` checkout. 
 | Local media preprocessing | `c147ce9` | `backend/app/processing/media/{ffmpeg,models}.py` and exports | Added `backend/tests/test_media_preprocessing.py`, including synthetic FFmpeg/FFprobe integration test; conditional skip when binaries are unavailable. |
 | S3 integration | `7ed157b` | `backend/app/storage/{keys,s3}.py`, `backend/app/api/routes/media.py`, config/router wiring, `.env.example`, `README.md` | Added `backend/tests/test_s3_storage.py` with mock AWS calls; historical pass count not available in current session. |
 | S3 environment defaults | `ac7856e` | `.env.example`, `README.md`; local `.env` remained ignored | `git check-ignore .env` verified during that change; no AWS calls. |
-| Amazon Transcribe | Commit recorded in follow-up documentation commit | `backend/app/processing/transcription/service.py`, exports, config/profile handling, mock tests, environment template and documentation | `python -m pytest backend/tests -q`: 41 passed, 1 skipped. `compileall`, `git diff --check`, `.env` ignore verified. No AWS call. |
+| Amazon Transcribe | `1f42c51` | `backend/app/processing/transcription/service.py`, exports, config/profile handling, S3 profile support, `backend/tests/test_transcription.py`, S3 profile test, `.env.example`, `README.md`, `INSTRUCTIONS.md`, and `docs/` | `python -m pytest backend/tests -q`: 41 passed, 1 skipped because FFmpeg/FFprobe are not installed in this environment. `compileall`, `git diff --check`, `.env` ignore verified. No AWS call. |
 
 ## Transcribe implementation decisions
 
@@ -27,7 +27,7 @@ This log records repository history available in the current `vineet` checkout. 
 - Automated Transcribe tests use mock clients/fake storage only.
 - Local FFmpeg integration test is not an AWS test.
 - No paid live AWS call has been made. AWS account access, IAM policies, bucket policy, regional feature availability in the account, and real transcription quality remain unverified.
-- Current full-suite result and compile/diff checks are added after final verification.
+- `1f42c51` full-suite result: 41 passed, 1 skipped. Python compile, diff whitespace, and ignored `.env` checks passed. The skip is the synthetic-media integration test because this environment has neither FFmpeg nor FFprobe.
 
 ## Pending work and limitations
 
