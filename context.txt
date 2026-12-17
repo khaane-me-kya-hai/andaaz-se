@@ -6,9 +6,10 @@ Duration: December 17–20
 AWS integration is mandatory for prizes.
 
 ## Objective
-Convert traditional Indian cooking videos into structured,
-evidence-backed, interactive recipes while preserving implicit
-cooking knowledge, gestures, visual cues and original voice.
+Preserve family cooking knowledge and guide cooks as they reproduce
+family dishes. Traditional Indian cooking videos provide evidence for
+validated living recipes that retain gestures, visual cues and original
+voice. See docs/PRODUCT_FLOW.md for the five views and full journey.
 
 ## Finalized Architecture
 

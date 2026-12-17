@@ -17,7 +17,7 @@ This document follows the locked backend flow in `context.txt` and `architecture
 
 | Component | Responsibility | Status |
 |---|---|---|
-| Next.js frontend | Upload and interactive player | Foundation landing page only |
+| Next.js frontend | Five product views, including private capture and the interactive player in CookSync | Foundation landing page only |
 | FastAPI | Health and media URL endpoints | Implemented; media endpoints are loopback-only in development with a bounded per-IP rate limit pending public authentication and ownership |
 | Shared Pydantic schemas | IDs, timestamps, provenance, recipe graph, jobs | Implemented |
 | S3 storage | Private URLs, object keys, local transfers, metadata | Implemented, mocked tests |
@@ -28,11 +28,15 @@ This document follows the locked backend flow in `context.txt` and `architecture
 | RecipeAlign | Deterministic multimodal alignment and evidence sufficiency recommendations | Implemented |
 | Adaptive evidence retrieval | Bounded targeted sampling, vision analysis, reassessment and clarification handoff | Implemented; mocked Bedrock tests only |
 | Strands extraction | Evidence-grounded extraction | Pending |
-| CookGraph | Procedural graph semantics and query support | Contracts present, algorithms pending |
+| CookGraph | Checkpoints, ingredient state transitions, preconditions, permitted, conditional and parallel transitions, timestamped evidence, and uncertainty for online tracking and graph queries | Contracts present, algorithms pending |
 | TacitVerify | Deterministic validation | Contracts present, algorithms pending |
 | Human clarification | Questions and response capture | Contracts present, workflow pending |
 | DynamoDB | Recipe/job metadata | Pending |
 | Orchestrator | End-to-end job lifecycle | Pending |
+
+## Future product integration
+
+The product views build on the validated recipe graph, DynamoDB metadata, and private S3 evidence. Recipe Studio uses the recording pipeline; CookSync consumes a validated recipe version and selectively observes a separate live session. Bounded Bedrock inference provides checkpoint observations, while deterministic tracking evaluates permitted transitions and applies user confirmations or corrections. Tracking drives adaptive playback from the original timestamped video and voice. GraphRAG retrieves authorized graph evidence and expert answers. Recipe Relay feeds proposed changes back through expert approval and TacitVerify before a new version is published. See [the product flow](PRODUCT_FLOW.md) for user-facing behavior and the consent boundaries.
 
 ## Shared data contracts
 

@@ -4,7 +4,7 @@
 Act as the implementation engineer for Andaaz Se, the TacitAI family cooking knowledge preservation and live guidance application. Video-to-recipe processing is one part of the product.
 
 ## Architecture
-The uploaded architecture diagram and context.txt define the existing backend architecture. `docs/PRODUCT_FLOW.md` locks the final product journey and application views. Preserve both when implementing future modules.
+[architecture.png](architecture.png) and [context.txt](context.txt) define the existing backend architecture. [The product flow](docs/PRODUCT_FLOW.md) locks the final journey and the acceptance criteria for future features. Preserve both when implementing future modules.
 
 Do not change, simplify, replace or remove any architectural component without explicit approval.
 
@@ -15,7 +15,8 @@ Preserve RecipeAlign, CookGraph, TacitVerify, adaptive evidence retrieval, Stran
 - The five main application views are Home, Recipe Studio, Recipe Overview, CookSync, and Recipe Relay. Follow the complete journey in `docs/PRODUCT_FLOW.md`.
 - Preserve the current backend modules and packages. Add future capabilities without removing RecipeAlign, the at-most-two-attempt adaptive evidence retrieval limit, Strands, CookGraph, TacitVerify, human clarification, or existing AWS services.
 - Future CookGraph work must represent observable cooking checkpoints, ingredient state transitions, action preconditions and permitted transitions, conditional and parallel actions, timestamped reference evidence, and uncertain or unobservable conditions. It must support online procedural state tracking.
-- CookSync must use selective camera observations, bounded Bedrock inference, deterministic state tracking, synchronized reference video playback with original voice, and user confirmation or correction. Browser camera setup must not require a microphone.
+- CookSync must use selective camera observations, bounded Bedrock inference, deterministic state tracking, adaptive reference video playback with original voice, and user confirmation or correction. Request video only for browser camera setup. Keep manual progress available when the camera is unavailable or observations are inconclusive.
+- Ground GraphRAG answers in the validated recipe version and authorized evidence. The reproduction summary must distinguish camera observations, user confirmations and corrections, and unresolved checkpoints.
 - Andaaz Translator may adapt only confirmed quantities and personal utensil mappings. Do not invent measurements, infer taste from images, or promise cooking safety.
 - Keep family recordings private by default. Require separate consent for sharing. Treat Recipe Relay improvements as proposals until an expert approves them and the recipe is revalidated before publication.
 - Implement these requirements incrementally in future prompts. This product lock is documentation and architecture guidance, not a claim that the features are implemented.
@@ -137,7 +138,8 @@ Do not redesign the finalized architecture.
 - Record failed and skipped checks accurately in documentation and the development log. Do not describe mocked AWS tests as live verification.
 
 - Any manually triggered live AWS smoke workflow must use short-lived GitHub OIDC credentials scoped to the repository and intended branch. Require a visible per-run paid-inference approval, enforce service-specific input/request limits, and never run live workflows as routine CI.
-- Record whether an AWS workflow was actually executed. Mocked tests and successful workflow-file validation do not verify live IAM, model access, service availability, or charges.- Configure each AWS service's region and identity independently when service-specific access or cross-account roles are required. Use the standard credential provider chain or temporary STS role credentials. Never add long-lived access keys to application configuration, examples, tests, or workflows.
+- Record whether an AWS workflow was actually executed. Mocked tests and successful workflow-file validation do not verify live IAM, model access, service availability, or charges.
+- Configure each AWS service's region and identity independently when service-specific access or cross-account roles are required. Use the standard credential provider chain or temporary STS role credentials. Never add long-lived access keys to application configuration, examples, tests, or workflows.
 - Record AWS access blockers verbatim and keep implementation verification mocked until an authorized live check is explicitly approved. Do not silently change model IDs or regions to work around provider access errors.
 - Keep RecipeAlign temporal and vocabulary matching deterministic. Preserve unmatched events, original speech, actual frame times, uncertain vision and word-level evidence when adding downstream components.
 - Treat RecipeAlign retrieval recommendations as data. The adaptive retrieval decision loop belongs in its own module and remains capped at two additional attempts.
