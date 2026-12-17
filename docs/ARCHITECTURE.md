@@ -25,7 +25,7 @@ This document follows the locked project flow in `context.txt` and `architecture
 | Amazon Transcribe | Batch job, Hindi/Indian English/single- and multi-language ID, cached JSON, raw word events and deterministic speech segments | Implemented, mocked tests only |
 | Adaptive sampler | Sparse, locally scored frame selection and targeted timestamp-window sampling | Implemented, deterministic local tests including FFmpeg synthetic video; no AWS calls |
 | Bedrock vision | Converse analysis of selected images as evidence-backed timestamped visual events, optional private S3 evidence/result persistence | Implemented; mocked tests only, live AWS unverified |
-| RecipeAlign | Multimodal alignment and evidence sufficiency/retrieval | Pending |
+| RecipeAlign | Deterministic multimodal alignment and evidence sufficiency recommendations | Implemented; retrieval decision loop pending |
 | Strands extraction | Evidence-grounded extraction | Pending |
 | CookGraph | Procedural graph semantics and query support | Contracts present, algorithms pending |
 | TacitVerify | Deterministic validation | Contracts present, algorithms pending |
@@ -94,3 +94,8 @@ Successful batches are written to a local content/configuration cache before the
 Public entry points are `VisionService.analyze_frame(frame)`, `VisionService.analyze_sampling_result(result)`, and `VisionService.analyze_evidence_window(result)`. The last method consumes the result of a caller-requested sampler window and does not decide whether to retrieve more evidence.
 
 Live-access status: the user reported `ValidationException: Operation not allowed` from Amazon Bedrock. This is recorded as an AWS-side access blocker. No live calls were made to diagnose it. The code surfaces this response with guidance to verify account/model access, model/region compatibility, and applicable cross-account policies. It does not change models or retry the validation error. All current verification is mocked and does not establish live AWS access.
+## RecipeAlign implementation
+
+`processing.alignment` consumes `TranscriptionResult` and `VisionAnalysisResult`, or direct shared event lists. Segmented speech drives alignment and word events add original provenance. A chronological forward window compares intervals within a two-second default tolerance. Semantic terms gate matches. Connected speech/vision pairs form one-to-many and many-to-one `AlignedEvent` components. Unmatched events remain separate. Rejected pairs distinguish unknown terms from contradictions. The module produces deterministic sufficiency assessments and retrieval recommendations without performing retrieval. CookGraph, TacitVerify and the two-attempt retrieval loop remain separate future components.
+
+The score is `(0.35 × temporal + 0.45 × semantic + 0.20 × evidence quality) × (0.6 + 0.4 × minimum source confidence)`, with missing source confidence treated as a neutral 0.5. A match requires compatible semantics, semantic score at least 0.25 and final score at least 0.48. These scores rank deterministic evidence matches and are not calibrated probabilities. Bedrock live access is still blocked by `ValidationException: Operation not allowed`, so RecipeAlign integration uses synthetic contracts.

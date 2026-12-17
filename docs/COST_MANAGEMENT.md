@@ -58,3 +58,6 @@ Successful local cache hits require no Bedrock call. When the explicit `persist_
 
 A 30-frame pass bounds image inputs to 30 selected frames rather than dense video frames. It does not establish a fixed monetary saving because Converse image tokenization, request batching, text tokens and any later targeted evidence attempts affect cost. Track `request_count`, `input_tokens`, and `output_tokens` returned by the service. No live cost or AWS behavior was verified during implementation.
 The current live access blocker, `ValidationException: Operation not allowed`, was reported by the operator. No model fallback or alternate region is attempted automatically. The implementation continuation uses mocked responses only and incurs no AWS inference or STS charges. Cross-account STS configuration is tested with a fake client and does not establish real trust or permissions.
+## RecipeAlign resource use
+
+RecipeAlign performs local interval and vocabulary comparisons. It makes no AWS or model requests and stores no extra media. Its time window limits comparisons on long videos. Recommendations are data only. A future retrieval component decides whether to use either of the two allowed additional attempts. Uncertain quantity claims require clarification instead of a model call or invented measurement. Bedrock live access remains blocked.
