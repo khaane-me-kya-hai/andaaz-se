@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "andaaz-se-api"
+version = "0.1.0"
+description = "API foundation for evidence-backed interactive cooking recipes"
+requires-python = ">=3.11"
+dependencies = [
+  "boto3>=1.35,<2",
+  "fastapi>=0.115,<1",
+  "networkx>=3.4,<4",
+  "opencv-python-headless>=4.10,<5",
+  "pydantic>=2.9,<3",
+  "pydantic-settings>=2.6,<3",
+  "strands-agents>=1.70,<2",
+  "uvicorn[standard]>=0.32,<1",
+]
+
+[project.optional-dependencies]
+test = ["httpx>=0.27,<1", "pytest>=8,<9"]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
