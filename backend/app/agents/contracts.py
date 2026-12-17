@@ -62,13 +62,16 @@ class ExtractionConfig(ContractModel):
     cache_entries: int = Field(default=16, ge=0, le=64)
 
 
+ExtractionStatus = Literal[
+    "draft", "partial", "insufficient_evidence", "invalid_evidence", "input_limit",
+    "invalid_output", "bedrock_blocked", "model_unavailable",
+]
+
+
 class ExtractionOutcome(ContractModel):
     job_id: ContractId
     source_video_id: ContractId
-    status: Literal[
-        "draft", "partial", "insufficient_evidence", "invalid_evidence", "input_limit",
-        "invalid_output", "bedrock_blocked", "model_unavailable",
-    ]
+    status: ExtractionStatus
     claims: list[ExtractedClaim] = Field(default_factory=list)
     evidence: list[EvidenceReference] = Field(default_factory=list)
     aligned_events: list[AlignedEvent] = Field(default_factory=list)
