@@ -72,7 +72,7 @@ Transcribe uses the profile and `AWS_REGION` from application configuration. Hin
 
 Implemented and locally tested are the shared data contracts, FFmpeg metadata/audio/requested-frame preprocessing, private S3 helpers and URL endpoints, Amazon Transcribe batch orchestration, adaptive frame sampling, and Bedrock vision over selected frames. Bedrock requests use Converse, configurable Nova Lite, ordered small batches, strict local Pydantic validation, actual sampler timestamps, bounded retries/requests, and cache successful batches. Evidence persistence is opt-in. Media URL endpoints currently accept loopback clients only in development, are rate-limited, and fail closed outside development until public authentication/ownership is implemented. AWS integrations are tested with mocks. No paid live Transcribe or Bedrock request was run, so live AWS configuration is not marked verified.
 
-RecipeAlign, extraction agents, CookGraph algorithms, TacitVerify algorithms, clarification workflows, DynamoDB integration, processing orchestration, and interactive recipe playback remain pending. See [docs/DEVELOPMENT_LOG.md](docs/DEVELOPMENT_LOG.md).
+Extraction agents, CookGraph algorithms, TacitVerify algorithms, clarification workflows, DynamoDB integration, processing orchestration, and interactive recipe playback remain pending. See [docs/DEVELOPMENT_LOG.md](docs/DEVELOPMENT_LOG.md).
 
 ## TacitBench dataset workflow
 
@@ -96,3 +96,6 @@ The script writes an actual local JSON report under `.cache/transcription-smoke-
 - [Development log](docs/DEVELOPMENT_LOG.md)
 
 The reported live Bedrock response `ValidationException: Operation not allowed` is an AWS access blocker. The implementation remains available for mocked local tests. It does not switch models or retry this validation failure automatically. No paid AWS request is used in automated tests. See [AWS_SETUP.md](docs/AWS_SETUP.md) for independent Bedrock authentication and blocker checks.
+## RecipeAlign
+
+`app.processing.alignment` deterministically joins segmented speech with selected visual events. It keeps raw word evidence, original narration, actual frame timestamps, unmatched events, uncertainty and rejected semantic pairings. Hindi, common Hinglish and English terms are recognized through a small local vocabulary. The output includes evidence sufficiency decisions and suggested time windows for future retrieval. No retrieval or AWS request occurs here. The complete backend suite passed 97 tests with FFmpeg available. Bedrock live access remains blocked by `ValidationException: Operation not allowed`.

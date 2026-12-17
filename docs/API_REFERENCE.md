@@ -162,3 +162,17 @@ Errors are `VisionInputError`, `VisionResponseError`, `VisionRequestLimitError`,
 Bedrock uses `AWS_BEDROCK_REGION` and `AWS_BEDROCK_MODEL_ID`, independently of `AWS_REGION`. Authentication can use `AWS_BEDROCK_PROFILE`, the standard Boto3 provider chain (including an attached or OIDC role), or an optional `AWS_BEDROCK_ROLE_ARN` assumed from that source identity. `AWS_BEDROCK_ROLE_EXTERNAL_ID` and `AWS_BEDROCK_ROLE_SESSION_NAME` configure cross-account STS access. STS credentials are temporary, held only by the in-memory Boto3 session, and never logged or written to disk. No access-key settings are defined. There is no automatic model fallback.
 
 `VisionAccessBlockedError` identifies the specific Bedrock `ValidationException` message `Operation not allowed`. Automated tests mock this response. The current live AWS blocker is recorded as `ValidationException: Operation not allowed`, and no live call has been made during this continuation.
+### `app.processing.alignment`
+
+```python
+align_events(source_video_id, speech_events, visual_events, *, word_events=(), observations=(), config=None) -> AlignmentResult
+align_results(transcription: TranscriptionResult, vision: VisionAnalysisResult, *, config=None) -> AlignmentResult
+assess_evidence_sufficiency(result, *, speech_events, visual_events, observations=(), config=None, additional_attempts_used=0) -> tuple[list[EvidenceSufficiencyResult], list[RetrievalRecommendation]]
+reassess_after_evidence(result, *, speech_events, visual_events, word_events=(), observations=(), additional_attempts_used=1, config=None) -> AlignmentResult
+interval_overlap(a_start, a_end, b_start, b_end) -> float
+interval_distance(a_start, a_end, b_start, b_end) -> float
+```
+
+`AlignmentConfig` defaults to a two-second temporal tolerance, 0.35 temporal weight, 0.45 semantic weight, 0.20 evidence weight, 0.25 minimum semantic score, 0.48 final match threshold, and two-second retrieval window padding. Weights must total one. `AlignmentResult` contains aligned events, match explanations, rejected semantic pairs, unmatched IDs, sufficiency results and retrieval recommendations. Recommendations include target event ID, reason, missing type, window and priority. The assessor enforces the existing maximum of two additional attempts. It never retrieves evidence itself.
+
+For example, narrated “Stir the onions” from 1–2 seconds and a sampled “A hand stirs onions” frame at 3 seconds align under the default tolerance. An overlapping spoon observation remains unmatched because temporal proximity alone does not establish semantic support. Original speech and frame references are retained.
