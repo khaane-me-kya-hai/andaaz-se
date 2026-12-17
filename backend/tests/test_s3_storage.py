@@ -10,6 +10,7 @@ from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 
 from app.api.routes.media import get_s3_storage
+from app.core.config import Settings
 from app.main import app
 from app.storage.keys import (
     generate_evidence_frame_key,
@@ -106,7 +107,13 @@ def test_s3_client_is_created_lazily_without_credentials_arguments(monkeypatch: 
     session.client = created
     session_factory = Mock(return_value=session)
     monkeypatch.setattr(s3_module.boto3, "Session", session_factory)
-    storage = make_storage()
+    storage = S3Storage(
+        bucket_name="test-bucket",
+        region_name="us-west-2",
+        url_expiration_seconds=300,
+        max_video_upload_bytes=1_000,
+        config=Settings(aws_profile="andaaz-se", aws_region="us-west-2"),
+    )
     created.assert_not_called()
     client.generate_presigned_post.return_value = {"url": "u", "fields": {}}
     storage.generate_presigned_video_post("v1", "dish.mp4", "video/mp4", 10)
