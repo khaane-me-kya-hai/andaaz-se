@@ -125,3 +125,6 @@ Do not redesign the finalized architecture.
 - Before reporting completion, run all available checks in the execution environment. Do not require the user to run local PowerShell, Python, FFmpeg, or backend test commands.
 - Attempt to install FFmpeg and FFprobe in the execution environment when they are missing and installation is permitted. If installation is blocked, report the exact test skipped and why, and ensure CI installs the tools.
 - Record failed and skipped checks accurately in documentation and the development log. Do not describe mocked AWS tests as live verification.
+
+- Any manually triggered live AWS smoke workflow must use short-lived GitHub OIDC credentials scoped to the repository and intended branch. Require a visible per-run paid-inference approval, enforce service-specific input/request limits, and never run live workflows as routine CI.
+- Record whether an AWS workflow was actually executed. Mocked tests and successful workflow-file validation do not verify live IAM, model access, service availability, or charges.

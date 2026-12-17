@@ -167,3 +167,78 @@ datasets/tacitbench-manifest.csv  tracked header-only metadata template
 - Unsupported media/codec errors: use the existing FFmpeg path to produce the expected 16 kHz mono, 16-bit PCM WAV.
 - Media endpoint `403`/`503`: expected for remote callers or non-development `APP_ENV`. Public authentication/ownership is not implemented.
 - Media endpoint `429`: local loopback request rate is capped at 30 per minute per process. Wait for the `Retry-After` interval.
+
+## 5. Amazon Bedrock vision and GitHub OIDC smoke role
+
+Normal tests mock AWS. The vision service defaults to Amazon Nova Lite (`amazon.nova-lite-v1:0`) in `ap-southeast-2` and calls the Bedrock Runtime Converse API. No model call is made just by importing the module. Check the current [Nova Lite model card and regional support](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-lite.html). In the AWS Console, switch to **Asia Pacific (Sydney) ap-southeast-2**, open **Amazon Bedrock → Model access** (or the current model access page), locate **Amazon Nova Lite**, and confirm the account is allowed to invoke it. Model availability and account approval can differ by region.
+
+### Create the GitHub OIDC provider and role
+
+1. In the AWS Console, open **IAM → Identity providers**. If `token.actions.githubusercontent.com` is absent, add an OpenID Connect provider with provider URL `https://token.actions.githubusercontent.com` and audience `sts.amazonaws.com`.
+2. Open **IAM → Roles → Create role → Web identity**. Choose the GitHub provider and audience. Give the role a clear name such as `AndaazSeBedrockVisionSmoke`.
+3. Before saving, edit the trust policy so only this repository's `vineet` branch can assume it. Replace `ACCOUNT_ID` with the account number. The common GitHub subject format is shown below. Verify the subject format used by this repository because GitHub can use immutable owner/repository IDs for newer repositories or opt-in configurations. GitHub recommends an exact `sub` condition rather than a wildcard. [GitHub OIDC for AWS](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws).
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": {"Federated": "arn:aws:iam::ACCOUNT_ID:oidc-provider/token.actions.githubusercontent.com"},
+    "Action": "sts:AssumeRoleWithWebIdentity",
+    "Condition": {"StringEquals": {
+      "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+      "token.actions.githubusercontent.com:sub": "repo:khaane-me-kya-hai/andaaz-se:ref:refs/heads/vineet"
+    }}
+  }]
+}
+```
+
+4. Attach this least-privilege permissions policy to that role. It can read an existing original video and invoke only the configured Nova Lite foundation model. The live smoke does not upload media or persist results.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::andaaz-se-hackathon-first-s3-bucket/videos/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "bedrock:InvokeModel",
+      "Resource": "arn:aws:bedrock:ap-southeast-2::foundation-model/amazon.nova-lite-v1:0"
+    }
+  ]
+}
+```
+
+The implementation calls Converse, which IAM authorizes through `bedrock:InvokeModel`. Do not add S3 write permissions for the smoke role. `HeadObject` is authorized by `s3:GetObject`, it is not a separate IAM action. Keep public access blocked and do not add ACL grants.
+
+5. In GitHub, open **Settings → Secrets and variables → Actions → Variables** for this repository. Add `AWS_BEDROCK_SMOKE_ROLE_ARN` with the role ARN. Optional variables `AWS_REGION` and `AWS_S3_BUCKET` can override the documented defaults. Do not store access keys. The workflow requests a short-lived OIDC token only when manually dispatched from `vineet` with the paid-inference approval checkbox selected. The IAM trust condition independently limits the branch.
+6. Only after explicitly deciding to incur the inference cost, open **Actions → Bedrock vision smoke test → Run workflow**, select branch `vineet`, enter an existing key under `videos/`, confirm the paid inference checkbox, and start the run. The script checks the S3 object size against `AWS_S3_MAX_VIDEO_UPLOAD_BYTES` (100 MiB by default), downloads only that object, samples at most five selected frames, performs bounded inference and saves a short-lived report artifact. Do not run it as part of routine CI. This task does not execute the workflow.
+
+If the account uses a permissions boundary, organization policy, or KMS encryption, the administrator must also allow the corresponding `sts:AssumeRoleWithWebIdentity`, S3 decrypt/read, and Bedrock invoke operations through those controls. Never broaden this smoke role to `AdministratorAccess`.
+For a separate runtime that explicitly opts into `persist_evidence=True`, add only the following object and cache-miss permissions. Do not attach them to the five-frame smoke role unless evidence uploads are separately approved.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject"],
+      "Resource": [
+        "arn:aws:s3:::andaaz-se-hackathon-first-s3-bucket/evidence/*",
+        "arn:aws:s3:::andaaz-se-hackathon-first-s3-bucket/intermediate/*"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::andaaz-se-hackathon-first-s3-bucket",
+      "Condition": {"StringLike": {"s3:prefix": ["evidence/*", "intermediate/*"]}}
+    }
+  ]
+}
+```

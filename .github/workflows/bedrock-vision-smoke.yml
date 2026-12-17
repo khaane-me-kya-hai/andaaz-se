@@ -1,0 +1,83 @@
+name: Bedrock vision smoke test
+
+on:
+  workflow_dispatch:
+    inputs:
+      s3_key:
+        description: Existing private S3 original key under videos/
+        required: true
+        type: string
+      approve_paid_inference:
+        description: I approve S3 download and paid Bedrock inference for at most five frames
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  smoke:
+    if: github.ref == 'refs/heads/vineet' && inputs.approve_paid_inference == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: vineet
+
+      - name: Validate explicit approval and input
+        env:
+          APPROVED: ${{ inputs.approve_paid_inference }}
+          S3_KEY: ${{ inputs.s3_key }}
+        run: |
+          test "$APPROVED" = "true"
+          case "$S3_KEY" in videos/*) ;; *) echo "s3_key must begin videos/"; exit 1;; esac
+          case "/$S3_KEY/" in */../*) echo "s3_key cannot contain traversal segments"; exit 1;; esac
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install FFmpeg and FFprobe
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ffmpeg
+          ffmpeg -version
+          ffprobe -version
+
+      - name: Install application dependencies
+        run: python -m pip install -e "./backend[test]"
+
+      - name: Obtain short-lived AWS role credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_BEDROCK_SMOKE_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
+          role-session-name: AndaazSeBedrockVisionSmoke
+
+      - name: Run approved five-frame smoke test
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
+          AWS_S3_BUCKET: ${{ vars.AWS_S3_BUCKET || 'andaaz-se-hackathon-first-s3-bucket' }}
+          AWS_BEDROCK_MODEL_ID: amazon.nova-lite-v1:0
+          S3_KEY: ${{ inputs.s3_key }}
+        run: >-
+          python scripts/bedrock_vision_smoke.py
+          --s3-key "$S3_KEY"
+          --video-id "github-vision-smoke"
+          --allow-aws
+          --approve-paid-inference
+          --report .cache/bedrock-vision-smoke-report.json
+
+      - name: Upload smoke report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bedrock-vision-smoke-report
+          path: .cache/bedrock-vision-smoke-report.json
+          if-no-files-found: ignore
+          retention-days: 7
