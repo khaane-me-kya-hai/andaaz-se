@@ -50,7 +50,7 @@ Core algorithms and AWS integrations remain future work.
 
 ## S3 media storage
 
-S3 operations are opt-in. Set `AWS_REGION` and `AWS_S3_BUCKET` in `.env`, then provide credentials through Boto3's standard provider chain, such as an AWS profile/SSO session or an attached workload role. Do not place credentials in `.env`. `AWS_S3_PRESIGNED_URL_EXPIRY_SECONDS` defaults to 900 seconds and `AWS_S3_MAX_VIDEO_UPLOAD_BYTES` defaults to 524288000 bytes (500 MiB). Uploaded objects remain private. No AWS client is created until a storage operation runs.
+S3 operations use the configured bucket in `ap-southeast-2`. The root `.env.example` contains the hackathon bucket name, a 900-second presigned URL expiry, and a 104857600-byte (100 MiB) upload limit. Copy it to `.env` for local configuration, then provide credentials through Boto3's standard provider chain, such as an AWS profile/SSO session or an attached workload role. Never put credentials in `.env`. Uploaded objects remain private. No AWS client is created until a storage operation runs.
 
 Create the bucket separately in the configured region. Keep S3 Block Public Access enabled and Object Ownership set to bucket-owner-enforced. The application does not provision or change bucket settings.
 
