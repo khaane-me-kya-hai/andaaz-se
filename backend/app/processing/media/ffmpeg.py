@@ -61,6 +61,8 @@ def _run(
             check=False,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_seconds,
             shell=False,
         )
@@ -414,7 +416,9 @@ def _extract_one_frame(
                 raise MediaProcessingError(
                     f"FFmpeg returned no decoded frame timestamp for {timestamp_seconds:g}s"
                 )
-            actual_seconds = float(matches[-1])
+            # showinfo observes decoded frames before the output frame limit is applied.
+            # The image written by -frames:v 1 is the first logged frame in this pass.
+            actual_seconds = float(matches[0])
             if actual_seconds < 0 and actual_seconds > -1e-6:
                 actual_seconds = 0.0
             if actual_seconds + 1e-6 < timestamp_seconds:

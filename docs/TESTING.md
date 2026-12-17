@@ -28,6 +28,35 @@ git check-ignore .env
 
 The final command should print `.env`.
 
+## Adaptive sampler checks
+
+`backend/tests/test_sampling.py` covers histogram/hash scoring, deterministic hard-budget selection, temporal anchors, near-duplicate suppression, bounded candidate analysis, result cache hits, shared evidence references, targeted windows, and a synthetic variable-frame-rate video. The synthetic integration test generates and removes its video under pytest's temporary directory. It never opens TacitBench files or uses AWS.
+
+CI installs FFmpeg/FFprobe with `sudo apt-get install --yes ffmpeg` on Ubuntu and runs:
+
+```yaml
+python -m pip install -e "./backend[test]"
+python -m pytest backend/tests -q
+python -m compileall -q backend/app backend/tests scripts
+cd frontend; npm ci; npm run build
+```
+
+The workflow is `.github/workflows/ci.yml`, triggered by pushes to `vineet` and pull requests targeting `vineet`. It does not receive AWS credentials and tests do not contact AWS. The local WinGet install used for the current verification is:
+
+```powershell
+winget install --id Gyan.FFmpeg.Shared --exact --source winget --silent --accept-package-agreements --accept-source-agreements
+Get-Command ffmpeg
+Get-Command ffprobe
+ffmpeg -version
+ffprobe -version
+```
+
+## Adaptive sampling statistics
+
+On the current 4-second synthetic variable-frame-rate fixture, using a 0.4-second candidate interval and a 5-frame budget, the sampler analyzed 11 candidates and selected 5 frames. Its returned statistics showed a 3.9-second probed duration, 2 endpoint/baseline frames, 0 potential scene transitions, 0 near-duplicate suppressions, mean selected importance 0.177, and a cache miss on the first pass. Requested timestamps were 0.0, 1.2, 2.4, 2.8, and 3.9 seconds, with actual decoded timestamps 0.0, 1.2, 2.4, 2.8, and 3.8 seconds. A 1–2 second targeted window at 0.25-second density selected 3 frames at 1.25, 1.75, and 2.0 seconds while excluding the requested 1.0-second timestamp. These are observations from the encoded fixture, not expected counts or offsets for cooking videos.
+
+For the verified execution in this repository, `python -m pytest backend/tests -q --basetemp .pytest-tmp` reported 66 passed with FFmpeg 9.1 and FFprobe 9.1 installed. `python -m compileall -q backend/app backend/tests scripts`, `git diff --check`, and ignored-file checks for `.env` and `.pytest-tmp` passed. A clean `npm ci --no-audit --no-fund` followed by `npm run build` completed successfully. Re-run after changes because fixture and test counts can evolve.
+
 ## FFmpeg installation and verification
 
 On Windows with WinGet available, inspect and install the Gyan shared FFmpeg build from the WinGet community source:
@@ -72,4 +101,4 @@ Both opt-ins are required for paid transcription; `--allow-aws` alone downloads/
 
 ## Skipped tests and limitations
 
-The synthetic FFmpeg integration test is conditionally skipped when FFmpeg or FFprobe is absent. All Transcribe unit tests are mock-only. Live IAM permissions, regional job quotas, bucket policy, transcription quality, and charges have not been verified.
+The synthetic media tests skip when FFmpeg or FFprobe is absent locally. CI installs both tools, so an unexpected skip there should be investigated. All Transcribe unit tests are mock-only. Live IAM permissions, regional job quotas, bucket policy, transcription quality, and charges have not been verified. Adaptive sampling tests are local and make no Bedrock calls.

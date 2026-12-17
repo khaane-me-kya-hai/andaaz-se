@@ -15,11 +15,21 @@ The finalized flow is Next.js → FastAPI → private S3 upload → processing o
 - `backend/app/storage/` lazy S3 client, transfer and key helpers
 - `backend/app/processing/media/` local FFmpeg/FFprobe preprocessing
 - `backend/app/processing/transcription/` S3-backed Amazon Transcribe batch integration
-- `backend/app/processing/{alignment,evidence,graph,orchestration,sampling,verification,vision,clarification}/` planned architecture modules
+- `backend/app/processing/sampling/` local OpenCV importance scoring and budgeted FFmpeg frame extraction
+- `backend/app/processing/{alignment,evidence,graph,orchestration,verification,vision,clarification}/` remaining planned architecture modules
 - `backend/tests/` deterministic unit tests and optional local FFmpeg synthetic-media test
 - `datasets/tacitbench-manifest.csv` empty metadata template for an operator-managed dataset
 - `scripts/transcribe_smoke.py` dry-run-first, explicit-opt-in local/S3 smoke tool
+- `.github/workflows/ci.yml` backend, media integration, compilation, and frontend build checks
 - `docs/` architecture, setup, API, cost, development and testing references
+
+## Adaptive frame sampling
+
+`app.processing.sampling.sample_video()` uses one sequential low-resolution OpenCV pass to score frame changes, grayscale-histogram differences, and optical-flow magnitude. It preserves beginning/end context and evenly spaced temporal anchors, then fills remaining slots with informative candidates while suppressing near-duplicates. FFmpeg extracts only the chosen timestamps and supplies each actual decoded presentation timestamp. The default hard budget is 30 images per video. `sample_timestamp_window()` exposes the same selection for future evidence retrieval without implementing its decision loop. Low-level metrics indicate visual change only. They do not label ingredients, actions, or gestures. See [the API reference](docs/API_REFERENCE.md) and [architecture notes](docs/ARCHITECTURE.md) for configuration and output fields.
+
+The sampler has no AWS or Bedrock client and makes no network calls. It caches selection metadata by source-content hash, window, exclusions, output location, and sampling configuration. The expected vision cost reduction comes from sending at most the selected frame budget instead of dense video frames. Actual savings depend on the future vision model, image resolution, video duration, and retrieval requests. Sampling statistics include candidate/selected counts, visual-change statistics, budget, interval, and cache status.
+
+GitHub Actions runs backend tests with FFmpeg/FFprobe installed, Python compilation, and a frontend production build on pushes to `vineet` and pull requests targeting it. Tests use no AWS credentials or live AWS calls.
 
 ## Prerequisites
 

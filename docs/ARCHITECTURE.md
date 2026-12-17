@@ -7,7 +7,7 @@ This document follows the locked project flow in `context.txt` and `architecture
 1. React/Next.js presents upload and interactive recipe experiences.
 2. FastAPI issues a private S3 presigned upload policy for a source video.
 3. A future processing orchestrator resolves the stored source and runs local FFmpeg preprocessing.
-4. The resulting audio is transcribed in Amazon Transcribe. In parallel, adaptive frame sampling will select images for Bedrock vision analysis.
+4. The resulting audio is transcribed in Amazon Transcribe. In parallel, the local adaptive sampler selects a sparse set of images for the future Bedrock vision analysis.
 5. RecipeAlign aligns timestamped speech and visual/gesture events. Evidence sufficiency checks identify gaps and adaptive retrieval is limited to at most two additional evidence retrieval **attempts**. An attempt may retrieve one or more frames as selected by the retrieval component. The limit counts attempts, not total frames.
 6. The Strands extraction agent turns supported evidence into CookGraph. CookGraph uses NetworkX for ingredient state changes, action ordering, conditional and parallel steps, and evidence edges.
 7. TacitVerify performs deterministic support and contradiction checks. Human clarification resolves unresolved details.
@@ -23,7 +23,8 @@ This document follows the locked project flow in `context.txt` and `architecture
 | S3 storage | Private URLs, object keys, local transfers, metadata | Implemented, mocked tests |
 | FFmpeg/FFprobe | Metadata, synchronized 16 kHz mono PCM WAV, requested frames and near-EOF last-frame fallback | Implemented; synthetic integration test requires local binaries |
 | Amazon Transcribe | Batch job, Hindi/Indian English/single- and multi-language ID, cached JSON, raw word events and deterministic speech segments | Implemented, mocked tests only |
-| Adaptive sampler / Bedrock vision | Sparse frame selection and visual events | Pending |
+| Adaptive sampler | Sparse, locally scored frame selection and targeted timestamp-window sampling | Implemented, deterministic local tests including FFmpeg synthetic video; no AWS calls |
+| Bedrock vision | Interpret selected images as timestamped visual events | Pending |
 | RecipeAlign | Multimodal alignment and evidence sufficiency/retrieval | Pending |
 | Strands extraction | Evidence-grounded extraction | Pending |
 | CookGraph | Procedural graph semantics and query support | Contracts present, algorithms pending |
@@ -46,8 +47,20 @@ processing.transcription ──> processing.media (video entry point)
                          ├──> Boto3 Transcribe (lazy client)
                          └──> schemas.SpeechEvent / EvidenceReference
 scripts/transcribe_smoke.py ──> processing.media + storage + processing.transcription
-future orchestrator ──> media + transcription + sampling + alignment + agents + graph + verification
+processing.sampling ──> OpenCV sequential candidate analysis
+                    └──> processing.media.extract_frames (FFmpeg, selected timestamps only)
+future orchestrator ──> media + transcription + sampling + vision + alignment + agents + graph + verification
 ```
+
+## Adaptive sampling design
+
+`backend/app/processing/sampling/` performs one sequential OpenCV decode pass at a bounded candidate interval. Frames are resized to a small analysis surface and are not written to disk during analysis. Its deterministic low-level score combines normalized grayscale pixel differences (35%), histogram differences (35%), and optical-flow magnitude (30%). A short-history comparison helps reveal gradual visual changes. Large histogram or combined changes are flagged as potential scene transitions. These are image-change signals only and do not identify food, actions, or gestures.
+
+Selection preserves the beginning and final requested context and reserves evenly spaced temporal anchors based on `baseline_fraction`. Remaining budget favors high scores. Perceptual difference hashes and timestamp separation suppress redundant scored candidates. Baseline anchors and endpoint context may intentionally retain visually similar frames so static periods still have temporal coverage. A final timestamp request is made at the end boundary when the last decoded frame precedes container duration. FFmpeg's existing extraction helper returns the actual decoded timestamp, including its near-EOF fallback.
+
+Candidate analysis is streamed with only a few small grayscale arrays resident. The number of analysis candidates is capped by `max_candidates` (default 1,800). Selected image count is hard-limited by `frame_budget` (default 30, maximum 300). Targeted-window analysis seeks OpenCV to the requested start time when the decoder supports seeking, so a short late-video window avoids decoding the entire preceding timeline. Selection cache identity includes source content hash, configuration, time window, exclusions, and output directory. FFmpeg continues to cache image artifacts by source hash and extraction parameters. A future retrieval component can call the timestamp-window function with narrower intervals, a smaller budget, and earlier frame IDs/timestamps to exclude. The sampler does not decide whether retrieval should run and does not implement Bedrock.
+
+Results contain each source video ID, requested and actual seconds, local frame path, stable content/timestamp-derived frame ID, bounded importance score, and selection reason. `SamplingStatistics` reports duration, requested/effective intervals, candidate and selected counts, budget, temporal-anchor count, potential scene-change count, suppressed near duplicates, mean selected score, analysis window, and cache status. Frames expose conversion to the shared `EvidenceReference` contract.
 
 Transcribe WAV keys are based on video ID and content hash. Transcription output keys and job names are derived from audio content hash, language mode/options, and region. Cached output is checked before uploading audio or submitting a paid job. The output JSON is stored in the configured S3 bucket. Audio is validated as uncompressed mono 16-bit PCM WAV at 16 kHz and is limited to 300 seconds by default before AWS calls. Smoke tooling lowers that cap to 60 seconds. `word_events` preserve raw word timestamps and `speech_events` group deterministically at sentence punctuation or pauses greater than one second. Segment confidence remains unknown rather than averaging word confidence. Clients are created on first operation using the same injected `AWS_REGION` and `AWS_PROFILE` settings and Boto3 credential provider behavior.
 
