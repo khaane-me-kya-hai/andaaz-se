@@ -1,7 +1,7 @@
-"""Amazon Transcribe integration point for timestamped speech events."""
 """Amazon Transcribe integration."""
 
 from .service import (
+    AudioDurationLimitError,
     AudioInputError,
     TranscriptionError,
     TranscriptionJobFailedError,
@@ -15,6 +15,7 @@ from .service import (
 
 __all__ = [
     "AudioInputError",
+    "AudioDurationLimitError",
     "TranscriptionError",
     "TranscriptionJobFailedError",
     "TranscriptionResult",

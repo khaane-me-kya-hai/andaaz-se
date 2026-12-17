@@ -30,18 +30,45 @@ The final command should print `.env`.
 
 ## FFmpeg installation and verification
 
-Install an FFmpeg Windows build through an approved source, add its `bin` directory to `PATH`, open a new PowerShell window, and run:
+On Windows with WinGet available, inspect and install the Gyan shared FFmpeg build from the WinGet community source:
 
 ```powershell
+winget show --id Gyan.FFmpeg.Shared --exact
+winget install --id Gyan.FFmpeg.Shared --exact --source winget
+```
+
+Expected output ends with a successful install status. Close and reopen PowerShell so the updated PATH is loaded. Verify both binaries:
+
+```powershell
+Get-Command ffmpeg
+Get-Command ffprobe
 ffmpeg -version
 ffprobe -version
 ```
 
-Both print version/build information. `backend/tests/test_media_preprocessing.py` creates a short synthetic video and tests metadata, audio, and selected frame preprocessing when both binaries are available. No user media is required for the test.
+`Get-Command` prints each executable path and both version commands print build information. The WinGet package is published as [`Gyan.FFmpeg.Shared`](https://github.com/microsoft/winget-pkgs/tree/master/manifests/g/Gyan/FFmpeg/Shared); check the package source and license before installing. If WinGet is unavailable, use the Windows build link from [ffmpeg.org/download](https://ffmpeg.org/download.html), extract the archive, add its `bin` folder to the user PATH, then open a fresh terminal. `backend/tests/test_media_preprocessing.py` creates a synthetic variable-frame-rate video with offset audio and tests metadata, timestamps, near-EOF fallback, audio, and requested frames when both binaries are available. No TacitBench media is used for that test.
 
 ## Optional AWS smoke test
 
-Do not run during ordinary automated tests. First verify profile identity and S3 access as described in [AWS setup](AWS_SETUP.md). For an AWS billing-controlled test, select an existing local video with at most 60 seconds of audio, then call `transcribe_video(video_path, source_video_id, output_dir, language="auto")` from a short local Python script with the repo-root `.env` loaded. Expected output is a `TranscriptionResult` with an S3 audio key, JSON result key, selected language if detected, and timestamped speech events. Repeat with the same file/settings to check `cache_hit=True` and no second job. This real AWS behavior is currently unverified. Never include keys, tokens, or signed URLs in logs or documentation.
+Dry-run a local TacitBench item first. It uses FFmpeg only, produces a JSON report, and makes no AWS calls:
+
+```powershell
+python scripts/transcribe_smoke.py --video-path "C:\data\TacitBench\dish.mp4" --video-id dish-001 --report ".cache\dish-001-report.json"
+```
+
+Expected report status is `dry_run_succeeded`, with actual probed video metadata and extracted WAV format/duration. Audio longer than 60 seconds fails before AWS. To explicitly permit S3 access and separately a paid Transcribe job, run:
+
+```powershell
+python scripts/transcribe_smoke.py --video-path "C:\data\TacitBench\dish.mp4" --video-id dish-001 --language auto --allow-aws --allow-paid-transcription --report ".cache\dish-001-report.json"
+```
+
+For an already uploaded original use its exact object key:
+
+```powershell
+python scripts/transcribe_smoke.py --s3-key "videos/dish-001/unique/original.mp4" --video-id dish-001 --language auto-multi --allow-aws --allow-paid-transcription --report ".cache\dish-001-report.json"
+```
+
+Both opt-ins are required for paid transcription; `--allow-aws` alone downloads/validates an S3 input and uploads its extracted audio but does not start a paid job. The script writes a local JSON result report. A successful paid report has status `transcription_succeeded`, S3 keys, cache status, word timestamps, segmented speech events, and source evidence. Repeat only if a fresh paid run is intended. AWS smoke tests are not run by this repository suite and remain unverified. Never include keys, tokens, credentials, or signed URLs in shared logs.
 
 ## Skipped tests and limitations
 

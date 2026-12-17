@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     aws_s3_max_video_upload_bytes: int = Field(default=524_288_000, ge=1)
     aws_transcribe_poll_interval_seconds: float = Field(default=5, gt=0)
     aws_transcribe_timeout_seconds: float = Field(default=900, gt=0)
+    aws_transcribe_max_audio_duration_seconds: float = Field(default=300, gt=0)
     aws_dynamodb_table: str | None = None
     aws_bedrock_model_id: str | None = None
 

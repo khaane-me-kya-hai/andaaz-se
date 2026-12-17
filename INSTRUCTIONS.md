@@ -47,6 +47,11 @@ Before preparing a Codex task:
 - Respect existing schemas and interfaces.
 - Do not overwrite collaborators' work.
 - Never expose AWS credentials or secrets.
+- Never move, delete, or recursively upload operator-managed TacitBench media.
+- Keep media URL APIs loopback-only in development until authentication and object ownership are implemented.
+- Require separate explicit opt-ins for AWS S3 operations and paid Transcribe jobs; cap smoke transcription at 60 seconds.
+- Validate media content and canonical WAV format/duration before any paid service call.
+- Keep raw word-level evidence/timestamps and label unknown language as unknown.
 
 ## Codex prompt requirements
 Every Codex implementation prompt must specify:

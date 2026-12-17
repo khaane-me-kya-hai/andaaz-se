@@ -1,9 +1,13 @@
 """S3-backed media URL endpoints."""
 
+import ipaddress
+import threading
+import time
+from collections import deque
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.storage.s3 import (
@@ -16,8 +20,43 @@ from app.storage.s3 import (
     get_s3_storage,
 )
 from app.schemas import ContractId
+from app.core.config import settings
 
 router = APIRouter(tags=["media"])
+_MEDIA_RATE_LIMIT = 30
+_MEDIA_RATE_WINDOW_SECONDS = 60.0
+_rate_lock = threading.Lock()
+_request_times: dict[str, deque[float]] = {}
+
+
+def require_local_development_access(request: Request) -> None:
+    """Fail closed outside local development and bound requests by loopback IP."""
+    if settings.app_env.lower() != "development":
+        raise HTTPException(
+            status_code=503,
+            detail="Media URL APIs are disabled until public authentication is configured",
+        )
+    host = request.client.host if request.client is not None else ""
+    try:
+        is_loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        is_loopback = False
+    if not is_loopback:
+        raise HTTPException(status_code=403, detail="Media URL APIs are limited to loopback clients")
+
+    now = time.monotonic()
+    with _rate_lock:
+        times = _request_times.setdefault(host, deque())
+        while times and now - times[0] >= _MEDIA_RATE_WINDOW_SECONDS:
+            times.popleft()
+        if len(times) >= _MEDIA_RATE_LIMIT:
+            retry_after = max(1, int(_MEDIA_RATE_WINDOW_SECONDS - (now - times[0])))
+            raise HTTPException(
+                status_code=429,
+                detail="Media URL request rate limit exceeded",
+                headers={"Retry-After": str(retry_after)},
+            )
+        times.append(now)
 
 
 class VideoUploadUrlRequest(BaseModel):
@@ -57,6 +96,7 @@ def _raise_storage_http_error(exc: S3StorageError) -> None:
 def create_video_upload_url(
     request: VideoUploadUrlRequest,
     storage: S3Storage = Depends(get_s3_storage),
+    _: None = Depends(require_local_development_access),
 ) -> dict[str, Any]:
     """Create a size-limited presigned POST for a private original video."""
     source_video_id = ContractId(str(uuid4()))
@@ -87,6 +127,7 @@ def create_video_upload_url(
 def create_media_download_url(
     request: MediaDownloadUrlRequest,
     storage: S3Storage = Depends(get_s3_storage),
+    _: None = Depends(require_local_development_access),
 ) -> dict[str, Any]:
     """Presign downloads for original media and evidence objects only."""
     if not request.object_key.startswith(("videos/", "evidence/")):
