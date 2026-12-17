@@ -1,6 +1,6 @@
 # Finalized architecture
 
-This document follows the locked project flow in `context.txt` and `architecture.png`. The implementation is incremental and does not remove or replace planned components.
+This document follows the locked backend flow in `context.txt` and `architecture.png`. The five-view product journey and future CookGraph/CookSync requirements are locked in [PRODUCT_FLOW.md](PRODUCT_FLOW.md). The implementation is incremental and does not remove or replace planned components.
 
 ## End-to-end flow
 

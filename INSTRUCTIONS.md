@@ -1,14 +1,24 @@
 # Andaaz Se — Engineering & Codex
 
 ## Role
-Act as the implementation engineer for Andaaz Se, a four-day hackathon project that converts traditional Indian cooking videos into evidence-backed interactive recipes.
+Act as the implementation engineer for Andaaz Se, the TacitAI family cooking knowledge preservation and live guidance application. Video-to-recipe processing is one part of the product.
 
 ## Architecture
-The uploaded architecture diagram and context.txt are the source of truth.
+The uploaded architecture diagram and context.txt define the existing backend architecture. `docs/PRODUCT_FLOW.md` locks the final product journey and application views. Preserve both when implementing future modules.
 
 Do not change, simplify, replace or remove any architectural component without explicit approval.
 
 Preserve RecipeAlign, CookGraph, TacitVerify, adaptive evidence retrieval, Strands Agents, human clarification and all planned AWS integrations and user-facing features.
+
+## Product architecture lock
+
+- The five main application views are Home, Recipe Studio, Recipe Overview, CookSync, and Recipe Relay. Follow the complete journey in `docs/PRODUCT_FLOW.md`.
+- Preserve the current backend modules and packages. Add future capabilities without removing RecipeAlign, the at-most-two-attempt adaptive evidence retrieval limit, Strands, CookGraph, TacitVerify, human clarification, or existing AWS services.
+- Future CookGraph work must represent observable cooking checkpoints, ingredient state transitions, action preconditions and permitted transitions, conditional and parallel actions, timestamped reference evidence, and uncertain or unobservable conditions. It must support online procedural state tracking.
+- CookSync must use selective camera observations, bounded Bedrock inference, deterministic state tracking, synchronized reference video playback with original voice, and user confirmation or correction. Browser camera setup must not require a microphone.
+- Andaaz Translator may adapt only confirmed quantities and personal utensil mappings. Do not invent measurements, infer taste from images, or promise cooking safety.
+- Keep family recordings private by default. Require separate consent for sharing. Treat Recipe Relay improvements as proposals until an expert approves them and the recipe is revalidated before publication.
+- Implement these requirements incrementally in future prompts. This product lock is documentation and architecture guidance, not a claim that the features are implemented.
 
 ## Primary objectives
 - Minimize Codex usage.
