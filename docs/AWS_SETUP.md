@@ -21,7 +21,7 @@ AWS calls are optional for local tests. This repository does not create buckets,
 ]
 ```
 
-5. Do not make the bucket public. The API returns short-lived signed requests and the Transcribe output is stored under `transcriptions/`.
+5. Do not make the bucket public. The API returns short-lived signed requests and the Transcribe output is stored under `transcriptions/`. Current media URL APIs are deliberately restricted to local loopback development until public authentication/ownership is implemented.
 
 ## 2. IAM permissions
 
@@ -42,7 +42,9 @@ Application identity policy for S3 objects and Transcribe batch APIs:
         "arn:aws:s3:::andaaz-se-hackathon-first-s3-bucket/videos/*",
         "arn:aws:s3:::andaaz-se-hackathon-first-s3-bucket/audio/*",
         "arn:aws:s3:::andaaz-se-hackathon-first-s3-bucket/evidence/*",
-        "arn:aws:s3:::andaaz-se-hackathon-first-s3-bucket/transcriptions/*"
+        "arn:aws:s3:::andaaz-se-hackathon-first-s3-bucket/intermediate/*",
+        "arn:aws:s3:::andaaz-se-hackathon-first-s3-bucket/transcriptions/*",
+        "arn:aws:s3:::andaaz-se-hackathon-first-s3-bucket/recipes/*"
       ]
     },
     {
@@ -59,7 +61,7 @@ Application identity policy for S3 objects and Transcribe batch APIs:
 }
 ```
 
-The job request does not enable deferred execution, so it does not pass `JobExecutionSettings.DataAccessRoleArn`. The calling identity must have the S3 input/output permissions and the bucket policy must permit the job to use the selected output location. If your account's bucket policy or cross-account setup requires a Transcribe service role, have the administrator configure that role and bucket policy. Do not add deferred execution until a role ARN is configured. S3 bucket/list actions are not needed by application code for these operations. [Transcribe job output permissions](https://docs.aws.amazon.com/transcribe/latest/APIReference/API_StartTranscriptionJob.html).
+The job request does not enable deferred execution, so it does not pass `JobExecutionSettings.DataAccessRoleArn`. The calling identity must have the S3 input/output permissions and the bucket policy must permit the job to use the selected output location. If your account's bucket policy or cross-account setup requires a Transcribe service role, have the administrator configure that role and bucket policy. Do not add deferred execution until a role ARN is configured. The application uses `HeadObject` for existence checks, so its bucket-level `s3:ListBucket` permission is included below. [Transcribe job output permissions](https://docs.aws.amazon.com/transcribe/latest/APIReference/API_StartTranscriptionJob.html).
 
 The application uses `HeadObject` to determine whether deterministic cache objects already exist. S3 returns an unambiguous missing-object response to identities with `s3:ListBucket`; without it, a missing object can appear as `403` and prevent first-time uploads/cache misses. The bucket-level statement above grants this check. The optional `head-bucket` diagnostic command also uses `s3:ListBucket`.
 
@@ -91,7 +93,40 @@ aws s3api head-bucket --bucket andaaz-se-hackathon-first-s3-bucket --region ap-s
 
 Success returns no response text and exit code 0. `403` indicates missing bucket access or a bucket/identity policy restriction. `404` or `NoSuchBucket` indicates a wrong bucket or region/account. `ExpiredToken` means run `aws sso login --profile andaaz-se` again.
 
-## 5. Amazon Transcribe configuration
+## 5. Upload a single file manually or through the application
+
+### Manual operator upload
+
+This is a direct, non-presigned upload by the configured CLI identity. It does not use the application's upload size policy. Choose one permitted file, check its size and permission/license, and use a unique key:
+
+```powershell
+$VideoPath = "C:\data\TacitBench\dish.mp4"
+$Video = Get-Item -LiteralPath $VideoPath
+$ObjectKey = "videos/manual/$($Video.Name)"
+aws s3 cp $Video.FullName "s3://andaaz-se-hackathon-first-s3-bucket/$ObjectKey" --region ap-southeast-2 --profile andaaz-se
+aws s3api head-object --bucket andaaz-se-hackathon-first-s3-bucket --key $ObjectKey --region ap-southeast-2 --profile andaaz-se
+```
+
+Expected `aws s3 cp` output ends in `upload: ... to s3://...`. `head-object` prints JSON with content length/type and metadata. Keep the object private. Before any processing, download the object and use FFprobe/media preprocessing to validate actual content. Do not use a recursive `aws s3 cp` for the dataset.
+
+### Application upload (local development only)
+
+Run `uvicorn app.main:app --app-dir backend --reload` with root `.env`. The API media routes are intentionally loopback-only and disabled outside `APP_ENV=development` until authentication and object ownership checks exist. The root endpoint accepts a declared length and returns a presigned POST with an enforced length range. PowerShell request example:
+
+```powershell
+$VideoPath = "C:\data\TacitBench\dish.mp4"
+$Video = Get-Item -LiteralPath $VideoPath
+$Payload = @{ filename = $Video.Name; content_type = "video/mp4"; file_size_bytes = $Video.Length } | ConvertTo-Json
+$Upload = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/videos/upload-url" -ContentType "application/json" -Body $Payload
+$FormArgs = @()
+$Upload.fields.PSObject.Properties | ForEach-Object { $FormArgs += @("-F", "$($_.Name)=$($_.Value)") }
+$FormArgs += @("-F", "file=@$($Video.FullName);type=video/mp4", $Upload.url)
+& curl.exe @FormArgs
+```
+
+Expected API response has `source_video_id`, `object_key`, `url`, `fields`, and `expires_in_seconds`. A successful form upload returns HTTP `204`. This endpoint is a development workflow. A future authenticated orchestrator must independently verify object existence, actual length, MIME/container, and FFprobe readability before processing.
+
+## 6. Amazon Transcribe configuration
 
 The integration uses batch transcription from S3. The selected region is `ap-southeast-2`. AWS lists that region for batch Transcribe. Indian English (`en-IN`) and Hindi (`hi-IN`) are supported batch languages. Automatic identification is configured with these two language choices. Verify AWS feature/region availability before use. [Regions](https://docs.aws.amazon.com/transcribe/latest/dg/), [supported languages](https://docs.aws.amazon.com/transcribe/latest/dg/supported-languages.html), [batch language identification](https://docs.aws.amazon.com/transcribe/latest/dg/lang-id-batch.html).
 
@@ -105,9 +140,21 @@ AWS_PROFILE=andaaz-se
 AWS_S3_BUCKET=andaaz-se-hackathon-first-s3-bucket
 AWS_TRANSCRIBE_POLL_INTERVAL_SECONDS=5
 AWS_TRANSCRIBE_TIMEOUT_SECONDS=900
+AWS_TRANSCRIBE_MAX_AUDIO_DURATION_SECONDS=300
 ```
 
 The `transcribe_video()` entry point locally extracts a synchronized WAV through FFmpeg, uploads the audio, and then uses Transcribe. For the first live application test, use media with no more than 60 seconds of audio. Live jobs incur charges and have not been executed as part of repository tests.
+
+## 7. TacitBench data handling
+
+Keep the existing `TacitBench` directory in place. The repository accepts any local path. Add one manifest row to `datasets/tacitbench-manifest.csv` per approved video. `filename` may be a path relative to the dataset folder; `duration` is seconds. Record permission/license and intended use before a real AWS upload. The helper never uploads a folder automatically. Dataset file examples:
+
+```text
+TacitBench/                   existing local raw videos (ignored by Git)
+datasets/tacitbench-manifest.csv  tracked header-only metadata template
+.cache/smoke-media/           generated local WAV/cache (ignored)
+.cache/transcription-smoke-report.json local run report (ignored)
+```
 
 ## Expected errors
 
@@ -118,3 +165,5 @@ The `transcribe_video()` entry point locally extracts a synchronized WAV through
 - `LimitExceededException` or throttling: account concurrency/rate quotas are reached. The client retries transient throttles and reports persistent errors; avoid resubmission loops.
 - `TranscriptionTimeoutError`: bounded polling expired. Inspect Transcribe job status in the selected region before a manual retry.
 - Unsupported media/codec errors: use the existing FFmpeg path to produce the expected 16 kHz mono, 16-bit PCM WAV.
+- Media endpoint `403`/`503`: expected for remote callers or non-development `APP_ENV`. Public authentication/ownership is not implemented.
+- Media endpoint `429`: local loopback request rate is capped at 30 per minute per process. Wait for the `Retry-After` interval.

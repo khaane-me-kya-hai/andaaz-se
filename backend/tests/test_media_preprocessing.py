@@ -221,6 +221,58 @@ def test_frame_request_validation_and_failed_outputs_are_cleaned(tmp_path: Path)
     assert list((tmp_path / "output" / ".cache").glob("*.jpg")) == []
 
 
+def test_near_end_falls_back_to_last_decoded_vfr_frame_and_caches_pts(tmp_path: Path) -> None:
+    source = tmp_path / "vfr.mp4"
+    source.write_bytes(b"variable frame-rate source")
+    metadata = _metadata()
+    calls: list[list[str]] = []
+
+    def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        Path(command[-1]).write_bytes(b"last-frame")
+        if "-sseof" in command:
+            return _completed(
+                command,
+                stderr=(
+                    "[Parsed_showinfo_0] pts_time:1.600000\n"
+                    "[Parsed_showinfo_0] pts_time:1.800000\n"
+                ),
+            )
+        return _completed(command, stderr="")
+
+    with patch("app.processing.media.ffmpeg.probe_video", return_value=metadata), patch(
+        "app.processing.media.ffmpeg._resolve_binary", return_value="ffmpeg"
+    ), patch("app.processing.media.ffmpeg.subprocess.run", side_effect=fake_run):
+        frame = extract_frame(source, 1.99, tmp_path / "output", max_width=160)
+        cached = extract_frame(source, 1.99, tmp_path / "output", max_width=160)
+
+    assert frame.actual_seconds == pytest.approx(1.8)
+    assert cached.actual_seconds == pytest.approx(1.8)
+    assert frame.path == cached.path
+    assert len(calls) == 2
+    assert "-ss" in calls[0]
+    assert calls[1][calls[1].index("-sseof") + 1] == "-1"
+    assert "reverse" in calls[1][calls[1].index("-vf") + 1]
+
+
+def test_frame_fallback_is_not_used_for_interior_timestamp(tmp_path: Path) -> None:
+    source = tmp_path / "vfr.mp4"
+    source.write_bytes(b"variable frame-rate source")
+    calls: list[list[str]] = []
+
+    def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        return _completed(command, stderr="")
+
+    with patch("app.processing.media.ffmpeg.probe_video", return_value=_metadata()), patch(
+        "app.processing.media.ffmpeg._resolve_binary", return_value="ffmpeg"
+    ), patch("app.processing.media.ffmpeg.subprocess.run", side_effect=fake_run), pytest.raises(
+        MediaProcessingError, match="no decoded frame timestamp"
+    ):
+        extract_frame(source, 0.5, tmp_path / "output")
+    assert len(calls) == 1
+
+
 @pytest.mark.skipif(
     shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
     reason="FFmpeg and FFprobe are required for the synthetic media integration test",
@@ -251,6 +303,10 @@ def test_synthetic_video_preprocessing_integration(tmp_path: Path) -> None:
             "0:v:0",
             "-map",
             "1:a:0",
+            "-vf",
+            "select='not(mod(n,3))'",
+            "-fps_mode",
+            "vfr",
             "-c:v",
             "mpeg4",
             "-c:a",
@@ -319,3 +375,14 @@ def test_synthetic_video_preprocessing_integration(tmp_path: Path) -> None:
     assert result.source_video_id == "synthetic-video"
     assert result.original_video_path == str(source.resolve())
     assert len(result.generated_artifact_paths) == 3
+
+    last_requested = result.video_metadata.duration_seconds - 0.01
+    last_frame = extract_frame(
+        source,
+        last_requested,
+        tmp_path / "artifacts",
+        max_width=160,
+        max_height=120,
+    )
+    assert last_frame.actual_seconds < last_frame.requested_seconds
+    assert last_frame.actual_seconds < result.video_metadata.duration_seconds

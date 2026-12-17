@@ -4,7 +4,7 @@ Andaaz Se converts traditional Indian cooking videos into evidence-backed, inter
 
 ## Architecture overview
 
-The finalized flow is Next.js → FastAPI → private S3 upload → processing orchestrator → FFmpeg preprocessing. Audio proceeds through Amazon Transcribe while sampled frames proceed through visual analysis. RecipeAlign aligns the evidence, adaptive retrieval can request at most two further frames, Strands Agents extract a procedural graph, CookGraph represents action dependencies, TacitVerify checks support and contradictions, and people clarify unresolved details. Validated recipe metadata is planned for DynamoDB while media and evidence remain in S3. The architecture is preserved in [context.txt](context.txt) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The finalized flow is Next.js → FastAPI → private S3 upload → processing orchestrator → FFmpeg preprocessing. Audio proceeds through Amazon Transcribe while sampled frames proceed through visual analysis. RecipeAlign aligns the evidence, adaptive retrieval allows at most two additional evidence retrieval **attempts**, Strands Agents extract a procedural graph, CookGraph represents action dependencies, TacitVerify checks support and contradictions, and people clarify unresolved details. The limit is on attempts, not on frames per attempt. Validated recipe metadata is planned for DynamoDB while media and evidence remain in S3. The architecture is preserved in [context.txt](context.txt) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Repository structure
 
@@ -17,6 +17,8 @@ The finalized flow is Next.js → FastAPI → private S3 upload → processing o
 - `backend/app/processing/transcription/` S3-backed Amazon Transcribe batch integration
 - `backend/app/processing/{alignment,evidence,graph,orchestration,sampling,verification,vision,clarification}/` planned architecture modules
 - `backend/tests/` deterministic unit tests and optional local FFmpeg synthetic-media test
+- `datasets/tacitbench-manifest.csv` empty metadata template for an operator-managed dataset
+- `scripts/transcribe_smoke.py` dry-run-first, explicit-opt-in local/S3 smoke tool
 - `docs/` architecture, setup, API, cost, development and testing references
 
 ## Prerequisites
@@ -31,7 +33,7 @@ The finalized flow is Next.js → FastAPI → private S3 upload → processing o
 From the repository root in PowerShell:
 
 ```powershell
-Copy-Item .env.example .env
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".\backend[test]"
@@ -50,15 +52,27 @@ Open `http://localhost:3000`. Backend tests run from the root with `python -m py
 
 ## Environment configuration
 
-Root `.env.example` contains non-secret local settings, the configured region and bucket, the named AWS profile `andaaz-se`, S3 upload/URL settings, and Transcribe polling bounds. `.env` is git-ignored. Never put access keys or other credentials in either file. Configure the named profile with AWS IAM Identity Center and the AWS CLI. See [docs/AWS_SETUP.md](docs/AWS_SETUP.md) for console, IAM, CLI, and S3 verification steps.
+Root `.env.example` contains non-secret local settings, the configured region and bucket, the named AWS profile `andaaz-se`, S3 upload/URL settings, and Transcribe polling and audio-duration limits. The development transcription cap defaults to 300 seconds. `.env` is git-ignored. Never put access keys or other credentials in either file. Configure the named profile with AWS IAM Identity Center and the AWS CLI. See [docs/AWS_SETUP.md](docs/AWS_SETUP.md) for console, IAM, CLI, and S3 verification steps.
 
 Transcribe uses the profile and `AWS_REGION` from application configuration. Hindi (`hi-IN`), Indian English (`en-IN`), and automatic identification restricted to those languages are supported by this integration. AWS documents `hi-IN`/`en-IN` batch transcription and language identification, and lists `ap-southeast-2` for batch service use. Check current regional feature support before live use. [Supported languages](https://docs.aws.amazon.com/transcribe/latest/dg/supported-languages.html), [language identification](https://docs.aws.amazon.com/transcribe/latest/dg/lang-id-batch.html), [service regions](https://docs.aws.amazon.com/transcribe/latest/dg/).
 
 ## Current implementation status
 
-Implemented and locally tested are the shared data contracts, FFmpeg metadata/audio/requested-frame preprocessing, private S3 helpers and URL endpoints, and Amazon Transcribe batch orchestration. Transcribe supports content/settings caching, bounded polling, deterministic job names, timestamped SpeechEvents, and evidence links to the S3 audio. AWS integration is tested with mocks. No paid live transcription was run, so live AWS configuration is not marked verified.
+Implemented and locally tested are the shared data contracts, FFmpeg metadata/audio/requested-frame preprocessing, private S3 helpers and URL endpoints, and Amazon Transcribe batch orchestration. Frame requests near EOF fall back to the last decoded frame and retain its decoded PTS. Transcribe validates 16 kHz mono PCM WAV and enforces the configured 300-second default before S3 or Transcribe calls. It supports fixed Hindi/Indian English, automatic single- and optional multi-language identification, deterministic word events and sentence/pause segments, bounded polling, and cached results. Media URL endpoints currently accept loopback clients only in development, are rate-limited, and fail closed outside development until public authentication/ownership is implemented. AWS integration is tested with mocks. No paid live transcription was run, so live AWS configuration is not marked verified.
 
 Adaptive sampling, Bedrock vision, RecipeAlign, extraction agents, CookGraph algorithms, TacitVerify algorithms, clarification workflows, DynamoDB integration, processing orchestration, and interactive recipe playback remain pending. See [docs/DEVELOPMENT_LOG.md](docs/DEVELOPMENT_LOG.md).
+
+## TacitBench dataset workflow
+
+Keep the original TacitBench directory and videos where they are. Pass any absolute local folder/file path to the smoke script. Fill `datasets/tacitbench-manifest.csv` with one row per video and only use media you have permission to process. Raw videos and generated artifacts are Git-ignored. The script never walks or uploads a whole dataset.
+
+Dry-run one local file (FFmpeg only, no AWS):
+
+```powershell
+python scripts/transcribe_smoke.py --video-path "C:\data\TacitBench\dish.mp4" --video-id dish-001
+```
+
+The script writes an actual local JSON report under `.cache/transcription-smoke-report.json` by default. To explicitly allow S3 and separately a paid Transcribe job, add both `--allow-aws --allow-paid-transcription`. The paid smoke test refuses audio longer than 60 seconds. Exact commands and S3-key mode are in [docs/TESTING.md](docs/TESTING.md).
 
 ## Documentation
 

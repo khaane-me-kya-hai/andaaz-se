@@ -7,6 +7,7 @@ import json
 import math
 import tempfile
 import time
+import wave
 from pathlib import Path
 from typing import Any, Callable, Literal
 
@@ -24,7 +25,12 @@ from app.schemas import (
     SpeechEvent,
 )
 from app.storage.keys import generate_transcription_audio_key
-from app.storage.s3 import S3ConfigurationError, S3Storage, S3StorageError, get_s3_storage
+from app.storage.s3 import (
+    S3ConfigurationError,
+    S3Storage,
+    S3StorageError,
+    get_s3_storage,
+)
 
 
 class TranscriptionError(RuntimeError):
@@ -33,6 +39,10 @@ class TranscriptionError(RuntimeError):
 
 class AudioInputError(TranscriptionError):
     """The extracted transcription audio is unavailable or invalid."""
+
+
+class AudioDurationLimitError(AudioInputError):
+    """Audio exceeded the configured maximum duration."""
 
 
 class TranscriptionJobFailedError(TranscriptionError):
@@ -47,8 +57,10 @@ class TranscriptionResultError(TranscriptionError):
     """The stored AWS transcription result could not be interpreted."""
 
 
-TranscriptionLanguage = Literal["auto", "hi-IN", "en-IN"]
+TranscriptionLanguage = Literal["auto", "auto-multi", "hi-IN", "en-IN"]
 _CACHE_VERSION = 1
+_LANGUAGE_OPTIONS = ("hi-IN", "en-IN")
+_SEGMENT_MAX_GAP_SECONDS = 1.0
 _TRANSIENT_CODES = {
     "Throttling",
     "ThrottlingException",
@@ -62,11 +74,12 @@ _TRANSIENT_CODES = {
 class TranscriptionResult(ContractModel):
     source_video_id: ContractId
     audio_sha256: str
-    language: str
+    language: str | None
     job_name: str
     audio_s3_key: str
     result_s3_key: str
     cache_hit: bool
+    word_events: list[SpeechEvent] = Field(default_factory=list)
     speech_events: list[SpeechEvent] = Field(default_factory=list)
 
 
@@ -86,11 +99,13 @@ def _cache_identity(
     language: TranscriptionLanguage,
     region_name: str,
 ) -> str:
+    language_options = list(_LANGUAGE_OPTIONS) if language in {"auto", "auto-multi"} else []
     payload = json.dumps(
         {
             "schema": _CACHE_VERSION,
             "audio_sha256": audio_sha256,
             "language": language,
+            "language_options": language_options,
             "region": region_name,
         },
         sort_keys=True,
@@ -131,13 +146,19 @@ class TranscriptionService:
         storage: S3Storage | None = None,
         transcribe_client: Any | None = None,
         config: Settings | None = None,
+        max_audio_duration_seconds: float | None = None,
         poll_interval_seconds: float | None = None,
         timeout_seconds: float | None = None,
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.config = config or settings
-        self.storage = storage or get_s3_storage()
+        if storage is not None:
+            self.storage = storage
+        elif config is None:
+            self.storage = get_s3_storage()
+        else:
+            self.storage = S3Storage(config=self.config)
         self._transcribe_client = transcribe_client
         self.poll_interval_seconds = (
             poll_interval_seconds
@@ -149,10 +170,19 @@ class TranscriptionService:
             if timeout_seconds is not None
             else self.config.aws_transcribe_timeout_seconds
         )
+        configured_limit = self.config.aws_transcribe_max_audio_duration_seconds
+        requested_limit = (
+            max_audio_duration_seconds
+            if max_audio_duration_seconds is not None
+            else configured_limit
+        )
+        self.max_audio_duration_seconds = min(requested_limit, configured_limit)
         if not math.isfinite(self.poll_interval_seconds) or self.poll_interval_seconds <= 0:
             raise ValueError("poll_interval_seconds must be a positive finite number")
         if not math.isfinite(self.timeout_seconds) or self.timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be a positive finite number")
+        if not math.isfinite(self.max_audio_duration_seconds) or self.max_audio_duration_seconds <= 0:
+            raise ValueError("max_audio_duration_seconds must be a positive finite number")
         self._sleep = sleep
         self._monotonic = monotonic
 
@@ -189,16 +219,20 @@ class TranscriptionService:
 
     def _submit_or_reuse(self, request: dict[str, Any], job_name: str) -> dict[str, Any]:
         client = self._client()
+
+        def get_existing_job() -> dict[str, Any]:
+            try:
+                return client.get_transcription_job(TranscriptionJobName=job_name)
+            except (BotoCoreError, ClientError) as lookup_exc:
+                raise _as_transcription_error("existing job lookup", lookup_exc) from lookup_exc
+
         try:
             return client.start_transcription_job(**request)
         except ClientError as exc:
             code = _client_error_code(exc)
             if code == "ConflictException":
                 # A deterministic name means an earlier run already submitted this exact job.
-                try:
-                    return client.get_transcription_job(TranscriptionJobName=job_name)
-                except (BotoCoreError, ClientError) as lookup_exc:
-                    raise _as_transcription_error("existing job lookup", lookup_exc) from lookup_exc
+                return get_existing_job()
             if code not in _TRANSIENT_CODES:
                 raise _as_transcription_error("job submission", exc) from exc
 
@@ -212,7 +246,10 @@ class TranscriptionService:
                 try:
                     return client.start_transcription_job(**request)
                 except ClientError as retry_exc:
-                    if _client_error_code(retry_exc) not in _TRANSIENT_CODES:
+                    retry_code = _client_error_code(retry_exc)
+                    if retry_code == "ConflictException":
+                        return get_existing_job()
+                    if retry_code not in _TRANSIENT_CODES:
                         raise _as_transcription_error("job submission", retry_exc) from retry_exc
                     delay = min(delay * 2, 8.0)
                 except BotoCoreError as retry_exc:
@@ -259,16 +296,22 @@ class TranscriptionService:
         *,
         source_video_id: ContractId,
         audio_sha256: str,
-        language: str,
+        language: str | None,
         audio_uri: str,
     ) -> list[SpeechEvent]:
         results = payload.get("results")
         items = results.get("items") if isinstance(results, dict) else None
         if not isinstance(items, list):
             raise TranscriptionResultError("Transcription JSON has no timestamped results.items")
-        resolved_language = (
-            results.get("language_code") if isinstance(results.get("language_code"), str) else language
+        language_codes = results.get("language_codes")
+        has_multiple_detected_languages = (
+            language == "auto-multi"
+            and isinstance(language_codes, list)
+            and len(language_codes) > 1
         )
+        resolved_language = None if has_multiple_detected_languages else results.get("language_code")
+        if not isinstance(resolved_language, str):
+            resolved_language = language
         words: list[dict[str, Any]] = []
         for item in items:
             if not isinstance(item, dict):
@@ -300,7 +343,17 @@ class TranscriptionService:
                 confidence = None
             if confidence is not None and (not math.isfinite(confidence) or not 0 <= confidence <= 1):
                 confidence = None
-            words.append({"text": content, "excerpt": content, "start": start, "end": end, "confidence": confidence})
+            item_language = item.get("language_code")
+            words.append(
+                {
+                    "text": content,
+                    "excerpt": content,
+                    "start": start,
+                    "end": end,
+                    "confidence": confidence,
+                    "language": item_language if isinstance(item_language, str) else resolved_language,
+                }
+            )
 
         events: list[SpeechEvent] = []
         for index, word in enumerate(words):
@@ -320,12 +373,133 @@ class TranscriptionService:
                     start_seconds=word["start"],
                     end_seconds=word["end"],
                     original_text=word["text"],
-                    language=resolved_language,
+                    language=word["language"],
                     confidence=word["confidence"],
                     evidence=[evidence],
                 )
             )
         return events
+
+    @staticmethod
+    def _speech_segments(
+        words: list[SpeechEvent], *, source_video_id: ContractId, audio_sha256: str
+    ) -> list[SpeechEvent]:
+        """Group raw words by sentence punctuation or a pause over one second."""
+        groups: list[list[SpeechEvent]] = []
+        current: list[SpeechEvent] = []
+        for word in words:
+            if current and word.start_seconds - current[-1].end_seconds > _SEGMENT_MAX_GAP_SECONDS:
+                groups.append(current)
+                current = []
+            current.append(word)
+            if word.original_text.rstrip().endswith((".", "?", "!", "।", "॥")):
+                groups.append(current)
+                current = []
+        if current:
+            groups.append(current)
+
+        segments: list[SpeechEvent] = []
+        for index, group in enumerate(groups):
+            segment_id = f"{source_video_id}:transcribe:{audio_sha256[:12]}:segment:{index}"
+            languages = {word.language for word in group}
+            segment_language = next(iter(languages)) if len(languages) == 1 else None
+            evidence = [
+                reference.model_copy(update={"id": f"{segment_id}:evidence:{position}"})
+                for position, word in enumerate(group)
+                for reference in word.evidence
+            ]
+            segments.append(
+                SpeechEvent(
+                    id=segment_id,
+                    start_seconds=group[0].start_seconds,
+                    end_seconds=group[-1].end_seconds,
+                    original_text=" ".join(word.original_text for word in group),
+                    language=segment_language,
+                    confidence=None,
+                    evidence=evidence,
+                )
+            )
+        return segments
+
+    def _validate_wav(self, path: Path, max_duration_seconds: float | None = None) -> float:
+        try:
+            with wave.open(str(path), "rb") as audio:
+                channels = audio.getnchannels()
+                sample_width = audio.getsampwidth()
+                sample_rate = audio.getframerate()
+                frame_count = audio.getnframes()
+                compression = audio.getcomptype()
+        except (OSError, wave.Error, EOFError) as exc:
+            raise AudioInputError(f"Audio is not a readable PCM WAV file: {path}") from exc
+        if channels != 1 or sample_width != 2 or sample_rate != 16000 or compression != "NONE":
+            raise AudioInputError("WAV must be uncompressed 16-bit PCM, 16 kHz, mono audio")
+        if frame_count <= 0:
+            raise AudioInputError("WAV contains no audio samples")
+        duration = frame_count / sample_rate
+        if duration < 0.5:
+            raise AudioInputError("WAV audio must be at least 0.5 seconds long")
+        duration_limit = min(
+            self.max_audio_duration_seconds,
+            max_duration_seconds if max_duration_seconds is not None else self.max_audio_duration_seconds,
+        )
+        if not math.isfinite(duration_limit) or duration_limit <= 0:
+            raise ValueError("max_audio_duration_seconds must be positive and finite")
+        if duration > duration_limit:
+            raise AudioDurationLimitError(
+                f"Audio duration {duration:.2f}s exceeds the configured limit "
+                f"of {duration_limit:.2f}s"
+            )
+        return duration
+
+    def _make_result(
+        self,
+        payload: dict[str, Any],
+        *,
+        source_video_id: ContractId,
+        audio_sha256: str,
+        language: TranscriptionLanguage,
+        audio_key: str,
+        result_key: str,
+        bucket: str,
+        cache_hit: bool,
+    ) -> TranscriptionResult:
+        results = payload.get("results") or {}
+        language_codes = results.get("language_codes")
+        has_multiple_detected_languages = (
+            language == "auto-multi"
+            and isinstance(language_codes, list)
+            and len(language_codes) > 1
+        )
+        detected_language = None if has_multiple_detected_languages else results.get("language_code")
+        if not isinstance(detected_language, str):
+            language_codes = results.get("language_codes")
+            if isinstance(language_codes, list) and len(language_codes) == 1:
+                language_record = language_codes[0]
+                if isinstance(language_record, dict):
+                    detected_language = language_record.get("language_code")
+        if not isinstance(detected_language, str):
+            detected_language = language if language in {"hi-IN", "en-IN"} else None
+        words = self._speech_events(
+            payload,
+            source_video_id=source_video_id,
+            audio_sha256=audio_sha256,
+            language=detected_language,
+            audio_uri=f"s3://{bucket}/{audio_key}",
+        )
+        cache_key = _cache_identity(audio_sha256, language, self.config.aws_region)
+        return TranscriptionResult(
+            source_video_id=source_video_id,
+            audio_sha256=audio_sha256,
+            language=detected_language,
+            job_name=_job_name(cache_key),
+            audio_s3_key=audio_key,
+            result_s3_key=result_key,
+            cache_hit=cache_hit,
+            word_events=words,
+            speech_events=self._speech_segments(
+                words, source_video_id=source_video_id, audio_sha256=audio_sha256
+            ),
+        )
 
     def transcribe_audio(
         self,
@@ -333,6 +507,7 @@ class TranscriptionService:
         source_video_id: ContractId,
         *,
         language: TranscriptionLanguage = "auto",
+        max_audio_duration_seconds: float | None = None,
     ) -> TranscriptionResult:
         """Upload a 16 kHz WAV and return cached or newly transcribed word events."""
         path = Path(audio_path).expanduser()
@@ -340,8 +515,9 @@ class TranscriptionService:
             raise AudioInputError(f"Extracted WAV audio is missing or empty: {path}")
         if path.suffix.lower() != ".wav":
             raise AudioInputError("Amazon Transcribe input must be the FFmpeg-extracted WAV file")
-        if language not in {"auto", "hi-IN", "en-IN"}:
-            raise ValueError("language must be 'auto', 'hi-IN', or 'en-IN'")
+        if language not in {"auto", "auto-multi", "hi-IN", "en-IN"}:
+            raise ValueError("language must be 'auto', 'auto-multi', 'hi-IN', 'en-IN'")
+        self._validate_wav(path, max_audio_duration_seconds)
 
         audio_hash = _file_sha256(path)
         cache_key = _cache_identity(audio_hash, language, self.config.aws_region)
@@ -353,25 +529,22 @@ class TranscriptionService:
             raise S3ConfigurationError("AWS_S3_BUCKET must be configured before transcription")
 
         try:
-            self.storage.upload_file(path, audio_key, content_type="audio/wav")
-            if self.storage.object_exists(result_key):
+            has_cached_result = self.storage.object_exists(result_key)
+            has_audio = self.storage.object_exists(audio_key) if has_cached_result else False
+            if has_cached_result and has_audio:
                 payload = self._download_result(result_key)
-                return TranscriptionResult(
+                return self._make_result(
+                    payload,
                     source_video_id=source_video_id,
                     audio_sha256=audio_hash,
-                    language=(payload.get("results") or {}).get("language_code", language),
-                    job_name=job_name,
-                    audio_s3_key=audio_key,
-                    result_s3_key=result_key,
+                    language=language,
+                    audio_key=audio_key,
+                    result_key=result_key,
+                    bucket=bucket,
                     cache_hit=True,
-                    speech_events=self._speech_events(
-                        payload,
-                        source_video_id=source_video_id,
-                        audio_sha256=audio_hash,
-                        language=language,
-                        audio_uri=f"s3://{bucket}/{audio_key}",
-                    ),
                 )
+            if not has_audio:
+                self.storage.upload_file(path, audio_key, content_type="audio/wav")
         except S3StorageError as exc:
             raise TranscriptionError(f"Could not stage or load transcription artifacts: {exc}") from exc
 
@@ -384,13 +557,19 @@ class TranscriptionService:
         }
         if language == "auto":
             request["IdentifyLanguage"] = True
-            request["LanguageOptions"] = ["hi-IN", "en-IN"]
+            request["LanguageOptions"] = list(_LANGUAGE_OPTIONS)
+        elif language == "auto-multi":
+            request["IdentifyMultipleLanguages"] = True
+            request["LanguageOptions"] = list(_LANGUAGE_OPTIONS)
         else:
             request["LanguageCode"] = language
         try:
             submitted = self._submit_or_reuse(request, job_name)
             job = submitted.get("TranscriptionJob") or {}
             status = job.get("TranscriptionJobStatus")
+            if status == "FAILED":
+                reason = job.get("FailureReason") or "No failure reason provided"
+                raise TranscriptionJobFailedError(f"Transcribe job {job_name} failed: {reason}")
             if status != "COMPLETED":
                 self._poll_job(job_name)
             payload = self._download_result(result_key)
@@ -399,25 +578,15 @@ class TranscriptionService:
         except (BotoCoreError, ClientError) as exc:
             raise _as_transcription_error("job execution", exc) from exc
 
-        resolved_language = language
-        if language == "auto":
-            results = payload.get("results") or {}
-            resolved_language = results.get("language_code") or "auto"
-        return TranscriptionResult(
+        return self._make_result(
+            payload,
             source_video_id=source_video_id,
             audio_sha256=audio_hash,
-            language=resolved_language,
-            job_name=job_name,
-            audio_s3_key=audio_key,
-            result_s3_key=result_key,
+            language=language,
+            audio_key=audio_key,
+            result_key=result_key,
+            bucket=bucket,
             cache_hit=False,
-            speech_events=self._speech_events(
-                payload,
-                source_video_id=source_video_id,
-                audio_sha256=audio_hash,
-                language=resolved_language,
-                audio_uri=f"s3://{bucket}/{audio_key}",
-            ),
         )
 
 
@@ -431,6 +600,7 @@ def transcribe_audio(
     config: Settings | None = None,
     timeout_seconds: float | None = None,
     poll_interval_seconds: float | None = None,
+    max_audio_duration_seconds: float | None = None,
 ) -> TranscriptionResult:
     """Transcribe an already extracted WAV using S3 and Amazon Transcribe batch jobs."""
     return TranscriptionService(
@@ -439,6 +609,7 @@ def transcribe_audio(
         config=config,
         timeout_seconds=timeout_seconds,
         poll_interval_seconds=poll_interval_seconds,
+        max_audio_duration_seconds=max_audio_duration_seconds,
     ).transcribe_audio(audio_path, source_video_id, language=language)
 
 
@@ -453,6 +624,7 @@ def transcribe_video(
     config: Settings | None = None,
     timeout_seconds: float | None = None,
     poll_interval_seconds: float | None = None,
+    max_audio_duration_seconds: float | None = None,
 ) -> TranscriptionResult:
     """Extract synchronized WAV with the existing FFmpeg module, then transcribe it."""
     from app.processing.media import MediaProcessingError, extract_audio
@@ -472,4 +644,5 @@ def transcribe_video(
         config=config,
         timeout_seconds=timeout_seconds,
         poll_interval_seconds=poll_interval_seconds,
+        max_audio_duration_seconds=max_audio_duration_seconds,
     )

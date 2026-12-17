@@ -356,10 +356,12 @@ def _extract_one_frame(
         timestamp_file = destination.with_suffix(".json")
         if timestamp_file.is_file():
             try:
-                actual = float(json.loads(timestamp_file.read_text(encoding="utf-8"))["actual_seconds"])
+                cached = json.loads(timestamp_file.read_text(encoding="utf-8"))
+                actual = float(cached["actual_seconds"])
+                last_frame_fallback = bool(cached.get("last_frame_fallback", False))
                 if (
                     not math.isfinite(actual)
-                    or actual + 1e-6 < timestamp_seconds
+                    or (actual + 1e-6 < timestamp_seconds and not last_frame_fallback)
                     or actual >= metadata.duration_seconds
                 ):
                     raise ValueError("cached frame timestamp is invalid")
@@ -398,34 +400,96 @@ def _extract_one_frame(
         arguments.extend(
             ["-frames:v", "1", "-fps_mode", "passthrough", "-q:v", "2", str(temporary)]
         )
-        result = _run(
-            ffmpeg,
-            arguments,
-            operation=f"Frame extraction at {timestamp_seconds:g}s from {source}",
-            timeout_seconds=timeout_seconds,
-        )
-        matches = _FRAME_TIME_PATTERN.findall(result.stderr)
-        if not matches:
-            raise MediaProcessingError(
-                f"FFmpeg extracted a frame at {timestamp_seconds:g}s but returned no frame timestamp"
+        operation = f"Frame extraction at {timestamp_seconds:g}s from {source}"
+        last_frame_fallback = False
+        try:
+            result = _run(
+                ffmpeg,
+                arguments,
+                operation=operation,
+                timeout_seconds=timeout_seconds,
             )
-        actual_seconds = float(matches[-1])
-        # PTS can differ by a few floating-point ulps around zero.
-        if actual_seconds < 0 and actual_seconds > -1e-6:
-            actual_seconds = 0.0
-        if actual_seconds + 1e-6 < timestamp_seconds:
-            raise MediaProcessingError(
-                f"FFmpeg returned a frame before the requested timestamp "
-                f"({actual_seconds:g}s < {timestamp_seconds:g}s)"
+            matches = _FRAME_TIME_PATTERN.findall(result.stderr)
+            if not matches:
+                raise MediaProcessingError(
+                    f"FFmpeg returned no decoded frame timestamp for {timestamp_seconds:g}s"
+                )
+            actual_seconds = float(matches[-1])
+            if actual_seconds < 0 and actual_seconds > -1e-6:
+                actual_seconds = 0.0
+            if actual_seconds + 1e-6 < timestamp_seconds:
+                raise MediaProcessingError(
+                    f"No decoded frame was available at or after {timestamp_seconds:g}s"
+                )
+            if actual_seconds < 0 or actual_seconds >= metadata.duration_seconds:
+                raise MediaProcessingError(
+                    f"FFmpeg returned an invalid frame timestamp ({actual_seconds:g}s)"
+                )
+        except MediaProcessingError as primary_error:
+            end_window_seconds = max(
+                1.0,
+                (2.0 / metadata.frame_rate) if metadata.frame_rate and metadata.frame_rate > 0 else 0.0,
             )
-        if actual_seconds < 0 or actual_seconds >= metadata.duration_seconds:
-            raise MediaProcessingError(
-                f"FFmpeg returned an invalid frame timestamp ({actual_seconds:g}s)"
+            if metadata.duration_seconds - timestamp_seconds > end_window_seconds:
+                raise
+            temporary.unlink(missing_ok=True)
+            fallback_arguments = [
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "info",
+                "-y",
+                "-copyts",
+                "-start_at_zero",
+                "-sseof",
+                "-1",
+                "-i",
+                str(source),
+                "-map",
+                "0:v:0",
+            ]
+            if filters is not None:
+                scale_filter = filters.removesuffix(",showinfo")
+                fallback_arguments.extend(["-vf", f"showinfo,reverse,{scale_filter}"])
+            else:
+                fallback_arguments.extend(["-vf", "showinfo,reverse"])
+            fallback_arguments.extend(
+                ["-frames:v", "1", "-fps_mode", "passthrough", "-q:v", "2", str(temporary)]
             )
+            try:
+                fallback = _run(
+                    ffmpeg,
+                    fallback_arguments,
+                    operation=f"Last-frame fallback for {source}",
+                    timeout_seconds=timeout_seconds,
+                )
+            except MediaProcessingError as fallback_error:
+                raise MediaProcessingError(
+                    f"{primary_error}; the final-frame fallback also failed: {fallback_error}"
+                ) from fallback_error
+            fallback_matches = _FRAME_TIME_PATTERN.findall(fallback.stderr)
+            if not fallback_matches:
+                raise MediaProcessingError(
+                    f"The final-frame fallback returned no decoded timestamp for {source}"
+                ) from primary_error
+            actual_seconds = float(fallback_matches[-1])
+            if actual_seconds < 0 and actual_seconds > -1e-6:
+                actual_seconds = 0.0
+            if actual_seconds < 0 or actual_seconds >= metadata.duration_seconds:
+                raise MediaProcessingError(
+                    f"The final-frame fallback returned an invalid timestamp ({actual_seconds:g}s)"
+                ) from primary_error
+            last_frame_fallback = True
         _commit_artifact(temporary, destination)
         timestamp_file = destination.with_suffix(".json")
         timestamp_file.write_text(
-            json.dumps({"actual_seconds": actual_seconds}, separators=(",", ":")),
+            json.dumps(
+                {
+                    "actual_seconds": actual_seconds,
+                    "last_frame_fallback": last_frame_fallback,
+                },
+                separators=(",", ":"),
+            ),
             encoding="utf-8",
         )
         return ExtractedFrame(
