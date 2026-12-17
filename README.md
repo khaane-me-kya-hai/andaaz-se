@@ -16,18 +16,20 @@ The finalized flow is Next.js → FastAPI → private S3 upload → processing o
 - `backend/app/processing/media/` local FFmpeg/FFprobe preprocessing
 - `backend/app/processing/transcription/` S3-backed Amazon Transcribe batch integration
 - `backend/app/processing/sampling/` local OpenCV importance scoring and budgeted FFmpeg frame extraction
-- `backend/app/processing/{alignment,evidence,graph,orchestration,verification,vision,clarification}/` remaining planned architecture modules
+- `backend/app/processing/vision/` selected-frame Bedrock Converse analysis with local response validation and opt-in S3 evidence persistence
+- `backend/app/processing/{alignment,evidence,graph,orchestration,verification,clarification}/` remaining planned architecture modules
 - `backend/tests/` deterministic unit tests and optional local FFmpeg synthetic-media test
 - `datasets/tacitbench-manifest.csv` empty metadata template for an operator-managed dataset
 - `scripts/transcribe_smoke.py` dry-run-first, explicit-opt-in local/S3 smoke tool
 - `.github/workflows/ci.yml` backend, media integration, compilation, and frontend build checks
+- `.github/workflows/bedrock-vision-smoke.yml` separate manually approved OIDC smoke workflow, never part of normal CI
 - `docs/` architecture, setup, API, cost, development and testing references
 
 ## Adaptive frame sampling
 
 `app.processing.sampling.sample_video()` uses one sequential low-resolution OpenCV pass to score frame changes, grayscale-histogram differences, and optical-flow magnitude. It preserves beginning/end context and evenly spaced temporal anchors, then fills remaining slots with informative candidates while suppressing near-duplicates. FFmpeg extracts only the chosen timestamps and supplies each actual decoded presentation timestamp. The default hard budget is 30 images per video. `sample_timestamp_window()` exposes the same selection for future evidence retrieval without implementing its decision loop. Low-level metrics indicate visual change only. They do not label ingredients, actions, or gestures. See [the API reference](docs/API_REFERENCE.md) and [architecture notes](docs/ARCHITECTURE.md) for configuration and output fields.
 
-The sampler has no AWS or Bedrock client and makes no network calls. It caches selection metadata by source-content hash, window, exclusions, output location, and sampling configuration. The expected vision cost reduction comes from sending at most the selected frame budget instead of dense video frames. Actual savings depend on the future vision model, image resolution, video duration, and retrieval requests. Sampling statistics include candidate/selected counts, visual-change statistics, budget, interval, and cache status.
+The sampler has no AWS or Bedrock client and makes no network calls. It caches selection metadata by source-content hash, window, exclusions, output location, and sampling configuration. Bedrock vision consumes only the selected frames, with a 30-frame default hard cap, four-frame batches, deterministic caching, and an opt-in five-frame live smoke limit. Actual savings depend on model pricing, image tokenization, resolution, prompt size, and future targeted retrieval. Sampling statistics include candidate/selected counts, visual-change statistics, budget, interval, and cache status.
 
 GitHub Actions runs backend tests with FFmpeg/FFprobe installed, Python compilation, and a frontend production build on pushes to `vineet` and pull requests targeting it. Tests use no AWS credentials or live AWS calls.
 
@@ -62,15 +64,15 @@ Open `http://localhost:3000`. Backend tests run from the root with `python -m py
 
 ## Environment configuration
 
-Root `.env.example` contains non-secret local settings, the configured region and bucket, the named AWS profile `andaaz-se`, S3 upload/URL settings, and Transcribe polling and audio-duration limits. The development transcription cap defaults to 300 seconds. `.env` is git-ignored. Never put access keys or other credentials in either file. Configure the named profile with AWS IAM Identity Center and the AWS CLI. See [docs/AWS_SETUP.md](docs/AWS_SETUP.md) for console, IAM, CLI, and S3 verification steps.
+Root `.env.example` contains non-secret local settings, the S3/Transcribe region and profile, an independent Bedrock region/profile/optional role, the Nova Lite model ID, bounded inference settings, S3 upload/URL settings, and Transcribe polling and audio-duration limits. The development transcription cap defaults to 300 seconds. `.env` is git-ignored. Never put access keys or other credentials in either file. Hosted roles omit `AWS_PROFILE` and use the standard AWS credential provider chain. See [docs/AWS_SETUP.md](docs/AWS_SETUP.md) for console, IAM, CLI, S3, and OIDC setup steps.
 
 Transcribe uses the profile and `AWS_REGION` from application configuration. Hindi (`hi-IN`), Indian English (`en-IN`), and automatic identification restricted to those languages are supported by this integration. AWS documents `hi-IN`/`en-IN` batch transcription and language identification, and lists `ap-southeast-2` for batch service use. Check current regional feature support before live use. [Supported languages](https://docs.aws.amazon.com/transcribe/latest/dg/supported-languages.html), [language identification](https://docs.aws.amazon.com/transcribe/latest/dg/lang-id-batch.html), [service regions](https://docs.aws.amazon.com/transcribe/latest/dg/).
 
 ## Current implementation status
 
-Implemented and locally tested are the shared data contracts, FFmpeg metadata/audio/requested-frame preprocessing, private S3 helpers and URL endpoints, and Amazon Transcribe batch orchestration. Frame requests near EOF fall back to the last decoded frame and retain its decoded PTS. Transcribe validates 16 kHz mono PCM WAV and enforces the configured 300-second default before S3 or Transcribe calls. It supports fixed Hindi/Indian English, automatic single- and optional multi-language identification, deterministic word events and sentence/pause segments, bounded polling, and cached results. Media URL endpoints currently accept loopback clients only in development, are rate-limited, and fail closed outside development until public authentication/ownership is implemented. AWS integration is tested with mocks. No paid live transcription was run, so live AWS configuration is not marked verified.
+Implemented and locally tested are the shared data contracts, FFmpeg metadata/audio/requested-frame preprocessing, private S3 helpers and URL endpoints, Amazon Transcribe batch orchestration, adaptive frame sampling, and Bedrock vision over selected frames. Bedrock requests use Converse, configurable Nova Lite, ordered small batches, strict local Pydantic validation, actual sampler timestamps, bounded retries/requests, and cache successful batches. Evidence persistence is opt-in. Media URL endpoints currently accept loopback clients only in development, are rate-limited, and fail closed outside development until public authentication/ownership is implemented. AWS integrations are tested with mocks. No paid live Transcribe or Bedrock request was run, so live AWS configuration is not marked verified.
 
-Adaptive sampling, Bedrock vision, RecipeAlign, extraction agents, CookGraph algorithms, TacitVerify algorithms, clarification workflows, DynamoDB integration, processing orchestration, and interactive recipe playback remain pending. See [docs/DEVELOPMENT_LOG.md](docs/DEVELOPMENT_LOG.md).
+RecipeAlign, extraction agents, CookGraph algorithms, TacitVerify algorithms, clarification workflows, DynamoDB integration, processing orchestration, and interactive recipe playback remain pending. See [docs/DEVELOPMENT_LOG.md](docs/DEVELOPMENT_LOG.md).
 
 ## TacitBench dataset workflow
 
@@ -92,3 +94,5 @@ The script writes an actual local JSON report under `.cache/transcription-smoke-
 - [Cost management](docs/COST_MANAGEMENT.md)
 - [Testing](docs/TESTING.md)
 - [Development log](docs/DEVELOPMENT_LOG.md)
+
+The reported live Bedrock response `ValidationException: Operation not allowed` is an AWS access blocker. The implementation remains available for mocked local tests. It does not switch models or retry this validation failure automatically. No paid AWS request is used in automated tests. See [AWS_SETUP.md](docs/AWS_SETUP.md) for independent Bedrock authentication and blocker checks.

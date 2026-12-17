@@ -127,3 +127,38 @@ sample_timestamp_window(
 `S3Storage.generate_presigned_video_post(...)`, `.generate_presigned_download_url(...)`, `.upload_file(...)`, `.download_file(...)`, `.head_object(...)`, and `.object_exists(...)` are documented with examples under the S3 media storage section in `README.md`. Transcription uses `.upload_file`, `.object_exists`, and `.download_file`.
 
 All times in the shared event contracts are seconds. These functions do not infer ingredient quantities or other recipe content.
+
+### `app.processing.vision`
+
+```python
+VisionService(
+    *, bedrock_client: Any | None = None,
+    storage: S3Storage | None = None,
+    config: Settings | None = None,
+    cache_dir: str | Path = ".cache/vision",
+    max_frames: int | None = None,
+    batch_size: int | None = None,
+    max_output_tokens: int | None = None,
+    max_requests: int | None = None,
+    max_retries: int | None = None,
+    timeout_seconds: float | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+)
+
+analyze_frame(frame: SampledFrame, *, persist_evidence: bool = False) -> VisionAnalysisResult
+analyze_sampling_result(sampling: SamplingResult, *, persist_evidence: bool = False) -> VisionAnalysisResult
+analyze_evidence_window(sampling: SamplingResult, *, persist_evidence: bool = False) -> VisionAnalysisResult
+```
+
+The service uses the lazy Bedrock Runtime `converse()` API with `modelId`, a system instruction, one user message containing timestamp/frame-ID text labels interleaved with image blocks, and `inferenceConfig` set to temperature zero and the configured `maxTokens`. The model response is expected as JSON text with an `observations` array. Each observation has `kind`, `description`, `certainty`, bounded `confidence`, exact `supporting_frame_ids`, and optional `gesture`. Local validation rejects unsupported IDs, extra fields such as model-authored timestamps, malformed JSON, and invalid confidence values. Actual times and evidence references always come from `SampledFrame`.
+
+`VisionAnalysisResult` includes source video ID, validated `VisionObservation` values, shared `VisualEvent` values, analyzed frame count, this invocation's AWS request count, input/output token usage when returned, cache status/key, and the count of newly uploaded evidence objects. Local successful batches are cached before later calls. `persist_evidence=True` enables private S3 frame/result storage and S3 result-cache lookup. It requires `AWS_S3_BUCKET` and may perform S3 calls. Results are not streamed to the frontend API yet.
+
+Errors are `VisionInputError`, `VisionResponseError`, `VisionRequestLimitError`, `VisionConfigurationError`, and base `VisionError`. Transient throttling/service failures receive only the configured bounded retries. Access denial fails immediately with an IAM/model-access hint. There is no model fallback. The model is instructed to omit quantities, temperatures, durations, and invisible ingredients. Gesture enums are emitted only for visible, confident support across distinct timestamps. `certainty="uncertain"` remains explicit in observations and is prefixed in the shared event description.
+
+`python scripts/bedrock_vision_smoke.py --s3-key videos/... --video-id smoke-id --allow-aws --approve-paid-inference` checks the existing private original is at most the configured upload-size limit (100 MiB by default), downloads it and invokes at most five frames. It is paid and must only be run after explicit approval. The GitHub workflow is manual and uses a branch-scoped OIDC role. It has not been run for this implementation.
+### Independent Bedrock configuration and authentication
+
+Bedrock uses `AWS_BEDROCK_REGION` and `AWS_BEDROCK_MODEL_ID`, independently of `AWS_REGION`. Authentication can use `AWS_BEDROCK_PROFILE`, the standard Boto3 provider chain (including an attached or OIDC role), or an optional `AWS_BEDROCK_ROLE_ARN` assumed from that source identity. `AWS_BEDROCK_ROLE_EXTERNAL_ID` and `AWS_BEDROCK_ROLE_SESSION_NAME` configure cross-account STS access. STS credentials are temporary, held only by the in-memory Boto3 session, and never logged or written to disk. No access-key settings are defined. There is no automatic model fallback.
+
+`VisionAccessBlockedError` identifies the specific Bedrock `ValidationException` message `Operation not allowed`. Automated tests mock this response. The current live AWS blocker is recorded as `ValidationException: Operation not allowed`, and no live call has been made during this continuation.

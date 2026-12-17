@@ -7,7 +7,7 @@ This document follows the locked project flow in `context.txt` and `architecture
 1. React/Next.js presents upload and interactive recipe experiences.
 2. FastAPI issues a private S3 presigned upload policy for a source video.
 3. A future processing orchestrator resolves the stored source and runs local FFmpeg preprocessing.
-4. The resulting audio is transcribed in Amazon Transcribe. In parallel, the local adaptive sampler selects a sparse set of images for the future Bedrock vision analysis.
+4. The resulting audio is transcribed in Amazon Transcribe. In parallel, the local adaptive sampler selects a sparse set of images and Bedrock vision analyzes those selected images in bounded batches.
 5. RecipeAlign aligns timestamped speech and visual/gesture events. Evidence sufficiency checks identify gaps and adaptive retrieval is limited to at most two additional evidence retrieval **attempts**. An attempt may retrieve one or more frames as selected by the retrieval component. The limit counts attempts, not total frames.
 6. The Strands extraction agent turns supported evidence into CookGraph. CookGraph uses NetworkX for ingredient state changes, action ordering, conditional and parallel steps, and evidence edges.
 7. TacitVerify performs deterministic support and contradiction checks. Human clarification resolves unresolved details.
@@ -24,7 +24,7 @@ This document follows the locked project flow in `context.txt` and `architecture
 | FFmpeg/FFprobe | Metadata, synchronized 16 kHz mono PCM WAV, requested frames and near-EOF last-frame fallback | Implemented; synthetic integration test requires local binaries |
 | Amazon Transcribe | Batch job, Hindi/Indian English/single- and multi-language ID, cached JSON, raw word events and deterministic speech segments | Implemented, mocked tests only |
 | Adaptive sampler | Sparse, locally scored frame selection and targeted timestamp-window sampling | Implemented, deterministic local tests including FFmpeg synthetic video; no AWS calls |
-| Bedrock vision | Interpret selected images as timestamped visual events | Pending |
+| Bedrock vision | Converse analysis of selected images as evidence-backed timestamped visual events, optional private S3 evidence/result persistence | Implemented; mocked tests only, live AWS unverified |
 | RecipeAlign | Multimodal alignment and evidence sufficiency/retrieval | Pending |
 | Strands extraction | Evidence-grounded extraction | Pending |
 | CookGraph | Procedural graph semantics and query support | Contracts present, algorithms pending |
@@ -49,6 +49,10 @@ processing.transcription ──> processing.media (video entry point)
 scripts/transcribe_smoke.py ──> processing.media + storage + processing.transcription
 processing.sampling ──> OpenCV sequential candidate analysis
                     └──> processing.media.extract_frames (FFmpeg, selected timestamps only)
+processing.vision ──> selected SampledFrame / SamplingResult only
+                   ├──> Boto3 Bedrock Runtime Converse (lazy client)
+                   ├──> schemas.VisualEvent / EvidenceReference
+                   └──> optional storage.S3Storage evidence/results
 future orchestrator ──> media + transcription + sampling + vision + alignment + agents + graph + verification
 ```
 
@@ -78,3 +82,15 @@ The root `.gitignore` excludes TacitBench directories, common raw media formats,
 - Never invent measurements or evidence.
 - Adaptive evidence retrieval remains capped at two additional attempts.
 - Do not change the finalized architecture without approval.
+
+## Bedrock vision
+
+`app.processing.vision.VisionService` accepts only `SampledFrame` and `SamplingResult` outputs from the adaptive sampler. It orders frames by actual decoded timestamp, enforces a configurable maximum of 30 distinct frames per video, and sends small image batches through the Bedrock Runtime Converse API. The default is `amazon.nova-lite-v1:0` in `ap-southeast-2`, temperature zero, four frames per request, 1,200 output tokens, 10 inference requests, two application retries, and a 60-second read timeout. `AWS_BEDROCK_REGION`, model ID, and profile are independently configurable from S3 and Transcribe. A configured IAM role ARN is assumed through STS using the independent Bedrock profile or standard provider chain. Hosted IAM roles do not require a profile.
+
+Each prompt includes frame IDs and actual timestamps as evidence labels. The response schema contains no timestamp fields. Pydantic rejects unknown fields, invalid confidence values, empty evidence lists, and IDs absent from the supplied batch. Valid observations become shared `VisualEvent` objects with `EvidenceReference` entries from `SampledFrame.to_evidence_reference()`. Single-frame gesture labels are suppressed. A typed gesture is emitted only when the model marks it visibly supported across multiple distinct timestamps with confidence at least 0.7. Uncertain text remains labeled as uncertain. The vision model is instructed to omit quantities, temperatures, durations, and invisible ingredients. Textual semantic claims still depend on model behavior and must be checked by later validation.
+
+Successful batches are written to a local content/configuration cache before the next inference request. Cache identity includes ordered image hashes and frame IDs/timestamps, source video ID, model ID, prompt version, batch size, temperature, and token limit. On cache hits no Bedrock request is made. When `persist_evidence=True`, the service additionally uploads the supporting frames and analysis JSON using existing private S3 helpers and keys. The option also enables S3 result-cache lookup. Default analysis makes no S3 calls. Storage failure is surfaced to the caller. The module does not send video files, choose sampler frames, or perform retrieval decisions.
+
+Public entry points are `VisionService.analyze_frame(frame)`, `VisionService.analyze_sampling_result(result)`, and `VisionService.analyze_evidence_window(result)`. The last method consumes the result of a caller-requested sampler window and does not decide whether to retrieve more evidence.
+
+Live-access status: the user reported `ValidationException: Operation not allowed` from Amazon Bedrock. This is recorded as an AWS-side access blocker. No live calls were made to diagnose it. The code surfaces this response with guidance to verify account/model access, model/region compatibility, and applicable cross-account policies. It does not change models or retry the validation error. All current verification is mocked and does not establish live AWS access.

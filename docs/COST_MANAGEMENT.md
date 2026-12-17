@@ -49,3 +49,12 @@ Get-Item -LiteralPath .cache\transcription-smoke-report.json
 ```
 
 Then remove only files that you have confirmed are generated artifacts. Keep original TacitBench videos in their current location. No folder-wide dataset upload or deletion is performed by the tooling.
+
+## Bedrock vision controls
+
+The sampler performs local frame selection before any Bedrock request. Vision accepts no more than 30 distinct selected frames per video by default, batches at most four images, caps output at 1,200 tokens by default, sets temperature to zero, permits at most 10 actual Converse attempts per analysis and retries transient failures at most twice. The separately triggered live smoke utility is capped at five frames and disables application retries. It never falls back to a larger model. Cache identity includes image bytes/hashes in order, frame IDs and actual timestamps, source video ID, model, prompt version, batch size, temperature and token cap. A successful batch is cached before the next batch begins, preventing repeat charges for already completed batches when a later batch fails.
+
+Successful local cache hits require no Bedrock call. When the explicit `persist_evidence=True` option is used, private S3 objects store selected supporting frames and a JSON result. The same option enables S3 result-cache lookup across hosts. Default analysis performs no S3 calls. S3 storage incurs request and data-storage charges. Bedrock inference charges depend on the selected model, input image resolution/tokenization and generated output. Check the live [Amazon Bedrock pricing page](https://aws.amazon.com/bedrock/pricing/) before any approved smoke test. No prices are embedded here because rates can vary and change.
+
+A 30-frame pass bounds image inputs to 30 selected frames rather than dense video frames. It does not establish a fixed monetary saving because Converse image tokenization, request batching, text tokens and any later targeted evidence attempts affect cost. Track `request_count`, `input_tokens`, and `output_tokens` returned by the service. No live cost or AWS behavior was verified during implementation.
+The current live access blocker, `ValidationException: Operation not allowed`, was reported by the operator. No model fallback or alternate region is attempted automatically. The implementation continuation uses mocked responses only and incurs no AWS inference or STS charges. Cross-account STS configuration is tested with a fake client and does not establish real trust or permissions.

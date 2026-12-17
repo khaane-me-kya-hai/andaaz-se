@@ -1,0 +1,58 @@
+"""Validated contracts for timestamped Bedrock vision output."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import Field, field_validator
+
+from app.schemas import ContractId, ContractModel, Confidence, GestureKind, VisualEvent
+
+
+ObservationKind = Literal[
+    "ingredient", "utensil", "action", "gesture", "ingredient_state",
+    "colour_texture", "consistency", "cooking_condition", "other",
+]
+
+
+class VisionObservation(ContractModel):
+    """A model observation tied only to frame IDs supplied in this request."""
+
+    kind: ObservationKind
+    description: str = Field(min_length=1, max_length=1000)
+    certainty: Literal["visible", "uncertain"]
+    confidence: Confidence
+    supporting_frame_ids: list[ContractId] = Field(min_length=1, max_length=5)
+    gesture: GestureKind | None = None
+
+    @field_validator("description")
+    @classmethod
+    def strip_description(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("description must not be blank")
+        return value
+
+    @field_validator("supporting_frame_ids")
+    @classmethod
+    def unique_frame_ids(cls, value: list[ContractId]) -> list[ContractId]:
+        if len(value) != len(set(value)):
+            raise ValueError("supporting_frame_ids must be unique")
+        return value
+
+
+class _ModelResponse(ContractModel):
+    observations: list[VisionObservation] = Field(default_factory=list, max_length=40)
+
+
+class VisionAnalysisResult(ContractModel):
+    source_video_id: ContractId
+    observations: list[VisionObservation] = Field(default_factory=list)
+    visual_events: list[VisualEvent] = Field(default_factory=list)
+    frames_analyzed: int = Field(ge=0, le=30)
+    request_count: int = Field(ge=0)
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+    cache_hit: bool = False
+    cache_key: str
+    evidence_uploaded_count: int = Field(default=0, ge=0)
