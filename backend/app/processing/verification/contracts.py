@@ -32,6 +32,7 @@ class ExpertClarificationRequest(ClarificationRequest):
     claim_id: ContractId
     source_text: str
     expected_answer_type: AnswerType
+    issue_ids: list[ContractId] = Field(default_factory=list)
 
 
 class CheckpointAssessment(ContractModel):

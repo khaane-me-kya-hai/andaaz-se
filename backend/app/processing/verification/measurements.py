@@ -41,6 +41,12 @@ _KNOWN_UNITS = {
 }
 
 
+def literal_cues(text: str, kind: str) -> list[str]:
+    """Return recognized numeric duration or temperature phrases."""
+    pattern = {"duration": _DURATION, "temperature": _TEMPERATURE}[kind]
+    return [match.group() for match in pattern.finditer(text)]
+
+
 def traditional(text: str) -> bool:
     return bool(_TRADITIONAL.search(text))
 
@@ -111,8 +117,9 @@ def check_measurements(ctx: ValidationContext) -> None:
     for key, claim in sorted(ctx.claims.items()):
         refs = ctx.citations[key]
         if claim.kind != "quantity":
-            for name, pattern in (("duration", _DURATION), ("temperature", _TEMPERATURE)):
-                if any(not ctx.spoken_quote(match.group(), refs, positive_literal=True) for match in pattern.finditer(claim.source_text)):
+            for name in ("duration", "temperature"):
+                if any(not ctx.spoken_quote(phrase, refs, positive_literal=True)
+                       for phrase in literal_cues(claim.source_text, name)):
                     ctx.issue(f"measurement.unsupported_{name}", "measurement", Kind.UNSUPPORTED_QUANTITY, Severity.ERROR,
                               f"The numerical {name} is absent from the cited statements. Frame times and appearance do not establish it.", [key])
             continue

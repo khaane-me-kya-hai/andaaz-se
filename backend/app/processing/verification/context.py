@@ -92,7 +92,7 @@ class ValidationContext:
     def issue(
         self, rule_id: str, category: ValidationCategory, kind: ValidationIssueKind, severity: ValidationSeverity,
         message: str, ids: Iterable[str] = (), *, evidence_ids: Iterable[str] = (), question: str | None = None,
-    ) -> None:
+    ) -> str:
         related = sorted(set(ids))
         evidence = self.evidence(related, evidence_ids)
         key = stable_id("tacit-issue-v1", [self.doc.source_video_id, rule_id, related, [ref.id for ref in evidence], message])
@@ -101,6 +101,7 @@ class ValidationContext:
             related_entity_ids=related, evidence=evidence, requires_human_clarification=question is not None,
             suggested_question=question,
         )
+        return key
 
     def ask(
         self, claim: ExtractedClaim, answer: AnswerType, question: str, reason: str, *,
@@ -122,11 +123,12 @@ class ValidationContext:
             existing.related_entity_ids = sorted(set(existing.related_entity_ids) | set(ids))
             existing.evidence = self.evidence((), [ref.id for ref in existing.evidence + evidence])
             return
+        issue_id = self.issue(
+            rule_id or f"clarification.{answer}", category, kind,
+            ValidationSeverity.WARNING, reason, ids, question=question,
+        )
         self.requests[key] = ExpertClarificationRequest(
             id=key, claim_id=claim.id, source_text=claim.source_text, question=question,
             expected_answer_type=answer, context=reason, related_entity_ids=ids, evidence=evidence,
-        )
-        self.issue(
-            rule_id or f"clarification.{answer}", category, kind,
-            ValidationSeverity.WARNING, reason, ids, question=question,
+            issue_ids=[issue_id],
         )

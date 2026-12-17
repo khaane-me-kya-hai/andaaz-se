@@ -10,7 +10,7 @@ This document follows the locked backend flow in `context.txt` and `architecture
 4. The resulting audio is transcribed in Amazon Transcribe. In parallel, the local adaptive sampler selects a sparse set of images and Bedrock vision analyzes those selected images in bounded batches.
 5. RecipeAlign aligns timestamped speech and visual/gesture events. Evidence sufficiency checks identify gaps and adaptive retrieval is limited to at most two additional evidence retrieval **attempts**. An attempt may retrieve one or more frames as selected by the retrieval component. The limit counts attempts, not total frames.
 6. The Strands extraction agent produces an evidence-linked draft. CookGraph construction uses NetworkX to represent ingredient state changes, action ordering, conditional and parallel steps, and evidence edges in an unvalidated graph.
-7. TacitVerify performs deterministic evidence, measurement, procedure, and checkpoint checks and produces a pending expert clarification handoff. Human review and applying corrections are separate steps.
+7. TacitVerify checks evidence, measurements, procedure, and checkpoints and opens a pending expert handoff. The clarification service records answers and explicit review, applies approved corrections to a new draft revision, and reruns TacitVerify.
 8. Validated recipe graph metadata is planned for DynamoDB. Original media, transcription audio, and evidence remain private S3 objects.
 
 ## Component responsibilities and status
@@ -30,7 +30,7 @@ This document follows the locked backend flow in `context.txt` and `architecture
 | Strands extraction | Evidence-grounded draft generation through the Bedrock provider | Implemented with fakes. Drafts feed CookGraph construction and deterministic TacitVerify checks. [Extraction contract](IMPLEMENTATION_STATUS.md#prompt-12-extraction-draft) |
 | CookGraph | Checkpoints, ingredient state transitions, preconditions, permitted, conditional and parallel transitions, timestamped evidence, and uncertainty for online tracking and graph queries | NetworkX draft builder, queries, structural issues, and v1 JSON implemented. [CookGraph contract](IMPLEMENTATION_STATUS.md#prompt-13-procedural-graph) |
 | TacitVerify | Deterministic findings and pending expert questions | Implemented for CookGraph drafts. [Validation contract](IMPLEMENTATION_STATUS.md#prompt-14-deterministic-validation) |
-| Human clarification | Questions and response capture | Contracts present, workflow pending |
+| Human clarification | Revision-bound answers, explicit review, provenance, and revalidation | Backend service implemented with in-memory storage and an injected authorization policy. API and durable storage are pending. [Clarification contract](IMPLEMENTATION_STATUS.md#prompt-15-expert-clarification-and-revalidation) |
 | DynamoDB | Recipe/job metadata | Pending |
 | Orchestrator | Job stages from stored original through the evidence handoff | Implemented with AWS fakes. Upload-to-job API wiring and job persistence are pending. |
 
@@ -67,6 +67,8 @@ processing.graph ──> ExtractionOutcome + NetworkX MultiDiGraph
                  └──> procedural draft, structural issues, queries, and v1 JSON
 processing.verification ──> ProceduralCookGraph + extraction grounding helpers
                         └──> deterministic validation result and pending clarification requests
+processing.clarification ──> extraction snapshot + pending requests + authorized expert review
+                         └──> revised CookGraph + full TacitVerify revalidation
 ```
 
 ## Adaptive sampling design
