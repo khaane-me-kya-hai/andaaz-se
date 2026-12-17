@@ -246,6 +246,25 @@ class S3Storage:
             metadata=response.get("Metadata") or {},
         )
 
+    def copy_uploaded_video(self, source_key: str, destination_key: str, *, etag: str) -> None:
+        """Seal an inspected upload without overwriting a previously sealed original."""
+        bucket = self._bucket()
+        try:
+            self._client().copy_object(
+                Bucket=bucket,
+                Key=validate_s3_key(destination_key),
+                CopySource={"Bucket": bucket, "Key": validate_s3_key(source_key)},
+                CopySourceIfMatch=etag,
+                IfNoneMatch="*",
+            )
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code")
+            if code in {"404", "409", "412", "NoSuchKey", "ConditionalRequestConflict", "PreconditionFailed"}:
+                raise InvalidVideoUpload("The upload changed during confirmation. Confirm the upload again.") from exc
+            raise self._aws_error("CopyObject", exc) from exc
+        except BotoCoreError as exc:
+            raise self._aws_error("CopyObject", exc) from exc
+
     def object_exists(self, key: str) -> bool:
         return self.head_object(key) is not None
 

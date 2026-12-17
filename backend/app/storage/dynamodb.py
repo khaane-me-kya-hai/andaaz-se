@@ -70,12 +70,14 @@ class DynamoTable:
         response = self._call("get_item", TableName=self.name, Key=_encode({"PK": pk, "SK": sk}), ConsistentRead=True)
         return _decode(response["Item"]) if "Item" in response else None
 
-    def query(self, pk: str, prefix: str) -> Iterator[dict]:
+    def query(self, pk: str, prefix: str, *, start_after: str | None = None) -> Iterator[dict]:
         request = {
             "TableName": self.name, "ConsistentRead": True,
             "KeyConditionExpression": "PK = :pk AND begins_with(SK, :prefix)",
             "ExpressionAttributeValues": _encode({":pk": pk, ":prefix": prefix}),
         }
+        if start_after is not None:
+            request["ExclusiveStartKey"] = _encode({"PK": pk, "SK": start_after})
         while True:
             page = self._call("query", **request)
             yield from (_decode(item) for item in page.get("Items", []))

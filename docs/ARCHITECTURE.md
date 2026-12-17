@@ -5,11 +5,11 @@ This document follows the locked backend flow in `context.txt` and `architecture
 ## End-to-end flow
 
 1. React/Next.js presents upload and interactive recipe experiences.
-2. FastAPI issues a private S3 presigned upload policy for a source video.
-3. The processing orchestrator resolves the stored source and runs local FFmpeg preprocessing. Its runnable scope ends at the evidence handoff. [Implementation status](IMPLEMENTATION_STATUS.md#prompt-11-evidence-job)
+2. Authenticated FastAPI issues a private S3 presigned upload policy, verifies the exact owner-scoped upload, and seals the original with an S3 conditional copy. Confirmation registers the source and queues an owner-scoped job. [HTTP contract](API.md)
+3. An explicit start claims the job in DynamoDB and schedules FastAPI background processing. The evidence orchestrator resolves the stored source and runs local FFmpeg preprocessing. [Implementation status](IMPLEMENTATION_STATUS.md#prompt-11-evidence-job)
 4. The resulting audio is transcribed in Amazon Transcribe. In parallel, the local adaptive sampler selects a sparse set of images and Bedrock vision analyzes those selected images in bounded batches.
 5. RecipeAlign aligns timestamped speech and visual/gesture events. Evidence sufficiency checks identify gaps and adaptive retrieval is limited to at most two additional evidence retrieval **attempts**. An attempt may retrieve one or more frames as selected by the retrieval component. The limit counts attempts, not total frames.
-6. The Strands extraction agent produces an evidence-linked draft. CookGraph construction uses NetworkX to represent ingredient state changes, action ordering, conditional and parallel steps, and evidence edges in an unvalidated graph.
+6. The background workflow hands the stored evidence result to the Strands extraction agent, which produces an evidence-linked draft. CookGraph construction uses NetworkX to represent ingredient state changes, action ordering, conditional and parallel steps, and evidence edges in an unvalidated graph.
 7. TacitVerify checks evidence, measurements, procedure, and checkpoints and opens a pending expert handoff. The clarification service records answers and explicit review, applies approved corrections to a new draft revision, and reruns TacitVerify.
 8. DynamoDB records job, draft, revision, clarification, and private publication metadata. S3 stores the original media, evidence, and large revision artifacts. The private publication service verifies exact-revision validation and explicit approval. [Persistence contract](PERSISTENCE.md)
 
@@ -18,7 +18,7 @@ This document follows the locked backend flow in `context.txt` and `architecture
 | Component | Responsibility | Status |
 |---|---|---|
 | Next.js frontend | Five product views, including private capture and the interactive player in CookSync | Foundation landing page only |
-| FastAPI | Health and media URL endpoints | Implemented; media endpoints are loopback-only in development with a bounded per-IP rate limit pending public authentication and ownership |
+| FastAPI | Authenticated upload, job execution, family cookbook, review, publication and private playback | Implemented with server-managed bearer identities, owner and per-recipe reviewer access, and local AWS fakes. [API](API.md) |
 | Shared Pydantic schemas | IDs, timestamps, provenance, recipe graph, jobs | Implemented |
 | S3 storage | Private media and immutable structured artifacts | Implemented with AWS fakes, including digest verification on artifact reads. |
 | FFmpeg/FFprobe | Metadata, synchronized 16 kHz mono PCM WAV, requested frames and near-EOF last-frame fallback | Implemented; synthetic integration test requires local binaries |
@@ -30,9 +30,9 @@ This document follows the locked backend flow in `context.txt` and `architecture
 | Strands extraction | Evidence-grounded draft generation through the Bedrock provider | Implemented with fakes. Drafts feed CookGraph construction and deterministic TacitVerify checks. [Extraction contract](IMPLEMENTATION_STATUS.md#prompt-12-extraction-draft) |
 | CookGraph | Checkpoints, ingredient state transitions, preconditions, permitted, conditional and parallel transitions, timestamped evidence, and uncertainty for online tracking and graph queries | NetworkX draft builder, queries, structural issues, and v1 JSON implemented. [CookGraph contract](IMPLEMENTATION_STATUS.md#prompt-13-procedural-graph) |
 | TacitVerify | Deterministic findings and pending expert questions | Implemented for CookGraph drafts. [Validation contract](IMPLEMENTATION_STATUS.md#prompt-14-deterministic-validation) |
-| Human clarification | Revision-bound answers, explicit review, provenance, and revalidation | Backend service implemented with in-memory storage and an injected authorization policy. Durable storage is available. API wiring is pending. [Clarification contract](IMPLEMENTATION_STATUS.md#prompt-15-expert-clarification-and-revalidation) |
+| Human clarification | Revision-bound answers, explicit review, provenance, and revalidation | FastAPI connects the existing service to owner-scoped repositories and authorized expert/reviewer access. [Clarification contract](IMPLEMENTATION_STATUS.md#prompt-15-expert-clarification-and-revalidation) |
 | DynamoDB | Owner-scoped job, recipe revision, lifecycle, and publication metadata | Implemented with AWS fakes. [Table and access patterns](PERSISTENCE.md#dynamodb-key-layout) |
-| Orchestrator | Job stages from stored original through the evidence handoff | Implemented with AWS fakes. A job repository is available. Upload-to-job API wiring is pending. |
+| Orchestrator | Job stages from stored original through the evidence handoff | Implemented with AWS fakes. FastAPI claims jobs and persists checkpoints and outcomes through the job repository. |
 
 ## Future product integration
 
@@ -45,7 +45,10 @@ The product views build on the validated recipe graph, DynamoDB metadata, and pr
 ## Module dependencies
 
 ```text
-FastAPI media route ──> S3 storage ──> Boto3 S3
+FastAPI ──> bearer identity + owner/reviewer authorization
+        ├──> verified S3 upload + owner-scoped job claim
+        ├──> background orchestration → extraction → clarification/validation → private draft
+        └──> recipe reads + expert review + explicit private publication + private media signing
 processing.media ──> FFmpeg / FFprobe subprocesses
 processing.transcription ──> processing.media (video entry point)
                          ├──> storage.S3Storage

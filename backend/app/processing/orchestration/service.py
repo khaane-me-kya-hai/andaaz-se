@@ -46,7 +46,10 @@ class ProcessingOutcome(ContractModel):
     unresolved: list[ClarificationCandidate] = Field(default_factory=list)
 
 
-def _advance(outcome: ProcessingOutcome, stage: ProcessingStage, progress: int) -> None:
+def _advance(
+    outcome: ProcessingOutcome, stage: ProcessingStage, progress: int,
+    on_stage: Callable[[ProcessingJob], None] | None = None,
+) -> None:
     status = ProcessingJobStatus.RUNNING
     error = None
     if stage == ProcessingStage.COMPLETED:
@@ -65,6 +68,8 @@ def _advance(outcome: ProcessingOutcome, stage: ProcessingStage, progress: int) 
         }
     )
     outcome.stages.append(stage)
+    if on_stage is not None:
+        on_stage(outcome.job)
 
 
 def _record_failure(outcome: ProcessingOutcome, stage: ProcessingStage, error: Exception) -> None:
@@ -101,7 +106,9 @@ class ProcessingOrchestrator:
         self._in_flight: set[str] = set()
         self._lock = Lock()
 
-    def run(self, job: ProcessingJob, source_key: str) -> ProcessingOutcome:
+    def run(
+        self, job: ProcessingJob, source_key: str, *, on_stage: Callable[[ProcessingJob], None] | None = None,
+    ) -> ProcessingOutcome:
         """Process a queued or failed evidence job and its private original S3 key."""
         if job.status not in {ProcessingJobStatus.QUEUED, ProcessingJobStatus.FAILED}:
             raise ValueError("Only queued or failed evidence jobs can be processed")
@@ -121,11 +128,11 @@ class ProcessingOrchestrator:
 
         outcome = ProcessingOutcome(job=job, source_key=source_key)
         try:
-            _advance(outcome, ProcessingStage.PREPROCESSING, 10)
+            _advance(outcome, ProcessingStage.PREPROCESSING, 10, on_stage)
             with TemporaryDirectory(prefix="andaaz-evidence-", dir=self._workspace_root) as workspace:
                 path = Path(workspace)
                 video = self._storage.download_file(source_key, path / source.name)
-                self._process(outcome, video, path)
+                self._process(outcome, video, path, on_stage)
         except Exception as error:
             _record_failure(outcome, outcome.job.stage, error)
         finally:
@@ -165,14 +172,17 @@ class ProcessingOrchestrator:
             raise ValueError("Initial vision result does not match the sampled source frames")
         return sampling, result
 
-    def _process(self, outcome: ProcessingOutcome, video: Path, workspace: Path) -> None:
+    def _process(
+        self, outcome: ProcessingOutcome, video: Path, workspace: Path,
+        on_stage: Callable[[ProcessingJob], None] | None,
+    ) -> None:
         source_id = outcome.job.source_video_id
         media = self._preprocess(source_id, video, workspace / "media")
         if media.source_video_id != source_id or media.video_metadata.duration_seconds <= 0:
             raise ValueError("Preprocessing must return metadata for the source with a positive duration")
         outcome.video_metadata = media.video_metadata
 
-        _advance(outcome, ProcessingStage.TRANSCRIBING, 30)
+        _advance(outcome, ProcessingStage.TRANSCRIBING, 30, on_stage)
         with ThreadPoolExecutor(max_workers=2, thread_name_prefix="andaaz-evidence") as workers:
             speech = None
             try:
@@ -183,7 +193,7 @@ class ProcessingOrchestrator:
             except Exception as error:
                 _record_failure(outcome, ProcessingStage.TRANSCRIBING, error)
 
-            _advance(outcome, ProcessingStage.ANALYZING_VISUALS, 45)
+            _advance(outcome, ProcessingStage.ANALYZING_VISUALS, 45, on_stage)
             try:
                 vision = self._vision_factory() if self._vision_factory is not None else VisionService(storage=self._storage)
                 config = self._initial_sampling_config(vision)
@@ -204,7 +214,7 @@ class ProcessingOrchestrator:
             return
 
         assert outcome.transcription is not None and outcome.vision is not None
-        _advance(outcome, ProcessingStage.ALIGNING, 65)
+        _advance(outcome, ProcessingStage.ALIGNING, 65, on_stage)
         outcome.alignment = align_results(outcome.transcription, outcome.vision)
         if not outcome.alignment.aligned_events:
             raise ValueError("The source yielded no speech or visual events to align")
@@ -216,7 +226,7 @@ class ProcessingOrchestrator:
         if not outcome.unresolved:
             return
 
-        _advance(outcome, ProcessingStage.RETRIEVING_EVIDENCE, 80)
+        _advance(outcome, ProcessingStage.RETRIEVING_EVIDENCE, 80, on_stage)
         result = run_adaptive_retrieval(
             video, workspace / "frames", media.video_metadata.duration_seconds,
             outcome.transcription, sampling, outcome.vision, vision, alignment=outcome.alignment,

@@ -39,6 +39,10 @@ class ProcessingJob(ContractModel):
     created_at: datetime
     updated_at: datetime
     error_message: str | None = None
+    attempt: int = Field(default=0, ge=0)
+    claim_id: ContractId | None = None
+    retryable: bool = False
+    error_code: str | None = None
 
     @model_validator(mode="after")
     def timestamps_must_be_ordered(self) -> "ProcessingJob":

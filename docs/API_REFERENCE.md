@@ -1,41 +1,6 @@
 # API and module reference
 
-## HTTP endpoints
-
-### `GET /api/health`
-
-No request body. Returns `200` with:
-
-```json
-{"status":"ok"}
-```
-
-### `POST /api/videos/upload-url`
-
-Request:
-
-```json
-{
-  "filename": "cooking.mp4",
-  "content_type": "video/mp4",
-  "file_size_bytes": 123456,
-  "sha256": "optional 64-character hexadecimal digest"
-}
-```
-
-`sha256` is optional. The response contains a `source_video_id`, unique private `object_key`, `url`, required multipart `fields`, and `expires_in_seconds`. Submit every returned field and a form file field named `file` to the returned URL. The S3 POST policy enforces the configured maximum.
-
-### `POST /api/media/download-url`
-
-Request:
-
-```json
-{"object_key":"videos/source-id/unique/original.mp4","filename":"cooking.mp4"}
-```
-
-`filename` is optional. Only `videos/` originals and `evidence/` frames are allowed. Returns the object key, signed GET `url`, and expiry.
-
-Common responses are `413` for an upload over the configured size, `422` for invalid media/key/prefix input, `404` for missing objects, `503` when bucket configuration is absent or a non-development environment disables media URLs, `403` for non-loopback clients, `429` for more than 30 media URL requests per minute per loopback address/process, and `502` for storage/AWS errors. The media routes do not yet implement user authentication or object ownership. They fail closed outside local development and must not be exposed publicly until that work is done. Transcribe validates actual WAV format/duration and `transcribe_video()` runs FFprobe before any AWS upload/job.
+See [the private cookbook API](API.md) for current HTTP routes and authentication.
 
 ## Python public interfaces
 

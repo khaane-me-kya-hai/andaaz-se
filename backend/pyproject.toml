@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "API foundation for evidence-backed interactive cooking recipes"
 requires-python = ">=3.11"
 dependencies = [
-  "boto3>=1.35,<2",
+  "boto3>=1.45.2,<2",
   "fastapi>=0.115,<1",
   "networkx>=3.4,<4",
   "opencv-python-headless>=4.10,<5",

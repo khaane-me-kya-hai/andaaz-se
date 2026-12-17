@@ -7,11 +7,8 @@ from unittest.mock import Mock
 
 import pytest
 from botocore.exceptions import ClientError
-from fastapi.testclient import TestClient
 
-from app.api.routes.media import get_s3_storage
 from app.core.config import Settings
-from app.main import app
 from app.storage.keys import (
     generate_evidence_frame_key,
     generate_intermediate_result_key,
@@ -215,94 +212,3 @@ def test_missing_bucket_is_reported_without_creating_client() -> None:
     storage = S3Storage(bucket_name=None, config=Settings(aws_s3_bucket=None))
     with pytest.raises(S3ConfigurationError):
         storage.object_exists("videos/v1/a.mp4")
-
-
-def test_upload_and_download_api_contracts_and_input_errors() -> None:
-    client = Mock()
-    client.generate_presigned_post.return_value = {
-        "url": "https://s3.test",
-        "fields": {"key": "videos/video-id/file/original.mp4", "Content-Type": "video/mp4"},
-    }
-    client.head_object.return_value = {"ContentLength": 10, "Metadata": {}}
-    client.generate_presigned_url.return_value = "https://download.test"
-    app.dependency_overrides[get_s3_storage] = lambda: make_storage(client)
-    try:
-        test_client = TestClient(app, client=("127.0.0.1", 50000))
-        response = test_client.post(
-            "/api/videos/upload-url",
-            json={"filename": "dish.mp4", "content_type": "video/mp4", "file_size_bytes": 10},
-        )
-        assert response.status_code == 200
-        assert response.json()["expires_in_seconds"] == 300
-        assert "source_video_id" in response.json()
-        assert test_client.post(
-            "/api/videos/upload-url",
-            json={"filename": "dish.exe", "content_type": "application/octet-stream", "file_size_bytes": 10},
-        ).status_code == 422
-        assert test_client.post(
-            "/api/videos/upload-url",
-            json={"filename": "dish.mp4", "content_type": "video/mp4", "file_size_bytes": 2_000},
-        ).status_code == 413
-        download = test_client.post(
-            "/api/media/download-url", json={"object_key": "evidence/v1/frame.jpg"}
-        )
-        assert download.status_code == 200 and download.json()["url"] == "https://download.test"
-        assert test_client.post(
-            "/api/media/download-url", json={"object_key": "audio/v1/transcription.wav"}
-        ).status_code == 422
-    finally:
-        app.dependency_overrides.clear()
-
-
-def test_download_api_maps_missing_aws_object_to_404() -> None:
-    client = Mock()
-    client.head_object.side_effect = ClientError(
-        {"Error": {"Code": "404", "Message": "missing"}}, "HeadObject"
-    )
-    app.dependency_overrides[get_s3_storage] = lambda: make_storage(client)
-    try:
-        response = TestClient(app, client=("127.0.0.1", 50000)).post(
-            "/api/media/download-url", json={"object_key": "videos/v1/missing.mp4"}
-        )
-        assert response.status_code == 404
-    finally:
-        app.dependency_overrides.clear()
-
-
-def test_media_routes_reject_remote_and_non_development_access(monkeypatch: pytest.MonkeyPatch) -> None:
-    import app.api.routes.media as media_routes
-
-    remote = TestClient(app, client=("192.0.2.10", 50000)).post(
-        "/api/media/download-url", json={"object_key": "videos/v1/source.mp4"}
-    )
-    assert remote.status_code == 403
-
-    monkeypatch.setattr(media_routes.settings, "app_env", "production")
-    local = TestClient(app, client=("127.0.0.1", 50000)).post(
-        "/api/media/download-url", json={"object_key": "videos/v1/source.mp4"}
-    )
-    assert local.status_code == 503
-
-
-def test_media_routes_apply_bounded_per_ip_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    import app.api.routes.media as media_routes
-
-    client = Mock()
-    client.generate_presigned_post.return_value = {
-        "url": "https://s3.test",
-        "fields": {"key": "videos/v1/x/original.mp4"},
-    }
-    app.dependency_overrides[get_s3_storage] = lambda: make_storage(client)
-    monkeypatch.setattr(media_routes, "_MEDIA_RATE_LIMIT", 1)
-    media_routes._request_times.clear()
-    try:
-        test_client = TestClient(app, client=("127.0.0.1", 50001))
-        payload = {"filename": "dish.mp4", "content_type": "video/mp4", "file_size_bytes": 10}
-        assert test_client.post("/api/videos/upload-url", json=payload).status_code == 200
-        limited = test_client.post("/api/videos/upload-url", json=payload)
-        assert limited.status_code == 429
-        assert limited.headers["retry-after"]
-        assert client.generate_presigned_post.call_count == 1
-    finally:
-        app.dependency_overrides.clear()
-        media_routes._request_times.clear()
