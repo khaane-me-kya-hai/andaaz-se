@@ -1,94 +1,70 @@
 # Andaaz Se
 
-Andaaz Se turns traditional Indian cooking videos into evidence-backed, interactive recipes. This repository contains the initial web and API foundation. Recipe extraction and processing algorithms are not implemented yet.
+Andaaz Se converts traditional Indian cooking videos into evidence-backed, interactive recipes. It preserves speech, gestures, visual evidence, procedural dependencies, and uncertainty so that recipes can be reviewed instead of inventing unsupported measurements.
+
+## Architecture overview
+
+The finalized flow is Next.js → FastAPI → private S3 upload → processing orchestrator → FFmpeg preprocessing. Audio proceeds through Amazon Transcribe while sampled frames proceed through visual analysis. RecipeAlign aligns the evidence, adaptive retrieval can request at most two further frames, Strands Agents extract a procedural graph, CookGraph represents action dependencies, TacitVerify checks support and contradictions, and people clarify unresolved details. Validated recipe metadata is planned for DynamoDB while media and evidence remain in S3. The architecture is preserved in [context.txt](context.txt) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Repository structure
+
+- `frontend/` Next.js, TypeScript, Tailwind CSS landing page
+- `backend/app/api/` FastAPI health and media URL endpoints
+- `backend/app/core/` environment-backed configuration
+- `backend/app/schemas/` shared Pydantic contracts
+- `backend/app/storage/` lazy S3 client, transfer and key helpers
+- `backend/app/processing/media/` local FFmpeg/FFprobe preprocessing
+- `backend/app/processing/transcription/` S3-backed Amazon Transcribe batch integration
+- `backend/app/processing/{alignment,evidence,graph,orchestration,sampling,verification,vision,clarification}/` planned architecture modules
+- `backend/tests/` deterministic unit tests and optional local FFmpeg synthetic-media test
+- `docs/` architecture, setup, API, cost, development and testing references
 
 ## Prerequisites
 
-- Node.js 20.9 or newer and npm
-- Python 3.11 or newer
-- FFmpeg installed and available on `PATH` for future media processing
+- Node.js 20.9+ and npm
+- Python 3.11+
+- FFmpeg and FFprobe on `PATH` for video preprocessing
+- AWS CLI v2 and an AWS IAM Identity Center (SSO) profile for optional AWS use
 
-The backend dependencies include FastAPI, Pydantic, OpenCV, NetworkX, Boto3, and Strands Agents. AWS settings are optional for local development. The health endpoint does not make AWS calls.
+## Local installation and execution
 
-## Local setup
-
-In one terminal, install and start the API from the repository root:
+From the repository root in PowerShell:
 
 ```powershell
+Copy-Item .env.example .env
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".\backend[test]"
 uvicorn app.main:app --app-dir backend --reload
 ```
 
-The API health endpoint is `http://127.0.0.1:8000/api/health` and the interactive API docs are at `http://127.0.0.1:8000/docs`.
-
-Run the backend test from the repository root with `python -m pytest backend/tests`.
-
-In another terminal, start the frontend:
+The health endpoint is `http://127.0.0.1:8000/api/health`; API docs are at `http://127.0.0.1:8000/docs`. In another terminal:
 
 ```powershell
-cd frontend
+Set-Location frontend
 npm install
 npm run dev
 ```
 
-Open `http://localhost:3000`. Copy `.env.example` to `.env` only when needed. Never commit credentials. No AWS resources are provisioned by local setup.
+Open `http://localhost:3000`. Backend tests run from the root with `python -m pytest backend/tests -q`.
 
-## Project layout
+## Environment configuration
 
-- `frontend/` Next.js, TypeScript, and Tailwind user interface
-- `backend/app/api/` FastAPI routes
-- `backend/app/core/` application configuration
-- `backend/app/schemas/` Pydantic contracts
-- `backend/app/processing/` media preprocessing, alignment, evidence retrieval, orchestration, and graph modules
-- `backend/app/agents/` Strands Agents integration point
-- `backend/app/storage/` S3 and DynamoDB integration points
-- `backend/tests/` local API tests
+Root `.env.example` contains non-secret local settings, the configured region and bucket, the named AWS profile `andaaz-se`, S3 upload/URL settings, and Transcribe polling bounds. `.env` is git-ignored. Never put access keys or other credentials in either file. Configure the named profile with AWS IAM Identity Center and the AWS CLI. See [docs/AWS_SETUP.md](docs/AWS_SETUP.md) for console, IAM, CLI, and S3 verification steps.
 
-Core algorithms and AWS integrations remain future work.
+Transcribe uses the profile and `AWS_REGION` from application configuration. Hindi (`hi-IN`), Indian English (`en-IN`), and automatic identification restricted to those languages are supported by this integration. AWS documents `hi-IN`/`en-IN` batch transcription and language identification, and lists `ap-southeast-2` for batch service use. Check current regional feature support before live use. [Supported languages](https://docs.aws.amazon.com/transcribe/latest/dg/supported-languages.html), [language identification](https://docs.aws.amazon.com/transcribe/latest/dg/lang-id-batch.html), [service regions](https://docs.aws.amazon.com/transcribe/latest/dg/).
 
-## S3 media storage
+## Current implementation status
 
-S3 operations use the configured bucket in `ap-southeast-2`. The root `.env.example` contains the hackathon bucket name, a 900-second presigned URL expiry, and a 104857600-byte (100 MiB) upload limit. Copy it to `.env` for local configuration, then provide credentials through Boto3's standard provider chain, such as an AWS profile/SSO session or an attached workload role. Never put credentials in `.env`. Uploaded objects remain private. No AWS client is created until a storage operation runs.
+Implemented and locally tested are the shared data contracts, FFmpeg metadata/audio/requested-frame preprocessing, private S3 helpers and URL endpoints, and Amazon Transcribe batch orchestration. Transcribe supports content/settings caching, bounded polling, deterministic job names, timestamped SpeechEvents, and evidence links to the S3 audio. AWS integration is tested with mocks. No paid live transcription was run, so live AWS configuration is not marked verified.
 
-Create the bucket separately in the configured region. Keep S3 Block Public Access enabled and Object Ownership set to bucket-owner-enforced. The application does not provision or change bucket settings.
+Adaptive sampling, Bedrock vision, RecipeAlign, extraction agents, CookGraph algorithms, TacitVerify algorithms, clarification workflows, DynamoDB integration, processing orchestration, and interactive recipe playback remain pending. See [docs/DEVELOPMENT_LOG.md](docs/DEVELOPMENT_LOG.md).
 
-The API provides `POST /api/videos/upload-url`, which returns a presigned form POST with a content-length range condition, and `POST /api/media/download-url`, which returns a temporary GET URL for `videos/` and `evidence/` objects. Browser uploads must submit every returned `fields` entry as a multipart form field and the file as `file`. Configure bucket CORS for the exact frontend origin(s), `POST` (and `GET` if the browser reads signed objects directly), and required headers. A minimal development CORS rule is:
+## Documentation
 
-```json
-[
-  {
-    "AllowedOrigins": ["http://localhost:3000"],
-    "AllowedMethods": ["POST", "GET"],
-    "AllowedHeaders": ["*"],
-    "ExposeHeaders": ["ETag"],
-    "MaxAgeSeconds": 3000
-  }
-]
-```
-
-Grant the application role only the object access it needs. The following is a minimal policy for generated originals, evidence, and server-side artifacts handled by the storage helpers. Replace the bucket name and narrow prefixes further when deployment paths are fixed:
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": ["s3:PutObject", "s3:GetObject"],
-      "Resource": [
-        "arn:aws:s3:::YOUR_BUCKET/videos/*",
-        "arn:aws:s3:::YOUR_BUCKET/audio/*",
-        "arn:aws:s3:::YOUR_BUCKET/evidence/*",
-        "arn:aws:s3:::YOUR_BUCKET/intermediate/*",
-        "arn:aws:s3:::YOUR_BUCKET/recipes/*"
-      ]
-    }
-  ]
-}
-```
-
-For an optional real upload test, run the API with bucket configuration and valid local AWS credentials, request a URL using `curl` with a small MP4 filename, MIME type `video/mp4`, and exact byte count, then submit the returned URL and all returned form fields with `curl -F 'field=value'` plus `-F 'file=@sample.mp4;type=video/mp4'`. The bucket CORS rule is needed for browser-origin requests, not command-line curl. This test is optional and is not run by the automated suite.
-
-The `frontend/components/` folder records the planned interactive recipe player, original voice playback, visual progress comparison, evidence-grounded graph Q&A, and utensil calibration features. These remain unimplemented.
+- [Architecture](docs/ARCHITECTURE.md)
+- [AWS setup](docs/AWS_SETUP.md)
+- [API reference](docs/API_REFERENCE.md)
+- [Cost management](docs/COST_MANAGEMENT.md)
+- [Testing](docs/TESTING.md)
+- [Development log](docs/DEVELOPMENT_LOG.md)

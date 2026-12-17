@@ -99,6 +99,7 @@ class S3Storage:
         configured = config or settings
         self.bucket_name = bucket_name if bucket_name is not None else configured.aws_s3_bucket
         self.region_name = region_name if region_name is not None else configured.aws_region
+        self.aws_profile = configured.aws_profile
         self.url_expiration_seconds = (
             url_expiration_seconds
             if url_expiration_seconds is not None
@@ -125,10 +126,14 @@ class S3Storage:
         if self._s3_client is None:
             try:
                 # No credentials are supplied here. Boto3 resolves its standard provider chain.
-                self._s3_client = boto3.client(
-                    "s3",
-                    region_name=self.region_name,
-                    config=Config(signature_version="s3v4"),
+                session = (
+                    boto3.Session(profile_name=self.aws_profile)
+                    if self.aws_profile
+                    else boto3
+                )
+                client_factory = session.client
+                self._s3_client = client_factory(
+                    "s3", region_name=self.region_name, config=Config(signature_version="s3v4")
                 )
             except NoCredentialsError as exc:
                 raise S3StorageError(

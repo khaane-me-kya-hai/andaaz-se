@@ -97,3 +97,17 @@ Do not redesign the finalized architecture.
 - Never overwrite or discard collaborators' changes.
 - Maintain backward compatibility with shared interfaces.
 - Do not commit, push or merge changes without explicit authorization.
+
+## Documentation discipline
+
+- Update relevant documentation after every implementation.
+- Document every new AWS service with beginner-friendly, step-by-step console setup instructions.
+- Include required IAM permissions and configuration.
+- Document PowerShell commands and expected outputs.
+- Document every new API and public module interface.
+- Record tests, implementation decisions and blockers.
+- Explain cost implications of each AWS integration.
+- Keep architecture documentation synchronized.
+- Never expose credentials in documentation.
+- Distinguish mocked tests from verified live AWS tests.
+- Do not change the finalized architecture without approval.
