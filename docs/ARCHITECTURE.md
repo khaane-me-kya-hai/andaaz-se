@@ -9,7 +9,7 @@ This document follows the locked backend flow in `context.txt` and `architecture
 3. The processing orchestrator resolves the stored source and runs local FFmpeg preprocessing. Its runnable scope ends at the evidence handoff. [Implementation status](IMPLEMENTATION_STATUS.md#prompt-11-evidence-job)
 4. The resulting audio is transcribed in Amazon Transcribe. In parallel, the local adaptive sampler selects a sparse set of images and Bedrock vision analyzes those selected images in bounded batches.
 5. RecipeAlign aligns timestamped speech and visual/gesture events. Evidence sufficiency checks identify gaps and adaptive retrieval is limited to at most two additional evidence retrieval **attempts**. An attempt may retrieve one or more frames as selected by the retrieval component. The limit counts attempts, not total frames.
-6. The Strands extraction agent turns supported evidence into CookGraph. CookGraph uses NetworkX for ingredient state changes, action ordering, conditional and parallel steps, and evidence edges.
+6. The Strands extraction agent produces an evidence-linked draft. Future CookGraph construction uses NetworkX to represent ingredient state changes, action ordering, conditional and parallel steps, and evidence edges.
 7. TacitVerify performs deterministic support and contradiction checks. Human clarification resolves unresolved details.
 8. Validated recipe graph metadata is planned for DynamoDB. Original media, transcription audio, and evidence remain private S3 objects.
 
@@ -27,7 +27,7 @@ This document follows the locked backend flow in `context.txt` and `architecture
 | Bedrock vision | Converse analysis of selected images as evidence-backed timestamped visual events, optional private S3 evidence/result persistence | Implemented; mocked tests only, live AWS unverified |
 | RecipeAlign | Deterministic multimodal alignment and evidence sufficiency recommendations | Implemented |
 | Adaptive evidence retrieval | Bounded targeted sampling, vision analysis, reassessment and clarification handoff | Implemented; mocked Bedrock tests only |
-| Strands extraction | Evidence-grounded extraction | Pending |
+| Strands extraction | Evidence-grounded draft generation through the Bedrock provider | Implemented with fakes. CookGraph construction and TacitVerify are pending. [Extraction contract](IMPLEMENTATION_STATUS.md#prompt-12-extraction-draft) |
 | CookGraph | Checkpoints, ingredient state transitions, preconditions, permitted, conditional and parallel transitions, timestamped evidence, and uncertainty for online tracking and graph queries | Contracts present, algorithms pending |
 | TacitVerify | Deterministic validation | Contracts present, algorithms pending |
 | Human clarification | Questions and response capture | Contracts present, workflow pending |
@@ -61,6 +61,8 @@ processing.vision ──> selected SampledFrame / SamplingResult only
 processing.evidence ──> alignment recommendations + targeted sampling + VisionService
                     └──> alignment reassessment and clarification candidates
 processing.orchestration ──> storage.S3Storage + media + transcription + sampling + vision + alignment + evidence
+agents.extraction ──> orchestration.ProcessingOutcome + Strands Agent + BedrockModel
+                  └──> local claim grounding and unvalidated extraction draft
 ```
 
 ## Adaptive sampling design
