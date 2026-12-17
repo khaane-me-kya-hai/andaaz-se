@@ -13,6 +13,7 @@ This log records repository history available in the current `vineet` checkout. 
 | S3 environment defaults | `ac7856e` | `.env.example`, `README.md`; local `.env` remained ignored | `git check-ignore .env` verified during that change; no AWS calls. |
 | Amazon Transcribe | `1f42c51` | `backend/app/processing/transcription/service.py`, exports, config/profile handling, S3 profile support, `backend/tests/test_transcription.py`, S3 profile test, `.env.example`, `README.md`, `INSTRUCTIONS.md`, and `docs/` | `python -m pytest backend/tests -q`: 41 passed, 1 skipped because FFmpeg/FFprobe are not installed in this environment. `compileall`, `git diff --check`, `.env` ignore verified. No AWS call. |
 | Foundation verification and safety fixes | `093da16` | FFmpeg end-of-file frame handling and VFR/offset coverage; bounded audio validation, cache-first/reuse behavior, language provenance, opt-in smoke CLI and TacitBench manifest; local-only/rate-limited media URLs; expanded setup and operational docs | `python -m pytest backend/tests -q --basetemp .pytest-tmp`: 55 passed, 1 skipped because FFmpeg/FFprobe are unavailable. `python -m compileall -q backend scripts`, `git diff --check`, and `git check-ignore .env` passed. No AWS call. |
+| Adaptive frame sampling and CI | `49cfa7c` | `backend/app/processing/sampling/{models,scoring,sampler}.py`, exports, `backend/tests/test_sampling.py`, FFmpeg actual-PTS fix and UTF-8 diagnostic handling, `.github/workflows/ci.yml`, mandatory CI instructions, and updated architecture/API/testing/cost docs | `python -m pytest backend/tests -q --basetemp .pytest-tmp`: 66 passed, no skips, with FFmpeg/FFprobe 9.1 installed. Python compilation, `git diff --check`, `.env`/test-temp ignore checks, clean `npm ci`, and frontend production build passed. No AWS call. |
 
 ## Transcribe implementation decisions
 
@@ -29,17 +30,29 @@ This log records repository history available in the current `vineet` checkout. 
 - Near-end frame requests can fall back to the final decoded frame. Its actual PTS is stored and returned. Interior requests continue to report failure when no qualifying decoded frame is available.
 - TacitBench is handled through a CSV manifest and arbitrary explicit file paths. Smoke tests are dry-run-first, and raw media directories/formats are git-ignored. No media files are moved or uploaded in bulk.
 
+## Adaptive sampling implementation decisions
+
+- The sampler makes one sequential OpenCV decode pass, resizing in-memory analysis frames to 160×90 by default. Only bounded candidate descriptors are retained, with a default maximum of 1,800 candidates.
+- Candidate importance combines normalized grayscale frame difference, histogram difference, and optical-flow magnitude at 35% / 35% / 30%. A short history comparison supplements adjacent differences for gradual changes. These scores are low-level change indicators, never semantic ingredient/action/gesture labels.
+- The default selected-frame hard cap is 30. Beginning/ending context and evenly distributed temporal anchors are reserved before remaining slots are assigned by score. Perceptual hash and timestamp separation suppress redundant scored candidates. Context anchors are allowed to remain visually similar when needed for temporal coverage.
+- Only selected timestamps are extracted through the shared FFmpeg helper. Each frame stores requested and actual PTS, a stable content/timestamp ID, score/reason, local path, and a helper to create the shared visual `EvidenceReference`.
+- A targeted timestamp-window API applies the same deterministic scoring, smaller budget/density, and prior-frame ID/timestamp exclusions. It does not choose whether to retrieve more evidence. The existing two-additional-attempt architecture limit is unchanged.
+- Cache keys include source hash, algorithm schema/configuration, window, exclusions, and output location. No Bedrock client, AWS call, RecipeAlign logic, or generated media is committed.
+- GitHub Actions is set to run backend tests with FFmpeg/FFprobe, Python compilation, and frontend production build for pushes to `vineet` and pull requests targeting the branch. It has no AWS credentials or AWS test calls.
+- The sampler's 30-frame cap could reduce 10-minute 30-fps one-image-per-call input from 18,000 images to at most 30 (about 99.83% fewer image inputs), before any targeted retrieval. This is a theoretical comparison, not a measured Bedrock bill reduction.
+
 ## Verification
 
 - Automated Transcribe tests use mock clients/fake storage only.
 - Local FFmpeg integration test is not an AWS test.
 - No paid live AWS call has been made. AWS account access, IAM policies, bucket policy, regional feature availability in the account, and real transcription quality remain unverified.
-- `1f42c51` full-suite result: 41 passed, 1 skipped. The current verification run has 55 passed, 1 skipped. Python compile, diff whitespace, and ignored `.env` checks passed. The skip is the synthetic-media integration test because this environment has neither FFmpeg nor FFprobe.
+- `1f42c51` historical full-suite result: 41 passed, 1 skipped. The `093da16` verification result was 55 passed, 1 skipped when FFmpeg/FFprobe were absent.
+- Current sampling verification: 66 passed, no skips, with real FFmpeg/FFprobe synthetic media integration tests. Python compile, diff whitespace, ignored `.env`/test-temp checks, clean frontend dependency installation, and production build passed. Synthetic statistics use only generated VFR media. Live AWS and Bedrock behavior remain untested and were not invoked.
 
 ## Pending work and limitations
 
 - Connect `transcribe_video()` or `transcribe_audio()` from the future processing orchestrator.
-- Complete adaptive frame sampling, Bedrock vision, RecipeAlign, evidence retrieval, Strands extraction, CookGraph algorithms, TacitVerify, human clarification, and DynamoDB integration.
+- Integrate sampled frames with the future Bedrock vision module/orchestrator, then complete RecipeAlign/evidence retrieval, Strands extraction, CookGraph algorithms, TacitVerify, human clarification, and DynamoDB integration.
 - Add an operator-authored Transcribe data access role only if account policy or deferred execution requirements call for one. Deferred jobs are currently not enabled.
 - Provide controlled live validation for a maximum of 60 seconds of audio after credentials and IAM are ready. Record the actual result without claiming success before it is observed.
 - Configure retention/lifecycle for private audio and transcription artifacts according to project privacy requirements.
