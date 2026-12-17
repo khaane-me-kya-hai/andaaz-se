@@ -76,6 +76,8 @@ def test_probe_video_extracts_metadata_and_uses_argument_list(tmp_path: Path) ->
     assert isinstance(captured["command"], list)
     assert captured["kwargs"]["shell"] is False
     assert captured["kwargs"]["timeout"] == 30
+    assert captured["kwargs"]["encoding"] == "utf-8"
+    assert captured["kwargs"]["errors"] == "replace"
 
 
 def test_probe_silent_video_and_invalid_or_corrupt_inputs(tmp_path: Path) -> None:
@@ -342,6 +344,8 @@ def test_synthetic_video_preprocessing_integration(tmp_path: Path) -> None:
     assert all(Path(frame.path).is_file() for frame in result.frames)
     assert result.frames[0].actual_seconds >= 0.5
     assert result.frames[1].actual_seconds >= 1.25
+    first_decoded_frame = extract_frame(source, 0, tmp_path / "artifacts")
+    assert first_decoded_frame.actual_seconds == pytest.approx(0, abs=1e-6)
 
     with wave.open(result.audio_path, "rb") as audio:
         assert audio.getframerate() == 16000

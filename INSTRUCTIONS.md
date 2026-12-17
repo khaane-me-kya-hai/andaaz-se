@@ -116,3 +116,12 @@ Do not redesign the finalized architecture.
 - Never expose credentials in documentation.
 - Distinguish mocked tests from verified live AWS tests.
 - Do not change the finalized architecture without approval.
+
+## Verification and CI requirements
+
+- Every implementation must update or extend `.github/workflows/ci.yml` when needed so pushes to `vineet` and relevant pull requests run verification.
+- CI must install Python dependencies, FFmpeg and FFprobe, run the full backend test suite including synthetic media tests, compile Python, and build the frontend for changes affecting those components.
+- CI and local verification must never make real AWS calls or paid jobs. AWS integration remains unverified unless a separately authorized live test is explicitly performed and recorded.
+- Before reporting completion, run all available checks in the execution environment. Do not require the user to run local PowerShell, Python, FFmpeg, or backend test commands.
+- Attempt to install FFmpeg and FFprobe in the execution environment when they are missing and installation is permitted. If installation is blocked, report the exact test skipped and why, and ensure CI installs the tools.
+- Record failed and skipped checks accurately in documentation and the development log. Do not describe mocked AWS tests as live verification.

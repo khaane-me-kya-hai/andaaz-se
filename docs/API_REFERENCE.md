@@ -82,6 +82,46 @@ Errors include `AudioInputError`, `AudioDurationLimitError`, `TranscriptionJobFa
 
 `python scripts/transcribe_smoke.py --video-path <absolute-path>` or `--s3-key <videos/...>` runs the helper. Default behavior is local dry-run and writes `.cache/transcription-smoke-report.json`. `--allow-aws` opts into S3 calls. Paid jobs require both `--allow-aws --allow-paid-transcription` and are capped at 60 seconds. See [TESTING.md](TESTING.md) for exact PowerShell examples and report statuses.
 
+### `app.processing.sampling`
+
+```python
+sample_video(
+    video_path: str | Path,
+    source_video_id: ContractId,
+    output_dir: str | Path,
+    *,
+    config: SamplingConfig | None = None,
+    ffmpeg_bin: str | Path | None = None,
+    ffprobe_bin: str | Path | None = None,
+    timeout_seconds: float = 120,
+    cache_dir: str | Path | None = None,
+) -> SamplingResult
+
+sample_timestamp_window(
+    video_path: str | Path,
+    source_video_id: ContractId,
+    output_dir: str | Path,
+    start_seconds: float,
+    end_seconds: float,
+    *,
+    interval_seconds: float = 0.5,
+    frame_budget: int = 8,
+    exclude_frame_ids: Sequence[str] = (),
+    exclude_timestamps_seconds: Sequence[float] = (),
+    config: SamplingConfig | None = None,
+    ffmpeg_bin: str | Path | None = None,
+    ffprobe_bin: str | Path | None = None,
+    timeout_seconds: float = 120,
+    cache_dir: str | Path | None = None,
+) -> SamplingResult
+```
+
+`SamplingConfig` defaults to a 2-second candidate interval, 30 selected frames, at most 1,800 analyzed candidates, 160×90 scoring resolution, a 25% temporal-anchor target, and 1280×720 maximum output dimensions. `frame_budget` is a hard maximum, not a required output count. For a targeted call, `interval_seconds` and `frame_budget` initialize the config unless an explicit `config` is supplied. Window timestamps are seconds and must be finite, nonnegative, and ordered. Excluded frame IDs or timestamps are removed before selection.
+
+`SamplingResult` has `source_video_id`, `frames`, and `statistics`. Each `SampledFrame` records requested and actual seconds, frame path, stable `frame_id`, 0–1 low-level importance score, and a selection reason (`beginning`, `ending`, `temporal_coverage`, `scene_transition`, `visual_change`, or `importance`). `.to_evidence_reference()` creates the shared visual evidence pointer at the actual timestamp. Statistics include duration, requested/effective interval, candidate/selected/baseline counts, potential scene changes, near-duplicate suppressions, mean selected importance, cache status, and analysis-window bounds.
+
+`SamplingError` reports unreadable/corrupt media, OpenCV decode failures, and FFmpeg extraction failures. Invalid sampler configuration or window arguments raise `ValueError` or Pydantic validation errors. Low-level image differences, histograms, and optical flow do not identify cooking semantics. No Bedrock call is made. The cache is local JSON plus existing FFmpeg image artifacts and is keyed by content/configuration/window/exclusions/output location.
+
 ### Existing storage interfaces
 
 `S3Storage.generate_presigned_video_post(...)`, `.generate_presigned_download_url(...)`, `.upload_file(...)`, `.download_file(...)`, `.head_object(...)`, and `.object_exists(...)` are documented with examples under the S3 media storage section in `README.md`. Transcription uses `.upload_file`, `.object_exists`, and `.download_file`.
