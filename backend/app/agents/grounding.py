@@ -130,9 +130,20 @@ _MEASUREMENT = re.compile(
 _FRACTIONS = {"1/2": "0.5", "1/4": "0.25", "3/4": "0.75", "½": "0.5", "¼": "0.25", "¾": "0.75"}
 
 
+def parse_quantity_expression(text: str) -> Quantity | None:
+    """Parse the same literal measurement syntax used by extraction, without inferring support."""
+    parsed = _MEASUREMENT.fullmatch(text)
+    if parsed is None:
+        return None
+    token = parsed["number"].casefold()
+    amount = Decimal(_WORD_AMOUNTS.get(token, _FRACTIONS.get(token, token)))
+    qualifier = "approximate" if parsed["approx"] else "exact"
+    return Quantity(amount=amount, unit=parsed["unit"], qualifier=qualifier, source_text=text)
+
+
 def _quantity(claim: ClaimDraft, ingredient: ClaimDraft, speech: list[SourceRecord]) -> Quantity:
     unknown = Quantity(source_text=claim.source_text)
-    parsed = _MEASUREMENT.fullmatch(claim.source_text)
+    parsed = parse_quantity_expression(claim.source_text)
     if claim.basis != "stated" or parsed is None:
         return unknown
 
@@ -140,7 +151,6 @@ def _quantity(claim: ClaimDraft, ingredient: ClaimDraft, speech: list[SourceReco
     phrase = re.escape(claim.source_text)
     name = re.escape(ingredient.source_text)
     binding = re.compile(rf"(?<![\w/])(?<!\d\.)(?:{phrase}\s*(?:of\s+)?{name}|{name}[,:]?\s+{phrase})(?!\w|[./]\d)")
-    qualifier = "approximate" if parsed["approx"] else "exact"
     prefixes = re.compile(
         rf"(?:(?:\b(?:not|instead of|less than|more than|up to|at least|between|{_APPROXIMATE}))"
         r"|\d\s*(?:[-–—]|to|or|and))\s*$", re.IGNORECASE,
@@ -151,9 +161,7 @@ def _quantity(claim: ClaimDraft, ingredient: ClaimDraft, speech: list[SourceReco
         for record in speech for match in binding.finditer(record.text)
     ):
         return unknown
-    token = parsed["number"].casefold()
-    amount = Decimal(_WORD_AMOUNTS.get(token, _FRACTIONS.get(token, token)))
-    return Quantity(amount=amount, unit=parsed["unit"], qualifier=qualifier, source_text=claim.source_text)
+    return parsed
 
 
 def ground_claims(

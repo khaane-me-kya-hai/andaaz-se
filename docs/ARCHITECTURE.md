@@ -10,7 +10,7 @@ This document follows the locked backend flow in `context.txt` and `architecture
 4. The resulting audio is transcribed in Amazon Transcribe. In parallel, the local adaptive sampler selects a sparse set of images and Bedrock vision analyzes those selected images in bounded batches.
 5. RecipeAlign aligns timestamped speech and visual/gesture events. Evidence sufficiency checks identify gaps and adaptive retrieval is limited to at most two additional evidence retrieval **attempts**. An attempt may retrieve one or more frames as selected by the retrieval component. The limit counts attempts, not total frames.
 6. The Strands extraction agent produces an evidence-linked draft. CookGraph construction uses NetworkX to represent ingredient state changes, action ordering, conditional and parallel steps, and evidence edges in an unvalidated graph.
-7. TacitVerify performs deterministic support and contradiction checks. Human clarification resolves unresolved details.
+7. TacitVerify performs deterministic evidence, measurement, procedure, and checkpoint checks and produces a pending expert clarification handoff. Human review and applying corrections are separate steps.
 8. Validated recipe graph metadata is planned for DynamoDB. Original media, transcription audio, and evidence remain private S3 objects.
 
 ## Component responsibilities and status
@@ -27,9 +27,9 @@ This document follows the locked backend flow in `context.txt` and `architecture
 | Bedrock vision | Converse analysis of selected images as evidence-backed timestamped visual events, optional private S3 evidence/result persistence | Implemented; mocked tests only, live AWS unverified |
 | RecipeAlign | Deterministic multimodal alignment and evidence sufficiency recommendations | Implemented |
 | Adaptive evidence retrieval | Bounded targeted sampling, vision analysis, reassessment and clarification handoff | Implemented; mocked Bedrock tests only |
-| Strands extraction | Evidence-grounded draft generation through the Bedrock provider | Implemented with fakes. Drafts feed CookGraph construction, and TacitVerify remains pending. [Extraction contract](IMPLEMENTATION_STATUS.md#prompt-12-extraction-draft) |
+| Strands extraction | Evidence-grounded draft generation through the Bedrock provider | Implemented with fakes. Drafts feed CookGraph construction and deterministic TacitVerify checks. [Extraction contract](IMPLEMENTATION_STATUS.md#prompt-12-extraction-draft) |
 | CookGraph | Checkpoints, ingredient state transitions, preconditions, permitted, conditional and parallel transitions, timestamped evidence, and uncertainty for online tracking and graph queries | NetworkX draft builder, queries, structural issues, and v1 JSON implemented. [CookGraph contract](IMPLEMENTATION_STATUS.md#prompt-13-procedural-graph) |
-| TacitVerify | Deterministic validation | Contracts present, algorithms pending |
+| TacitVerify | Deterministic findings and pending expert questions | Implemented for CookGraph drafts. [Validation contract](IMPLEMENTATION_STATUS.md#prompt-14-deterministic-validation) |
 | Human clarification | Questions and response capture | Contracts present, workflow pending |
 | DynamoDB | Recipe/job metadata | Pending |
 | Orchestrator | Job stages from stored original through the evidence handoff | Implemented with AWS fakes. Upload-to-job API wiring and job persistence are pending. |
@@ -65,6 +65,8 @@ agents.extraction ──> orchestration.ProcessingOutcome + Strands Agent + Bedr
                   └──> local claim grounding and unvalidated extraction draft
 processing.graph ──> ExtractionOutcome + NetworkX MultiDiGraph
                  └──> procedural draft, structural issues, queries, and v1 JSON
+processing.verification ──> ProceduralCookGraph + extraction grounding helpers
+                        └──> deterministic validation result and pending clarification requests
 ```
 
 ## Adaptive sampling design
@@ -107,7 +109,7 @@ Public entry points are `VisionService.analyze_frame(frame)`, `VisionService.ana
 Live-access status: the user reported `ValidationException: Operation not allowed` from Amazon Bedrock. This is recorded as an AWS-side access blocker. No live calls were made to diagnose it. The code surfaces this response with guidance to verify account/model access, model/region compatibility, and applicable cross-account policies. It does not change models or retry the validation error. All current verification is mocked and does not establish live AWS access.
 ## RecipeAlign implementation
 
-`processing.alignment` consumes `TranscriptionResult` and `VisionAnalysisResult`, or direct shared event lists. Segmented speech drives alignment and word events add original provenance. A chronological forward window compares intervals within a two-second default tolerance. Semantic terms gate matches. Connected speech/vision pairs form one-to-many and many-to-one `AlignedEvent` components. Unmatched events remain separate. Rejected pairs distinguish unknown terms from contradictions. Different nearby actions with no shared action term are unknown, not automatically contradictory, and cannot merge through a shared ingredient alone. The module produces deterministic sufficiency assessments and retrieval recommendations without performing retrieval. CookGraph consumes the downstream extraction draft. TacitVerify remains a separate future component.
+`processing.alignment` consumes `TranscriptionResult` and `VisionAnalysisResult`, or direct shared event lists. Segmented speech drives alignment and word events add original provenance. A chronological forward window compares intervals within a two-second default tolerance. Semantic terms gate matches. Connected speech/vision pairs form one-to-many and many-to-one `AlignedEvent` components. Unmatched events remain separate. Rejected pairs distinguish unknown terms from contradictions. Different nearby actions with no shared action term are unknown, not automatically contradictory, and cannot merge through a shared ingredient alone. The module produces deterministic sufficiency assessments and retrieval recommendations without performing retrieval. CookGraph consumes the downstream extraction draft, and TacitVerify checks the graph separately.
 
 The score is `(0.35 × temporal + 0.45 × semantic + 0.20 × evidence quality) × (0.6 + 0.4 × minimum source confidence)`, with missing source confidence treated as a neutral 0.5. A match requires compatible semantics, semantic score at least 0.25 and final score at least 0.48. These scores rank deterministic evidence matches and are not calibrated probabilities. Bedrock live access is still blocked by `ValidationException: Operation not allowed`, so RecipeAlign integration uses synthetic contracts.
 
