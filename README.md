@@ -64,7 +64,7 @@ Open `http://localhost:3000`. Backend tests run from the root with `python -m py
 
 ## Environment configuration
 
-Root `.env.example` contains non-secret local settings, the configured region and bucket, the named local AWS profile `andaaz-se`, the Nova Lite model ID, bounded Bedrock inference settings, S3 upload/URL settings, and Transcribe polling and audio-duration limits. The development transcription cap defaults to 300 seconds. `.env` is git-ignored. Never put access keys or other credentials in either file. Hosted roles omit `AWS_PROFILE` and use the standard AWS credential provider chain. See [docs/AWS_SETUP.md](docs/AWS_SETUP.md) for console, IAM, CLI, S3, and OIDC setup steps.
+Root `.env.example` contains non-secret local settings, the S3/Transcribe region and profile, an independent Bedrock region/profile/optional role, the Nova Lite model ID, bounded inference settings, S3 upload/URL settings, and Transcribe polling and audio-duration limits. The development transcription cap defaults to 300 seconds. `.env` is git-ignored. Never put access keys or other credentials in either file. Hosted roles omit `AWS_PROFILE` and use the standard AWS credential provider chain. See [docs/AWS_SETUP.md](docs/AWS_SETUP.md) for console, IAM, CLI, S3, and OIDC setup steps.
 
 Transcribe uses the profile and `AWS_REGION` from application configuration. Hindi (`hi-IN`), Indian English (`en-IN`), and automatic identification restricted to those languages are supported by this integration. AWS documents `hi-IN`/`en-IN` batch transcription and language identification, and lists `ap-southeast-2` for batch service use. Check current regional feature support before live use. [Supported languages](https://docs.aws.amazon.com/transcribe/latest/dg/supported-languages.html), [language identification](https://docs.aws.amazon.com/transcribe/latest/dg/lang-id-batch.html), [service regions](https://docs.aws.amazon.com/transcribe/latest/dg/).
 
@@ -94,3 +94,5 @@ The script writes an actual local JSON report under `.cache/transcription-smoke-
 - [Cost management](docs/COST_MANAGEMENT.md)
 - [Testing](docs/TESTING.md)
 - [Development log](docs/DEVELOPMENT_LOG.md)
+
+The reported live Bedrock response `ValidationException: Operation not allowed` is an AWS access blocker. The implementation remains available for mocked local tests. It does not switch models or retry this validation failure automatically. No paid AWS request is used in automated tests. See [AWS_SETUP.md](docs/AWS_SETUP.md) for independent Bedrock authentication and blocker checks.

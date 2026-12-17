@@ -47,6 +47,10 @@ class VisionConfigurationError(VisionError):
     pass
 
 
+class VisionAccessBlockedError(VisionError):
+    """Bedrock rejected the requested operation for account/model access reasons."""
+
+
 class VisionInputError(VisionError):
     pass
 
@@ -108,10 +112,47 @@ class VisionService:
     def _client(self) -> Any:
         if self._client_instance is None:
             try:
-                session = boto3.Session(profile_name=self.config.aws_profile) if self.config.aws_profile else boto3
+                session = (
+                    boto3.Session(profile_name=self.config.aws_bedrock_profile)
+                    if self.config.aws_bedrock_profile
+                    else boto3.Session()
+                )
+                if self.config.aws_bedrock_role_arn:
+                    try:
+                        sts = session.client(
+                            "sts",
+                            region_name=self.config.aws_bedrock_region,
+                            config=Config(
+                                connect_timeout=min(10, self.timeout_seconds),
+                                read_timeout=self.timeout_seconds,
+                                retries={"total_max_attempts": 1, "mode": "standard"},
+                            ),
+                        )
+                        role_request: dict[str, Any] = {
+                            "RoleArn": self.config.aws_bedrock_role_arn,
+                            "RoleSessionName": self.config.aws_bedrock_role_session_name,
+                        }
+                        if self.config.aws_bedrock_role_external_id:
+                            role_request["ExternalId"] = self.config.aws_bedrock_role_external_id
+                        assumed = sts.assume_role(**role_request).get("Credentials") or {}
+                    except ClientError as exc:
+                        code = str(exc.response.get("Error", {}).get("Code", "Unknown"))
+                        raise VisionError(
+                            f"Bedrock role assumption failed with AWS error {code}. Check the source identity and target role trust policy"
+                        ) from exc
+                    required_credentials = ("AccessKeyId", "SecretAccessKey", "SessionToken")
+                    if any(not assumed.get(key) for key in required_credentials):
+                        raise VisionConfigurationError("AWS STS did not return complete temporary role credentials")
+                    # These short-lived credentials come directly from STS and are never logged or persisted.
+                    session = boto3.Session(
+                        aws_access_key_id=assumed["AccessKeyId"],
+                        aws_secret_access_key=assumed["SecretAccessKey"],
+                        aws_session_token=assumed["SessionToken"],
+                        region_name=self.config.aws_bedrock_region,
+                    )
                 self._client_instance = session.client(
                     "bedrock-runtime",
-                    region_name=self.config.aws_region,
+                    region_name=self.config.aws_bedrock_region,
                     config=Config(
                         connect_timeout=min(10, self.timeout_seconds),
                         read_timeout=self.timeout_seconds,
@@ -218,7 +259,7 @@ class VisionService:
             image_items.append({"id": frame.frame_id, "timestamp": frame.actual_seconds, "sha256": _sha256(path)})
         payload = {
             "schema": 1, "source_video_id": frames[0].source_video_id if frames else None,
-            "images": image_items, "model": self.model_id, "region": self.config.aws_region,
+            "images": image_items, "model": self.model_id, "region": self.config.aws_bedrock_region,
             "prompt_version": PROMPT_VERSION, "batch_size": self.batch_size,
             "max_tokens": self.max_output_tokens, "temperature": 0,
         }
@@ -256,6 +297,11 @@ class VisionService:
                 code = str(exc.response.get("Error", {}).get("Code", "Unknown"))
                 if code in {"AccessDenied", "AccessDeniedException", "UnauthorizedException"}:
                     raise VisionError("Bedrock invocation was denied. Check model access and the bedrock:InvokeModel permission") from exc
+                message = str(exc.response.get("Error", {}).get("Message", ""))
+                if code == "ValidationException" and "operation not allowed" in message.casefold():
+                    raise VisionAccessBlockedError(
+                        "Bedrock reported 'Operation not allowed'. Check account-level model access, model/region compatibility, and any cross-account role policy. The implementation will not switch models automatically"
+                    ) from exc
                 if code not in _TRANSIENT_CODES or attempt >= self.max_retries:
                     raise VisionError(f"Bedrock Converse failed with AWS error {code}") from exc
                 self._sleep(min(2 ** attempt, 4))

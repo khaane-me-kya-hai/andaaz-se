@@ -3,6 +3,7 @@
 from .models import VisionAnalysisResult, VisionObservation
 from .service import (
     PROMPT_VERSION,
+    VisionAccessBlockedError,
     VisionConfigurationError,
     VisionError,
     VisionInputError,
@@ -13,6 +14,7 @@ from .service import (
 
 __all__ = [
     "PROMPT_VERSION",
+    "VisionAccessBlockedError",
     "VisionAnalysisResult",
     "VisionConfigurationError",
     "VisionError",

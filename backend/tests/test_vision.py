@@ -12,6 +12,7 @@ from botocore.exceptions import ClientError
 from app.core.config import Settings
 from app.processing.sampling import SampledFrame, SamplingConfig, SamplingResult, SamplingStatistics, sample_video
 from app.processing.vision import (
+    VisionAccessBlockedError,
     VisionError,
     VisionInputError,
     VisionRequestLimitError,
@@ -80,13 +81,14 @@ class FakeBedrock:
 
 
 def _config(**kwargs: Any) -> Settings:
-    return Settings(
-        aws_region="ap-southeast-2",
-        aws_profile=None,
-        aws_s3_bucket=kwargs.pop("aws_s3_bucket", None),
-        aws_bedrock_model_id="amazon.nova-lite-v1:0",
-        **kwargs,
-    )
+    values = {
+        "aws_region": "ap-southeast-2",
+        "aws_profile": None,
+        "aws_s3_bucket": None,
+        "aws_bedrock_model_id": "amazon.nova-lite-v1:0",
+    }
+    values.update(kwargs)
+    return Settings(**values)
 
 
 def _observation(frame_ids: list[str] | None = None, **updates: Any) -> dict[str, Any]:
@@ -273,6 +275,153 @@ def test_access_denied_is_reported_without_retry(tmp_path: Path) -> None:
     with pytest.raises(VisionError, match="denied"):
         VisionService(bedrock_client=client, config=_config(), cache_dir=tmp_path / "cache").analyze_sampling_result(_sampling(_frames(tmp_path)))
     assert len(client.requests) == 1
+
+
+def test_operation_not_allowed_is_actionable_and_never_switches_models(tmp_path: Path) -> None:
+    blocked = ClientError(
+        {"Error": {"Code": "ValidationException", "Message": "Operation not allowed"}},
+        "Converse",
+    )
+    client = FakeBedrock([blocked])
+    with pytest.raises(VisionAccessBlockedError, match="Operation not allowed"):
+        VisionService(
+            bedrock_client=client,
+            config=_config(aws_bedrock_model_id="amazon.nova-lite-v1:0", aws_bedrock_max_retries=3),
+            cache_dir=tmp_path / "cache",
+        ).analyze_sampling_result(_sampling(_frames(tmp_path)))
+    assert len(client.requests) == 1
+    assert client.requests[0]["modelId"] == "amazon.nova-lite-v1:0"
+
+
+class FakeSts:
+    def __init__(self, credentials: dict[str, str] | None = None, error: Exception | None = None) -> None:
+        self.credentials = credentials or {
+            "AccessKeyId": "temporary-access-id",
+            "SecretAccessKey": "temporary-secret",
+            "SessionToken": "temporary-session-token",
+        }
+        self.error = error
+        self.requests: list[dict[str, Any]] = []
+
+    def assume_role(self, **request: Any) -> dict[str, Any]:
+        self.requests.append(request)
+        if self.error:
+            raise self.error
+        return {"Credentials": self.credentials}
+
+
+class FakeSession:
+    def __init__(self, *, sts: FakeSts | None = None, bedrock: FakeBedrock | None = None) -> None:
+        self.sts = sts or FakeSts()
+        self.bedrock = bedrock or FakeBedrock()
+        self.client_calls: list[tuple[str, dict[str, Any]]] = []
+
+    def client(self, service_name: str, **kwargs: Any) -> Any:
+        self.client_calls.append((service_name, kwargs))
+        return self.sts if service_name == "sts" else self.bedrock
+
+
+def test_bedrock_uses_independent_region_and_profile(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    base_session = FakeSession()
+    constructed: list[dict[str, Any]] = []
+
+    def fake_session(**kwargs: Any) -> FakeSession:
+        constructed.append(kwargs)
+        return base_session
+
+    monkeypatch.setattr("app.processing.vision.service.boto3.Session", fake_session)
+    service = VisionService(
+        config=_config(
+            aws_region="ap-southeast-2",
+            aws_profile="s3-profile",
+            aws_bedrock_region="ap-south-1",
+            aws_bedrock_profile="vision-profile",
+            aws_bedrock_model_id="test-bedrock-model-id",
+        ),
+        cache_dir=tmp_path / "cache",
+    )
+
+    assert service._client() is base_session.bedrock
+    assert constructed == [{"profile_name": "vision-profile"}]
+    assert base_session.client_calls[0][0] == "bedrock-runtime"
+    assert base_session.client_calls[0][1]["region_name"] == "ap-south-1"
+    assert service.model_id == "test-bedrock-model-id"
+
+
+def test_bedrock_uses_default_provider_chain_independently_of_aws_profile(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    default_session = FakeSession()
+    constructed: list[dict[str, Any]] = []
+
+    def fake_session(**kwargs: Any) -> FakeSession:
+        constructed.append(kwargs)
+        return default_session
+
+    monkeypatch.setattr("app.processing.vision.service.boto3.Session", fake_session)
+    service = VisionService(
+        config=_config(
+            aws_profile="s3-only-profile",
+            aws_bedrock_profile=None,
+            aws_bedrock_region="eu-west-1",
+        ),
+        cache_dir=tmp_path / "cache",
+    )
+
+    assert service._client() is default_session.bedrock
+    assert constructed == [{}]
+    assert default_session.client_calls[0][1]["region_name"] == "eu-west-1"
+
+
+def test_bedrock_can_assume_a_cross_account_role(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    sts = FakeSts()
+    source_session = FakeSession(sts=sts)
+    target_session = FakeSession()
+    constructed: list[dict[str, Any]] = []
+
+    def fake_session(**kwargs: Any) -> FakeSession:
+        constructed.append(kwargs)
+        return target_session if "aws_access_key_id" in kwargs else source_session
+
+    monkeypatch.setattr("app.processing.vision.service.boto3.Session", fake_session)
+    service = VisionService(
+        config=_config(
+            aws_bedrock_region="us-east-1",
+            aws_bedrock_profile="source-profile",
+            aws_bedrock_role_arn="arn:aws:iam::123456789012:role/BedrockVisionRole",
+            aws_bedrock_role_external_id="approved-external-id",
+            aws_bedrock_role_session_name="VisionTestSession",
+        ),
+        cache_dir=tmp_path / "cache",
+    )
+
+    assert service._client() is target_session.bedrock
+    assert constructed[0] == {"profile_name": "source-profile"}
+    assert constructed[1]["aws_access_key_id"] == "temporary-access-id"
+    assert constructed[1]["aws_session_token"] == "temporary-session-token"
+    assert constructed[1]["region_name"] == "us-east-1"
+    assert sts.requests == [{
+        "RoleArn": "arn:aws:iam::123456789012:role/BedrockVisionRole",
+        "RoleSessionName": "VisionTestSession",
+        "ExternalId": "approved-external-id",
+    }]
+    assert target_session.client_calls[0][1]["region_name"] == "us-east-1"
+
+
+def test_cross_account_role_denial_has_no_credential_details(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    denied = ClientError(
+        {"Error": {"Code": "AccessDenied", "Message": "not trusted"}}, "AssumeRole"
+    )
+    source_session = FakeSession(sts=FakeSts(error=denied))
+    monkeypatch.setattr("app.processing.vision.service.boto3.Session", lambda **kwargs: source_session)
+    service = VisionService(
+        config=_config(aws_bedrock_role_arn="arn:aws:iam::123456789012:role/BedrockVisionRole"),
+        cache_dir=tmp_path / "cache",
+    )
+
+    with pytest.raises(VisionError, match="role assumption failed") as error:
+        service._client()
+    assert "temporary-secret" not in str(error.value)
 
 
 class FakeStorage:

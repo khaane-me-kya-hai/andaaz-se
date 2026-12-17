@@ -63,6 +63,9 @@ jobs:
         env:
           AWS_REGION: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
           AWS_S3_BUCKET: ${{ vars.AWS_S3_BUCKET || 'andaaz-se-hackathon-first-s3-bucket' }}
+          AWS_BEDROCK_REGION: ${{ vars.AWS_BEDROCK_REGION || vars.AWS_REGION || 'ap-southeast-2' }}
+          AWS_BEDROCK_ROLE_ARN: ${{ vars.AWS_BEDROCK_ROLE_ARN || '' }}
+          AWS_BEDROCK_ROLE_EXTERNAL_ID: ${{ secrets.AWS_BEDROCK_ROLE_EXTERNAL_ID || '' }}
           AWS_BEDROCK_MODEL_ID: amazon.nova-lite-v1:0
           S3_KEY: ${{ inputs.s3_key }}
         run: >-

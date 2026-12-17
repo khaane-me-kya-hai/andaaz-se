@@ -242,3 +242,54 @@ For a separate runtime that explicitly opts into `persist_evidence=True`, add on
   ]
 }
 ```
+## Independent Bedrock region, profile, and cross-account role
+
+Vision configuration is separate from the S3/Transcribe identity settings:
+
+```dotenv
+AWS_REGION=ap-southeast-2
+AWS_PROFILE=andaaz-se
+AWS_BEDROCK_REGION=ap-southeast-2
+AWS_BEDROCK_MODEL_ID=amazon.nova-lite-v1:0
+AWS_BEDROCK_PROFILE=andaaz-se
+AWS_BEDROCK_ROLE_ARN=
+AWS_BEDROCK_ROLE_EXTERNAL_ID=
+AWS_BEDROCK_ROLE_SESSION_NAME=AndaazSeBedrockVision
+```
+
+`AWS_BEDROCK_PROFILE` selects a Boto3 source profile only for Bedrock. Leave it blank in hosted environments that supply an IAM role through the standard credential provider chain. If `AWS_BEDROCK_ROLE_ARN` is set, the application uses the Bedrock profile or standard provider chain to call STS `AssumeRole`, then uses only the temporary returned credentials for the Bedrock Runtime client. The optional external ID must match the target role trust policy. Temporary values are memory-only and never logged or saved. Do not configure access keys.
+
+### Same-account setup
+
+For a role in the same AWS account, use **IAM → Roles → [the application role] → Add permissions** and attach the least-privilege `bedrock:InvokeModel` policy shown in section 5. Set `AWS_BEDROCK_ROLE_ARN` to that role ARN if the caller should assume it. Otherwise leave the field blank and grant the Bedrock permission to the source identity. Select a supported model in the configured `AWS_BEDROCK_REGION` and keep the exact `AWS_BEDROCK_MODEL_ID` unchanged unless an operator deliberately changes configuration.
+
+### Cross-account role setup in the AWS Console
+
+1. In the target AWS account, open **IAM → Roles → Create role → Custom trust policy**. Trust only the specific source account role that your local profile or GitHub OIDC workflow assumes. Replace the placeholders below. If you set `AWS_BEDROCK_ROLE_EXTERNAL_ID`, add the matching external ID condition and substitute the configured value. If it is unset, omit the `Condition` block. The source principal is an IAM role, never a user access key.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": {"AWS": "arn:aws:iam::SOURCE_ACCOUNT_ID:role/SOURCE_ROLE_NAME"},
+    "Action": "sts:AssumeRole",
+    "Condition": {"StringEquals": {"sts:ExternalId": "REPLACE_WITH_CONFIGURED_EXTERNAL_ID"}}
+  }]
+}
+```
+
+2. Attach the target role's permissions policy for `bedrock:InvokeModel` on the selected model ARN in `AWS_BEDROCK_REGION`. For the default model and region, use the Nova Lite resource policy in section 5. Do not grant S3 access to this target role unless it is separately needed.
+3. In the source account, attach `sts:AssumeRole` for only the target role ARN to the source role used by `AWS_BEDROCK_PROFILE` or GitHub Actions. If the target account also requires an external ID, configure the same value in `AWS_BEDROCK_ROLE_EXTERNAL_ID`. Preserve the GitHub source role's branch-scoped OIDC trust from section 5.
+4. Set `AWS_BEDROCK_ROLE_ARN` and, if configured, `AWS_BEDROCK_ROLE_EXTERNAL_ID`. Set `AWS_BEDROCK_PROFILE` for local use. In GitHub, set repository variable `AWS_BEDROCK_ROLE_ARN` and optional secret `AWS_BEDROCK_ROLE_EXTERNAL_ID`. The existing `AWS_BEDROCK_SMOKE_ROLE_ARN` variable remains the GitHub OIDC source role. That source role needs S3 `GetObject` on `videos/*` and `sts:AssumeRole` on the target role. The target role needs only Bedrock invocation.
+5. To verify the credential chain without invoking a model, inspect the IAM role trust/permission policies in the Console. Automated tests mock both STS and Converse. There is deliberately no Bedrock connectivity probe because it would send a model request.
+
+### Current live access blocker
+
+The operator reported this live response from Amazon Bedrock:
+
+```text
+ValidationException: Operation not allowed
+```
+
+This remains an AWS-side access blocker. The code provides `VisionAccessBlockedError` for that exact response, explains the checks to make, and does not retry the validation error or switch models. Check the chosen model's account access, model and region compatibility, organization-level service controls, and any source/target role trust and `bedrock:InvokeModel` policy. The blocker has not been diagnosed with live requests during this task. Mocked tests do not verify the AWS account, model access, role trust, or billing behavior. Do not run the paid smoke workflow until the access issue is resolved and a separate live run is explicitly approved.
