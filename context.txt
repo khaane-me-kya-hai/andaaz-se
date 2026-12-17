@@ -1,0 +1,86 @@
+# Andaaz Se — Project Context
+
+## Hackathon
+WeMakeDevs Winter Hacks 2026
+Duration: December 17–20
+AWS integration is mandatory for prizes.
+
+## Objective
+Convert traditional Indian cooking videos into structured,
+evidence-backed, interactive recipes while preserving implicit
+cooking knowledge, gestures, visual cues and original voice.
+
+## Finalized Architecture
+
+React/Next.js → FastAPI → S3 presigned upload
+→ Processing orchestrator → FFmpeg preprocessing
+
+Parallel processing:
+1. Amazon Transcribe → Timestamped speech events
+2. Adaptive frame sampling → Bedrock vision → Visual events
+
+Both feed into RecipeAlign.
+
+RecipeAlign → Evidence sufficiency check
+→ Adaptive frame retrieval if ambiguous
+→ Maximum two additional retrieval attempts
+→ Strands extraction agent
+→ CookGraph (NetworkX)
+→ TacitVerify
+→ Human clarification if required
+→ Validated procedural graph
+→ DynamoDB metadata + S3 evidence storage
+
+## Core Components
+
+### RecipeAlign
+- Multimodal temporal alignment
+- Speech and visual event matching
+- Gesture interpretation
+- Adaptive evidence retrieval
+
+### CookGraph
+- Procedural knowledge graph
+- Ingredient state transitions
+- Action dependencies
+- Conditional and parallel instructions
+- Timestamped evidence relationships
+
+### TacitVerify
+- Deterministic validation
+- Contradiction detection
+- Unsupported quantity detection
+- Evidence verification
+- Human-in-the-loop clarification
+
+## User-facing Features
+- Interactive recipe player
+- Original voice playback
+- Visual cooking progress comparison
+- Evidence-grounded GraphRAG Q&A
+- Personal utensil calibration
+
+## Technology Stack
+- Next.js, TypeScript, Tailwind CSS
+- Python, FastAPI, Pydantic
+- FFmpeg, OpenCV, NetworkX
+- AWS Strands Agents
+- Amazon Transcribe, Bedrock, S3, DynamoDB
+- Step Functions optional
+
+## Engineering Principles
+- Prefer deterministic processing wherever possible.
+- Cache intermediate processing results.
+- Avoid unnecessary LLM calls.
+- Never fabricate ingredient measurements.
+- Preserve evidence for every extracted instruction.
+- Use modular, independently testable components.
+- Prioritize a working end-to-end product.
+
+## Development Constraints
+- Four-day hackathon.
+- Limited Codex usage.
+- Luna for routine implementation.
+- Sol for complex module implementation.
+- Astra for architecture and difficult debugging.
+- Avoid unnecessary infrastructure and overengineering.
