@@ -102,11 +102,15 @@ def test_s3_client_is_created_lazily_without_credentials_arguments(monkeypatch: 
 
     client = Mock()
     created = Mock(return_value=client)
-    monkeypatch.setattr(s3_module.boto3, "client", created)
+    session = Mock()
+    session.client = created
+    session_factory = Mock(return_value=session)
+    monkeypatch.setattr(s3_module.boto3, "Session", session_factory)
     storage = make_storage()
     created.assert_not_called()
     client.generate_presigned_post.return_value = {"url": "u", "fields": {}}
     storage.generate_presigned_video_post("v1", "dish.mp4", "video/mp4", 10)
+    session_factory.assert_called_once_with(profile_name="andaaz-se")
     created.assert_called_once()
     assert created.call_args.args == ("s3",)
     assert "aws_access_key_id" not in created.call_args.kwargs
@@ -199,7 +203,9 @@ def test_s3_failures_are_wrapped_and_not_found_is_specific() -> None:
 
 
 def test_missing_bucket_is_reported_without_creating_client() -> None:
-    storage = S3Storage(bucket_name=None)
+    from app.core.config import Settings
+
+    storage = S3Storage(bucket_name=None, config=Settings(aws_s3_bucket=None))
     with pytest.raises(S3ConfigurationError):
         storage.object_exists("videos/v1/a.mp4")
 
