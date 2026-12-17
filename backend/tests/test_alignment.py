@@ -100,3 +100,31 @@ def test_conflicting_source_rejected_and_retrieval_cap():
 def test_weight_validation():
     with pytest.raises(AlignmentError):
         align_events("video-1", [], [], config=AlignmentConfig(temporal_weight=0.1))
+
+
+def test_unrelated_actions_are_unknown_and_remain_separate():
+    result = align_events("video-1", [speech("s1", "Stir onion"), speech("s2", "Chop onion")],
+                          [visual("v1", "Stir onion"), visual("v2", "Chop onion")])
+    assert {(match.speech_event_id, match.visual_event_id) for match in result.matches} == {
+        ("s1", "v1"), ("s2", "v2")}
+    assert len(result.aligned_events) == 2
+    assert all(pair.relationship == "unknown" for pair in result.rejected_pairs)
+
+
+def test_visual_only_state_is_valid_and_unsupported_quantity_is_not():
+    state = align_events("video-1", [], [visual(text="Onion is brown")])
+    assert state.sufficiency[0].sufficient
+    assert state.retrieval_recommendations == []
+    quantity = align_events("video-1", [], [visual(text="2 cups of onion")])
+    assert not quantity.sufficiency[0].sufficient
+    assert quantity.retrieval_recommendations == []
+    unsupported_speech = speech(text="Add 2 cups of onion").model_copy(update={"evidence": []})
+    result = align_events("video-1", [unsupported_speech], [])
+    assert any("unsupported quantity" in item.rationale for item in result.sufficiency)
+
+
+def test_matching_semantics_outside_tolerance_stay_unmatched():
+    result = align_events("video-1", [speech(start=1, end=2)], [visual(time=4.01)],
+                          config=AlignmentConfig(tolerance_seconds=2))
+    assert result.matches == []
+    assert len(result.aligned_events) == 2

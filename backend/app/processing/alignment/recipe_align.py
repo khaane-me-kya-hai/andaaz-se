@@ -126,10 +126,12 @@ def _relationship(speech: SpeechEvent, visual: VisualEvent, uncertain: bool) -> 
         visual_terms.add(visual.gesture.value)
     shared = speech_terms & visual_terms
     incompatible_ingredients = bool(speech_terms & _INGREDIENTS and visual_terms & _INGREDIENTS and not shared & _INGREDIENTS)
-    incompatible_actions = bool(speech_terms & _ACTIONS and visual_terms & _ACTIONS and not shared & _ACTIONS)
+    unrelated_actions = bool(speech_terms & _ACTIONS and visual_terms & _ACTIONS and not shared & _ACTIONS)
     negated = bool(set(re.findall(r"[\w\u0900-\u097f]+", speech.original_text.casefold())) & _NEGATION)
-    if incompatible_ingredients or incompatible_actions or (negated and shared):
-        return "contradictory", 0.0, "conflicting ingredient, action, or negation terms"
+    if unrelated_actions:
+        return "unknown", 0.0, "different actions do not establish support or contradiction"
+    if incompatible_ingredients or (negated and shared):
+        return "contradictory", 0.0, "conflicting ingredient or negation terms"
     if shared:
         score = min(1.0, 0.55 + 0.15 * len(shared))
         if uncertain:

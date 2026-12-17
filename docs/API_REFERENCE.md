@@ -176,3 +176,28 @@ interval_distance(a_start, a_end, b_start, b_end) -> float
 `AlignmentConfig` defaults to a two-second temporal tolerance, 0.35 temporal weight, 0.45 semantic weight, 0.20 evidence weight, 0.25 minimum semantic score, 0.48 final match threshold, and two-second retrieval window padding. Weights must total one. `AlignmentResult` contains aligned events, match explanations, rejected semantic pairs, unmatched IDs, sufficiency results and retrieval recommendations. Recommendations include target event ID, reason, missing type, window and priority. The assessor enforces the existing maximum of two additional attempts. It never retrieves evidence itself.
 
 For example, narrated “Stir the onions” from 1–2 seconds and a sampled “A hand stirs onions” frame at 3 seconds align under the default tolerance. An overlapping spoon observation remains unmatched because temporal proximity alone does not establish semantic support. Original speech and frame references are retained.
+
+### `app.processing.evidence`
+
+```python
+run_adaptive_retrieval(
+    video_path: str | Path,
+    output_dir: str | Path,
+    duration_seconds: float,
+    transcription: TranscriptionResult,
+    initial_sampling: SamplingResult,
+    initial_vision: VisionAnalysisResult,
+    vision_service: VisionService,
+    *,
+    alignment: AlignmentResult | None = None,
+    config: EvidenceRetrievalConfig | None = None,
+    alignment_config: AlignmentConfig | None = None,
+    sample_window: Callable[..., SamplingResult] = sample_timestamp_window,
+) -> EvidenceRetrievalOutcome
+```
+
+`EvidenceRetrievalConfig` defaults to `max_attempts=2`, `total_frame_budget=30`, `total_inference_request_budget=10`, `frames_per_attempt=8`, `interval_seconds=0.5`, and `duplicate_tolerance_seconds=0.05`. Frame and inference limits include the initial results. Request allowance reserves all configured VisionService retries before each call. A failed Bedrock call conservatively consumes its reserved allowance. Use the same VisionService instance as the initial analysis when its per-video frame cap matters. The injected `sample_window` enables deterministic tests. Video duration must be positive and finite, and all input source video IDs must match.
+
+`EvidenceRetrievalOutcome` contains the final `alignment` and aggregated `vision`, `attempts` with windows, actual frame times, frame/event IDs, request usage and any blocked-access error, `lineage` links between old and new aligned IDs, cumulative `frames_used` and `inference_requests_used`, unresolved IDs, `clarification_candidates` with reasons and evidence, and a status of `sufficient`, `attempt_limit`, `budget_exhausted`, `no_visual_recommendation`, or `bedrock_blocked`. `EvidenceSufficiencyResult.retrieval_results` records targeted attempt numbers and any newly supporting visual evidence. All contracts serialize through Pydantic JSON mode.
+
+Only `missing_evidence_type="visual"` recommendations produce windows. Missing speech and unobservable claims are passed through as unresolved clarification candidates. The module does not expose an HTTP endpoint or create AWS clients. `VisionAccessBlockedError` is caught and reported with partial results; other media, validation, and service errors remain explicit exceptions. Never substitute mock results during production processing.
