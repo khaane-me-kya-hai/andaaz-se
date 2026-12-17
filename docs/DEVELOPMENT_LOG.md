@@ -69,3 +69,7 @@ Continuation verification: `python -m pytest backend/tests -q` passed with 89 te
 ## Prompt 8 — RecipeAlign
 
 Implemented deterministic temporal and vocabulary-based alignment from `9a70c84`. Added `backend/app/processing/alignment/recipe_align.py`, exports, and synthetic tests. Segmented speech is primary, raw words add evidence provenance, and uncertain vision remains labeled. No AWS or language model call was made. The focused suite passed 8 tests and the full backend suite passed 97 tests with synthetic FFmpeg media enabled. Python compilation and `git diff --check` passed. The Bedrock live access blocker remains `ValidationException: Operation not allowed`. Future work includes adaptive retrieval decisions, extraction, CookGraph and TacitVerify.
+
+## Product architecture lock
+
+The product scope now includes the private family cookbook, validated living recipes, Andaaz Translator, camera-based CookSync, evidence-grounded GraphRAG, session summaries, and opt-in Recipe Relay. `docs/PRODUCT_FLOW.md` defines the five views, journey, privacy and approval boundaries, and future CookGraph requirements. `INSTRUCTIONS.md`, `README.md`, and `docs/ARCHITECTURE.md` point to this lock. No product feature, backend algorithm, AWS integration, or paid call was added in this documentation update. Prompt 9 has no specification or implementation in this checkout; its scope remains to be supplied separately. Bedrock live access remains blocked by `ValidationException: Operation not allowed`.

@@ -1,6 +1,6 @@
 # Andaaz Se
 
-Andaaz Se converts traditional Indian cooking videos into evidence-backed, interactive recipes. It preserves speech, gestures, visual evidence, procedural dependencies, and uncertainty so that recipes can be reviewed instead of inventing unsupported measurements.
+Andaaz Se is a family cooking knowledge preservation and live guidance application. It turns family cooking recordings into evidence-backed living recipes, then supports cooking sessions and opt-in knowledge sharing. It preserves speech, gestures, visual evidence, procedural dependencies, and uncertainty so that recipes can be reviewed instead of inventing unsupported measurements. The locked five-view product journey is in [docs/PRODUCT_FLOW.md](docs/PRODUCT_FLOW.md); most user-facing features remain future work.
 
 ## Architecture overview
 
