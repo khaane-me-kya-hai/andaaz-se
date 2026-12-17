@@ -1,4 +1,6 @@
-# AWS setup guide
+# AWS setup
+
+See [durable persistence and private publication](PERSISTENCE.md) for the configured DynamoDB table, private artifact layout, and repository permissions. guide
 
 AWS calls are optional for local tests. This repository does not create buckets, IAM policies, roles, budgets, or other AWS resources. The commands below never ask for AWS access keys. Configure IAM Identity Center (SSO) access with an administrator if the `andaaz-se` profile is not already available.
 

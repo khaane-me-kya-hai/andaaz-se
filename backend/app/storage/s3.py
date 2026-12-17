@@ -293,6 +293,50 @@ class S3Storage:
             raise S3StorageError(f"S3 upload completed but the object is missing: {key}")
         return metadata
 
+    def put_immutable_json(self, key: str, payload: bytes) -> S3ObjectMetadata:
+        """Create an object or reuse an existing copy with the same digest and length."""
+        key = validate_s3_key(key)
+        digest = hashlib.sha256(payload).hexdigest()
+        bucket = self._bucket()
+        try:
+            self._client().put_object(
+                Bucket=bucket, Key=key, Body=payload, ContentType="application/json",
+                Metadata={"sha256": digest}, IfNoneMatch="*",
+            )
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code")
+            if code not in {"PreconditionFailed", "412"}:
+                raise self._aws_error("immutable PutObject", exc) from exc
+            existing = self.head_object(key)
+            if existing is None or existing.size_bytes != len(payload) or existing.metadata.get("sha256") != digest:
+                raise S3StorageError("The immutable S3 key already has different content") from exc
+            return existing
+        except BotoCoreError as exc:
+            raise self._aws_error("immutable PutObject", exc) from exc
+        return S3ObjectMetadata(
+            bucket=bucket, key=key, size_bytes=len(payload), content_type="application/json", metadata={"sha256": digest},
+        )
+
+    def read_verified_json(self, key: str, *, sha256: str, size_bytes: int) -> bytes:
+        """Read the expected version of a private JSON artifact and verify its content."""
+        key = validate_s3_key(key)
+        try:
+            response = self._client().get_object(Bucket=self._bucket(), Key=key)
+            body = response["Body"]
+            try:
+                payload = body.read(size_bytes + 1)
+            finally:
+                body.close()
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in {"404", "NoSuchKey", "NotFound"}:
+                raise S3ObjectNotFoundError("The committed S3 artifact is missing") from exc
+            raise self._aws_error("GetObject", exc) from exc
+        except BotoCoreError as exc:
+            raise self._aws_error("GetObject", exc) from exc
+        if len(payload) != size_bytes or hashlib.sha256(payload).hexdigest() != sha256:
+            raise S3StorageError("The S3 artifact does not match its committed digest or length")
+        return payload
+
     def download_file(
         self,
         key: str,

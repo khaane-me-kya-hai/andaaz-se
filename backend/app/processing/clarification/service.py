@@ -59,7 +59,7 @@ def _resolved(
     )
 
 
-def _apply_changes(extraction: ExtractionOutcome, corrections: list[AppliedCorrection]) -> ExtractionOutcome:
+def apply_claim_changes(extraction: ExtractionOutcome, corrections: list[AppliedCorrection]) -> ExtractionOutcome:
     updated = extraction.model_copy(deep=True)
     patches = {}
     for correction in corrections:
@@ -228,7 +228,7 @@ class ClarificationService:
         cases = [self._case(draft, revision_id, key) for key in ids]
         when = self._now()
         corrections = [self._make_correction(base, case, actor_id, when) for case in cases]
-        extraction = _apply_changes(base.extraction, corrections)
+        extraction = apply_claim_changes(base.extraction, corrections)
         graph = build_cookgraph(extraction)
         document = graph.document
         original_issues = {item.model_dump_json() for item in base.graph.issues}

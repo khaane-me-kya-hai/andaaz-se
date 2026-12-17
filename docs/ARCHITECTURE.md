@@ -11,7 +11,7 @@ This document follows the locked backend flow in `context.txt` and `architecture
 5. RecipeAlign aligns timestamped speech and visual/gesture events. Evidence sufficiency checks identify gaps and adaptive retrieval is limited to at most two additional evidence retrieval **attempts**. An attempt may retrieve one or more frames as selected by the retrieval component. The limit counts attempts, not total frames.
 6. The Strands extraction agent produces an evidence-linked draft. CookGraph construction uses NetworkX to represent ingredient state changes, action ordering, conditional and parallel steps, and evidence edges in an unvalidated graph.
 7. TacitVerify checks evidence, measurements, procedure, and checkpoints and opens a pending expert handoff. The clarification service records answers and explicit review, applies approved corrections to a new draft revision, and reruns TacitVerify.
-8. Validated recipe graph metadata is planned for DynamoDB. Original media, transcription audio, and evidence remain private S3 objects.
+8. DynamoDB records job, draft, revision, clarification, and private publication metadata. S3 stores the original media, evidence, and large revision artifacts. The private publication service verifies exact-revision validation and explicit approval. [Persistence contract](PERSISTENCE.md)
 
 ## Component responsibilities and status
 
@@ -20,7 +20,7 @@ This document follows the locked backend flow in `context.txt` and `architecture
 | Next.js frontend | Five product views, including private capture and the interactive player in CookSync | Foundation landing page only |
 | FastAPI | Health and media URL endpoints | Implemented; media endpoints are loopback-only in development with a bounded per-IP rate limit pending public authentication and ownership |
 | Shared Pydantic schemas | IDs, timestamps, provenance, recipe graph, jobs | Implemented |
-| S3 storage | Private URLs, object keys, local transfers, metadata | Implemented, mocked tests |
+| S3 storage | Private media and immutable structured artifacts | Implemented with AWS fakes, including digest verification on artifact reads. |
 | FFmpeg/FFprobe | Metadata, synchronized 16 kHz mono PCM WAV, requested frames and near-EOF last-frame fallback | Implemented; synthetic integration test requires local binaries |
 | Amazon Transcribe | Batch job, Hindi/Indian English/single- and multi-language ID, cached JSON, raw word events and deterministic speech segments | Implemented, mocked tests only |
 | Adaptive sampler | Sparse, locally scored frame selection and targeted timestamp-window sampling | Implemented, deterministic local tests including FFmpeg synthetic video; no AWS calls |
@@ -30,9 +30,9 @@ This document follows the locked backend flow in `context.txt` and `architecture
 | Strands extraction | Evidence-grounded draft generation through the Bedrock provider | Implemented with fakes. Drafts feed CookGraph construction and deterministic TacitVerify checks. [Extraction contract](IMPLEMENTATION_STATUS.md#prompt-12-extraction-draft) |
 | CookGraph | Checkpoints, ingredient state transitions, preconditions, permitted, conditional and parallel transitions, timestamped evidence, and uncertainty for online tracking and graph queries | NetworkX draft builder, queries, structural issues, and v1 JSON implemented. [CookGraph contract](IMPLEMENTATION_STATUS.md#prompt-13-procedural-graph) |
 | TacitVerify | Deterministic findings and pending expert questions | Implemented for CookGraph drafts. [Validation contract](IMPLEMENTATION_STATUS.md#prompt-14-deterministic-validation) |
-| Human clarification | Revision-bound answers, explicit review, provenance, and revalidation | Backend service implemented with in-memory storage and an injected authorization policy. API and durable storage are pending. [Clarification contract](IMPLEMENTATION_STATUS.md#prompt-15-expert-clarification-and-revalidation) |
-| DynamoDB | Recipe/job metadata | Pending |
-| Orchestrator | Job stages from stored original through the evidence handoff | Implemented with AWS fakes. Upload-to-job API wiring and job persistence are pending. |
+| Human clarification | Revision-bound answers, explicit review, provenance, and revalidation | Backend service implemented with in-memory storage and an injected authorization policy. Durable storage is available. API wiring is pending. [Clarification contract](IMPLEMENTATION_STATUS.md#prompt-15-expert-clarification-and-revalidation) |
+| DynamoDB | Owner-scoped job, recipe revision, lifecycle, and publication metadata | Implemented with AWS fakes. [Table and access patterns](PERSISTENCE.md#dynamodb-key-layout) |
+| Orchestrator | Job stages from stored original through the evidence handoff | Implemented with AWS fakes. A job repository is available. Upload-to-job API wiring is pending. |
 
 ## Future product integration
 
@@ -69,6 +69,9 @@ processing.verification ──> ProceduralCookGraph + extraction grounding helpe
                         └──> deterministic validation result and pending clarification requests
 processing.clarification ──> extraction snapshot + pending requests + authorized expert review
                          └──> revised CookGraph + full TacitVerify revalidation
+storage jobs/drafts ──> owner-scoped DynamoDB metadata + private S3 artifacts
+storage publication ──> committed revision + exact TacitVerify result + explicit approval
+                    └──> private cookbook metadata and immutable publication receipt
 ```
 
 ## Adaptive sampling design
