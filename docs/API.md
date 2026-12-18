@@ -37,6 +37,27 @@ Use the existing AWS settings from [PERSISTENCE.md](PERSISTENCE.md). For a brows
 | `GET /utensils` · `POST /utensils` | List the authenticated cook's calibrations or create a personal utensil. |
 | `GET /utensils/{utensil_id}` · `PUT /utensils/{utensil_id}` · `DELETE /utensils/{utensil_id}?version=1` | Read, replace, or remove one owned mapping. Replacement and deletion require its current version. |
 | `POST /recipes/{recipe_id}/adapt-measurements` | Adapt the exact published revision for its owner or a cook with an existing recipe grant. |
+| `POST /cooking-sessions` | Start a private CookSync session on the exact current published revision. |
+| `GET /cooking-sessions/{session_id}` | Retrieve the authenticated cook's session and replayed procedural state. |
+| `POST /cooking-sessions/{session_id}/observations` | Record a manual observation, correction, or lifecycle event. |
+
+## CookSync manual sessions
+
+Start with `{"session_id":"<uuid>","recipe_id":"<recipe-id>","revision_id":"<published-revision>","target":null}`. Supply `{"utensil_id":"<uuid>","version":1}` as the target to pin a confirmed personal calibration. The cook can retry the same start with the same ID and parameters. The response includes the exact publication and revision, adapted measurements, active and available actions, blockers, branch conditions, ingredient states, checkpoint guidance, and original video evidence. A saved session remains on its original published revision. Reads also check current recipe access.
+
+Submit `{"event_id":"<uuid>","version":1,"observation":{"source":"manual_confirmation","value":{"kind":"start_action","action_id":"stir"}}}`. The returned action run ID is the start event ID. Repeating an identical event ID returns current state without applying it again. Use the latest session version for each new event. Stale updates and invalid transitions return `409`. Session history uses server timestamps and keeps each observation's source.
+
+| Observation kind | Fields in `value` |
+| --- | --- |
+| `start_action` | `action_id` |
+| `checkpoint` | `action_id`, `run_id`, `checkpoint_id` |
+| `complete_action` | `action_id`, `run_id`, and `transition_ids` with one explicitly confirmed outcome per applicable ingredient |
+| `ingredient_state` | `state_id` for an initially unknown ingredient |
+| `condition` | `condition_id` and `value` of `met`, `not_met`, or `unknown` |
+| `pause`, `resume`, `complete`, `abandon` | Lifecycle commands without additional fields |
+| `correct` | `event_id` to retract and a `reason`. Use observation source `manual_correction`. |
+
+Manual confirmations can attach an optional `evidence_id` from the pinned graph. Corrections retain their target in history and replay later observations, returning reasons for invalidated progress. Record corrected progress as a new observation. Finish requires completed active and required actions. Unselected conditional branches stay optional, with unknown conditions still visible. Closed sessions reject new changes. The API sanitizes evidence references and uses the existing short-lived original media endpoint with the pinned revision.
 
 ## Andaaz Translator
 

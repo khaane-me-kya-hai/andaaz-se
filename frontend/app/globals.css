@@ -126,6 +126,8 @@ input[type=file] { font-size: .875rem; }
 .steps, .future-tools { display: grid; gap: .65rem; }
 .future-tools button { width: 100%; text-align: left; }
 .future-tools small { display: block; }
+.cook button, .cook .primary, .cook select { min-height: 3rem; }
+.cook h3 { font-size: 1.45rem; }
 
 @media (min-width: 48rem) {
   .sign-in, .two-columns { grid-template-columns: 1fr 1fr; }

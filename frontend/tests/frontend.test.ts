@@ -3,9 +3,34 @@ import { test } from "node:test";
 import { ApiError, createApi } from "../lib/api";
 import { readExpertAnswer } from "../lib/answers";
 import type { Clarification, Draft, JobDetail, Recipe } from "../lib/contracts";
+import { eventDescription } from "../lib/cooksync";
 import { formatMeasurement, readCalibration } from "../lib/translation";
 import { needsPlaybackRefresh, restorePlayback, seekVideo } from "../lib/video";
 import { canRequestPublication, evidenceTime, watchJob } from "../lib/workflow";
+
+test("CookSync binds observation retries and corrections to a private session and its version", async () => {
+  const calls: unknown[] = [];
+  const api = createApi("family-key", undefined, async (path, request) => {
+    assert.equal(new Headers(request?.headers).get("Authorization"), "Bearer family-key");
+    calls.push([path, request?.method, request?.body ? JSON.parse(String(request.body)) : null]);
+    return Response.json({ id: "cook-session" });
+  });
+  const start = { session_id: "cook-session", recipe_id: "family-recipe", revision_id: "rev:1", target: null };
+  const observation = { source: "manual_correction" as const, value: { kind: "correct" as const, event_id: "old", reason: "Still stirring" } };
+  const body = { event_id: "retry-id", version: 3, observation };
+  await api.startCooking(start);
+  await api.cookingSession(start.session_id);
+  await api.observeCooking(start.session_id, body);
+  await api.observeCooking(start.session_id, body);
+  assert.deepEqual(calls, [
+    ["/api/cooking-sessions", "POST", start],
+    ["/api/cooking-sessions/cook-session", "GET", null],
+    ["/api/cooking-sessions/cook-session/observations", "POST", body],
+    ["/api/cooking-sessions/cook-session/observations", "POST", body],
+  ]);
+  assert.equal(eventDescription({ id: "retry-id", session_id: start.session_id, observation, observed_at: "" }, new Map()),
+    "Correction · Still stirring");
+});
 
 const signal = new AbortController().signal;
 

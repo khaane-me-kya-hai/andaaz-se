@@ -114,7 +114,7 @@ try {
   await page.getByRole("heading", { level: 1, name: "Family onion recipe" }).waitFor();
   await page.getByRole("heading", { name: "Confirmed by an expert" }).waitFor();
   assert.ok(await page.getByText("one katori", { exact: true }).count() > 0);
-  await page.getByRole("button", { name: /CookSync.*Unavailable/ }).waitFor();
+  await page.getByRole("link", { name: "Start cooking" }).waitFor();
   const recipeUrl = page.url();
   const video = page.getByLabel("Original cooking video");
   await page.waitForFunction(() => document.querySelector('video[aria-label="Original cooking video"]')?.readyState >= 1);

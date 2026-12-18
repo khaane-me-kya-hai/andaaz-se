@@ -8,6 +8,7 @@ from fastapi.routing import APIRoute
 
 from app.api.workflow import WorkerBusy, WorkflowConflict
 from app.processing.clarification import ConcurrentDraftUpdate, InvalidClarificationTransition, InvalidCorrection, StaleDraftRevision
+from app.processing.cooksync.tracker import InvalidProgress
 from app.schemas import ContractModel
 from app.storage.dynamodb import PersistenceConflict, PersistenceError
 from app.storage.publication import PublicationNotReady
@@ -46,7 +47,7 @@ class PrivateRoute(APIRoute):
                 raise HTTPException(413, str(exc)) from None
             except (InvalidVideoUpload, InvalidCorrection) as exc:
                 raise HTTPException(422, str(exc)) from None
-            except (WorkflowConflict, PublicationNotReady, InvalidClarificationTransition, StaleDraftRevision) as exc:
+            except (WorkflowConflict, PublicationNotReady, InvalidClarificationTransition, StaleDraftRevision, InvalidProgress) as exc:
                 raise HTTPException(409, str(exc)) from None
             except (PersistenceConflict, ConcurrentDraftUpdate):
                 raise HTTPException(409, "The record changed. Reload it before trying again.") from None

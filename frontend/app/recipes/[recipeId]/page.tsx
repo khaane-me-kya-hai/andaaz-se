@@ -60,6 +60,7 @@ export default function RecipeOverview() {
     <Link href="/">← Family cookbook</Link>
     <PageHeading eyebrow="Published · Private family recipe" title={recipe.title}>
       <p>Added {dateLabel(recipe.published_at)}</p>
+      <Link className="primary" href={"/cooksync/start/" + encodeURIComponent(recipeId)}>Start cooking</Link>
     </PageHeading>
     <div className="editor-grid overview-grid">
       <div className="stack">
@@ -116,7 +117,7 @@ export default function RecipeOverview() {
         </details>
         <nav className="panel stack" aria-label="Recipe tools">
           <h2>Recipe tools</h2>
-          <div className="future-tools">{["CookSync", "Recipe Relay"].map((name) =>
+          <div className="future-tools">{["Recipe Relay"].map((name) =>
             <button key={name} type="button" disabled>{name}<small>Unavailable</small></button>)}</div>
         </nav>
       </div>

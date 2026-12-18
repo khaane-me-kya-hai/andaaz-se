@@ -123,8 +123,53 @@ try {
   await snapshot(family, "translator-mobile");
   await family.getByRole("button", { name: "Original measurements" }).click();
   assert.equal(await family.getByText("1.5 of My cups (360 ml)", { exact: false }).count(), 0);
+  await family.getByRole("link", { name: "Start cooking" }).click();
+  await family.getByLabel("Cook with").selectOption({ label: "My cups · 240 ml" });
+  await family.getByRole("button", { name: "Start cooking session" }).click();
+  await family.waitForURL(/\/cooksync\/[^/]+$/);
+  const sessionUrl = family.url();
+  await family.getByRole("heading", { name: "Cooking", exact: true }).waitFor();
+  await family.getByText("Adapted · 1.5 of My cups", { exact: true }).waitFor();
+  assert.equal(await family.getByRole("button", { name: "Finish session" }).isDisabled(), true);
+  await family.getByRole("button", { name: "Start action" }).click();
+  await family.getByLabel("Original cooking video").evaluate((video) => {
+    video.addEventListener("playing", () => { video.dataset.referencePlayed = "true"; }, { once: true });
+  });
+  await family.getByRole("button", { name: "Replay action reference" }).click();
+  await family.waitForFunction(() => {
+    const clip = document.querySelector('video[aria-label="Original cooking video"]');
+    return clip && clip.currentTime > 0 && clip.muted === false && clip.dataset.referencePlayed === "true";
+  });
+  await family.getByRole("button", { name: "Pause cooking" }).click();
+  await family.getByRole("heading", { name: "Paused", exact: true }).waitFor();
+  await family.reload();
+  await family.getByLabel("Family access key").fill("expert".repeat(12));
+  await family.getByRole("button", { name: "Sign in" }).click();
+  await family.getByRole("heading", { name: "Paused", exact: true }).waitFor();
+  assert.equal(await family.getByRole("button", { name: "Confirm action done" }).isDisabled(), true);
+  await family.getByRole("button", { name: "Resume cooking" }).click();
+  await family.getByRole("heading", { name: "Cooking", exact: true }).waitFor();
+  assert.equal(await family.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await snapshot(family, "cooksync-mobile");
+  await family.setViewportSize({ width: 1440, height: 1000 });
+  await family.evaluate(() => window.scrollTo(0, 0));
+  await snapshot(family, "cooksync-active");
+  await family.getByRole("button", { name: "Confirm action done" }).click();
+  const completed = family.locator("article").filter({ hasText: "Completed · Stir some onion" });
+  await completed.getByText("Correct observation").click();
+  await completed.getByLabel("Reason for correction").fill("Still stirring");
+  await completed.getByRole("button", { name: "Retract observation" }).click();
+  await family.getByText("Removed from current progress · Retracted by a correction.").waitFor();
+  await family.getByRole("button", { name: "Confirm action done" }).click();
+  await family.getByRole("button", { name: "Finish session" }).click();
+  await family.getByRole("heading", { name: "Session completed", exact: true }).waitFor();
+  await snapshot(family, "cooksync-completed");
+  await owner.goto(sessionUrl);
+  await owner.getByLabel("Family access key").fill("owner".repeat(12));
+  await owner.getByRole("button", { name: "Sign in" }).click();
+  await owner.getByRole("alert").filter({ hasText: "private resource was not found" }).waitFor();
   assert.deepEqual(errors, []);
-  console.log("Passed browser Translator journey: calibration CRUD, two authorized cooks, reviewed quantities, private publication, pinned source provenance, unresolved wording, adaptation loading and errors, video evidence, and mobile layout.");
+  console.log("Passed Translator and CookSync browser journeys, including session privacy, recovery, correction, completion, original video, and mobile layout.");
 } finally {
   await browser.close();
 }

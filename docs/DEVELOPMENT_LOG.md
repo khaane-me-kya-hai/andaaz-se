@@ -83,3 +83,9 @@ Starting from verified team base `094bacd`, implemented `backend/app/processing/
 Built from `c2e1c27`. Personal utensil records use owner-scoped DynamoDB items and version checks. Publication approval saves confirmed source calibration snapshots. Recipe Overview adapts confirmed measurements using deterministic arithmetic and retains the original wording and evidence.
 
 All 272 backend tests and 10 frontend tests passed, along with TypeScript, the production build, Python compilation, and both browser journeys. The frontend has no lint command. Browser verification used synthetic footage and AWS fakes. The hosted workflow filters to `vineet`. Live Bedrock remains blocked by `ValidationException: Operation not allowed`. [Implementation and verification](IMPLEMENTATION_STATUS.md#andaaz-translator)
+
+## Prompt 20 — CookSync manual cooking on `pks`
+
+Built from `dc253b4`. Sessions pin the published CookGraph and utensil calibration. The tracker replays manual confirmations and corrections against dependencies, branches, checkpoints, and observed ingredient states. Existing DynamoDB and S3 repositories support private recovery and timestamped evidence. The camera observation contract is typed for future use.
+
+All 278 backend tests, 11 frontend tests, TypeScript, production build, Python compilation, and the Chrome manual cooking journey passed. There is no frontend lint script. The browser used synthetic footage and AWS fakes. [Implementation status](IMPLEMENTATION_STATUS.md#cooksync-manual-cooking)

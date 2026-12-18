@@ -17,7 +17,7 @@ This document follows the locked backend flow in `context.txt` and `architecture
 
 | Component | Responsibility | Status |
 |---|---|---|
-| Next.js frontend | Five product views, including private capture and the interactive player in CookSync | Foundation landing page only |
+| Next.js frontend | Five product views, including private capture and the interactive player in CookSync | Private cookbook, Recipe Studio, Recipe Overview with Andaaz Translator, and manual CookSync |
 | FastAPI | Authenticated upload, job execution, family cookbook, review, publication and private playback | Implemented with server-managed bearer identities, owner and per-recipe reviewer access, and local AWS fakes. [API](API.md) |
 | Shared Pydantic schemas | IDs, timestamps, provenance, recipe graph, jobs | Implemented |
 | S3 storage | Private media and immutable structured artifacts | Implemented with AWS fakes, including digest verification on artifact reads. |
@@ -37,6 +37,8 @@ This document follows the locked backend flow in `context.txt` and `architecture
 ## Future product integration
 
 The product views build on the validated recipe graph, DynamoDB metadata, and private S3 evidence. Recipe Studio uses the recording pipeline; CookSync consumes a validated recipe version and selectively observes a separate live session. Bounded Bedrock inference provides checkpoint observations, while deterministic tracking evaluates permitted transitions and applies user confirmations or corrections. Tracking drives adaptive playback from the original timestamped video and voice. GraphRAG retrieves authorized graph evidence and expert answers. Recipe Relay feeds proposed changes back through expert approval and TacitVerify before a new version is published. See [the product flow](PRODUCT_FLOW.md) for user-facing behavior and the consent boundaries.
+
+Manual CookSync pins an immutable publication receipt and the cook's selected calibration. A conditional write in the cook's existing DynamoDB partition appends each versioned observation. The tracker replays history against CookGraph prerequisites, condition gates, state transitions, and checkpoints. Individual runs distinguish repeated actions, and multiple available actions can remain active. A correction retracts its target and reevaluates dependent events. The browser selects and replays original reference evidence using the pinned recipe revision. The typed camera observation carries separate provenance for the future live path. [CookSync API](API.md#cooksync-manual-sessions)
 
 ## Shared data contracts
 

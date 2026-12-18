@@ -30,8 +30,8 @@ class RecipeAccess:
             actor == self.actor.id and recipe == self.meta.draft_id and (self.is_owner or operation == "read")
         ))
 
-    def published(self) -> PublishedRecipeMetadata:
-        record = self.publication().get_published(self.meta.draft_id, actor_id=self.actor.id)
+    def published(self, revision_id: str | None = None) -> PublishedRecipeMetadata:
+        record = self.publication().get_published(self.meta.draft_id, actor_id=self.actor.id, revision_id=revision_id)
         if record is None:
             raise KeyError("Published recipe not found")
         return record

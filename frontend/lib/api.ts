@@ -4,6 +4,7 @@ import type {
 } from "./contracts";
 import { uploadContentType } from "./video";
 import type { Calibration, CalibrationInput, CalibrationRef, SourceSelection, Translation } from "./translation";
+import type { CookingSession, ObservationRequest, StartCooking } from "./cooksync";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public retryAfter: string | null = null) {
@@ -103,6 +104,12 @@ export function createApi(token: string, onUnauthorized: () => void = () => {}, 
       request<void>("/utensils/" + segment(id) + "?version=" + version, signal, { method: "DELETE" }),
     adapt: (id: string, revision: string, target: CalibrationRef | null, signal?: AbortSignal) =>
       request<Translation>(recipePath(id) + "/adapt-measurements", signal, { body: { revision_id: revision, target } }),
+    startCooking: (body: StartCooking, signal?: AbortSignal) =>
+      request<CookingSession>("/cooking-sessions", signal, { body }),
+    cookingSession: (id: string, signal?: AbortSignal) =>
+      request<CookingSession>("/cooking-sessions/" + segment(id), signal),
+    observeCooking: (id: string, body: ObservationRequest, signal?: AbortSignal) =>
+      request<CookingSession>("/cooking-sessions/" + segment(id) + "/observations", signal, { body }),
     playback: (id: string, revision: string, signal?: AbortSignal, evidence?: string) =>
       request<Playback>("/media/download-url", signal, {
         body: { recipe_id: id, revision_id: revision, ...(evidence ? { evidence_id: evidence } : {}) },

@@ -3,12 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage } from "../lib/api";
 import type { Evidence } from "../lib/contracts";
-import { needsPlaybackRefresh, restorePlayback, seekVideo, type PlaybackPosition } from "../lib/video";
+import { needsPlaybackRefresh, restorePlayback, type PlaybackPosition } from "../lib/video";
 import { evidenceTime } from "../lib/workflow";
 import { useApi } from "./session";
 import { Empty, Notice } from "./ui";
 
-export type SeekRequest = { seconds: number };
+export type SeekRequest = { seconds: number; play?: boolean; endSeconds?: number };
 
 export function EvidenceList({ evidence, onSeek }: {
   evidence: Evidence[];
@@ -40,6 +40,7 @@ export function OriginalVideo({ recipeId, revision, seek }: {
   const refreshing = useRef(false);
   const automaticRetry = useRef(false);
   const handledSeek = useRef<SeekRequest | null>(null);
+  const clip = useRef<{ start: number; end: number } | null>(null);
   const [media, setMedia] = useState<{ url: string; expiresAt: number; version: number }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -75,13 +76,15 @@ export function OriginalVideo({ recipeId, revision, seek }: {
     if (!seek || handledSeek.current === seek) return;
     handledSeek.current = seek;
     const video = element.current;
-    const position = { seconds: seek.seconds, resume: !!video && !video.paused };
+    const position = { seconds: seek.seconds, resume: seek.play ?? (!!video && !video.paused) };
+    clip.current = seek.play && seek.endSeconds !== undefined && seek.endSeconds > seek.seconds
+      ? { start: seek.seconds, end: seek.endSeconds } : null;
     if (media && needsPlaybackRefresh(media.expiresAt, Date.now())) {
       automaticRetry.current = false;
       pending.current = position;
       void refresh();
     } else if (video && video.readyState >= 1 && !refreshing.current) {
-      seekVideo(video, seek.seconds);
+      restorePlayback(video, position);
     } else {
       pending.current = position;
     }
@@ -109,10 +112,18 @@ export function OriginalVideo({ recipeId, revision, seek }: {
       onTimeUpdate={(event) => {
         const video = event.currentTarget;
         if (video.readyState >= 1) lastPosition.current.seconds = video.currentTime;
+        if (clip.current && video.currentTime >= clip.current.end) {
+          clip.current = null;
+          video.pause();
+        }
       }}
       onPlay={(event) => { lastPosition.current.resume = true; renewPosition(event.currentTarget); }}
       onPause={(event) => { if (!event.currentTarget.error) lastPosition.current.resume = false; }}
-      onSeeking={(event) => renewPosition(event.currentTarget)}
+      onSeeking={(event) => {
+        const position = event.currentTarget.currentTime;
+        if (clip.current && (position < clip.current.start - 0.05 || position > clip.current.end)) clip.current = null;
+        renewPosition(event.currentTarget);
+      }}
       onPlaying={() => { automaticRetry.current = false; }}
       onError={() => {
         if (refreshing.current) return;
