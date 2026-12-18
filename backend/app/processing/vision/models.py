@@ -47,6 +47,8 @@ class _ModelResponse(ContractModel):
 
 class VisionAnalysisResult(ContractModel):
     source_video_id: ContractId
+    model_provider: str = Field(default="bedrock", min_length=1, max_length=40)
+    model_id: str = Field(default="amazon.nova-lite-v1:0", min_length=1, max_length=128)
     observations: list[VisionObservation] = Field(default_factory=list)
     visual_events: list[VisualEvent] = Field(default_factory=list)
     frames_analyzed: int = Field(ge=0, le=30)

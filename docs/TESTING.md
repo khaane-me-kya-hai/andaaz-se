@@ -1,5 +1,11 @@
 # Testing guide
 
+## Gemini provider checks
+
+Provider tests mock Google GenAI and the Strands agent invocation. They verify consent/key gating, structured output, evidence grounding, provider/model cache separation, malformed responses, quota exhaustion and bounded retries. No Google or AWS inference call is made. Install the optional official Strands integration through `python -m pip install -e "./backend[gemini]"`.
+
+The optional live smoke test is deliberately opt-in and uses only a generated synthetic image. Read [AI_PROVIDERS.md](AI_PROVIDERS.md) and Google's current free-tier/data-use terms first. A command preview is `python scripts/gemini_smoke.py --help`. To explicitly authorize one bounded external request, use `python scripts/gemini_smoke.py --allow-external-ai --confirm-free-tier`; the tool refuses to run without both flags, `AI_PROVIDER=gemini`, a configured key, and `GEMINI_SMOKE_FREE_TIER_CONFIRMED=1`. This smoke has not been executed. Do not substitute a private frame or family recording.
+
 ## TacitVerify tests
 
 `backend/tests/test_verification.py` uses local evidence contracts and fake extraction output. Coverage includes unsupported exact quantities and numeric temperatures/durations, qualitative unknowns, cross-video and out-of-duration evidence, conservative contradictions, dependency cycles, CookSync observability/confirmation, deterministic IDs, JSON serialization, and non-mutating revalidation. The synthetic media integration extends through mocked perception, RecipeAlign, adaptive retrieval, Strands draft extraction, CookGraph, and TacitVerify. No live AWS call is used.
@@ -39,13 +45,13 @@ The final command should print `.env`.
 CI installs FFmpeg/FFprobe with `sudo apt-get install --yes ffmpeg` on Ubuntu and runs:
 
 ```yaml
-python -m pip install -e "./backend[test]"
+python -m pip install -e "./backend[test,gemini]"
 python -m pytest backend/tests -q
 python -m compileall -q backend/app backend/tests scripts
 cd frontend; npm ci; npm run build
 ```
 
-The workflow is `.github/workflows/ci.yml`, triggered by pushes to `vineet` and pull requests targeting `vineet`. It does not receive AWS credentials and tests do not contact AWS. The local WinGet install used for the current verification is:
+The workflow is `.github/workflows/ci.yml`, triggered by pushes to `vineet` and pull requests targeting `vineet` or `main`. Pull-request jobs check out GitHub's synthetic merge commit. It does not receive AWS or Gemini credentials and tests do not contact external inference APIs. The local WinGet install used for the current verification is:
 
 ```powershell
 winget install --id Gyan.FFmpeg.Shared --exact --source winget --silent --accept-package-agreements --accept-source-agreements

@@ -1,9 +1,15 @@
-from pydantic import Field
+from typing import Literal
+
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     app_env: str = "development"
+    ai_provider: Literal["bedrock", "gemini"] = "bedrock"
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = "gemini-3.5-flash-lite"
+    ai_max_concurrent_requests: int = Field(default=1, ge=1, le=4)
     api_token_hashes: dict[str, str] = Field(default_factory=dict)
     api_reviewer_grants: dict[str, dict[str, str]] = Field(default_factory=dict)
     api_processing_slots: int = Field(default=1, ge=1, le=8)
@@ -28,6 +34,14 @@ class Settings(BaseSettings):
     aws_bedrock_max_requests: int = Field(default=10, ge=1, le=30)
     aws_bedrock_max_retries: int = Field(default=2, ge=0, le=3)
     aws_bedrock_timeout_seconds: float = Field(default=60, gt=0, le=300)
+
+    @field_validator("gemini_model")
+    @classmethod
+    def validate_gemini_model(cls, value: str) -> str:
+        value = value.strip()
+        if not value or len(value) > 128 or any(character.isspace() for character in value):
+            raise ValueError("gemini_model must be a non-empty model identifier")
+        return value
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

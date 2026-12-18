@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import Field, model_validator
 
@@ -43,6 +44,10 @@ class ProcessingJob(ContractModel):
     claim_id: ContractId | None = None
     retryable: bool = False
     error_code: str | None = None
+    external_ai_consent: bool = False
+    external_ai_consent_provider: Literal["gemini"] | None = None
+    external_ai_consent_model: str | None = None
+    external_ai_consent_at: datetime | None = None
 
     @model_validator(mode="after")
     def timestamps_must_be_ordered(self) -> "ProcessingJob":
@@ -52,4 +57,8 @@ class ProcessingJob(ContractModel):
             raise ValueError("completed jobs must have progress_percent equal to 100")
         if self.status == ProcessingJobStatus.FAILED and not self.error_message:
             raise ValueError("failed jobs must include an error_message")
+        consent_metadata = (self.external_ai_consent_provider, self.external_ai_consent_model, self.external_ai_consent_at)
+        present = tuple(value is not None for value in consent_metadata)
+        if any(present) != all(present) or self.external_ai_consent != all(present):
+            raise ValueError("external AI consent and its provider, model, and time must be recorded together")
         return self

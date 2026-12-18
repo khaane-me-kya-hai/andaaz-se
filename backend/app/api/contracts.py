@@ -58,6 +58,7 @@ class PlaybackResponse(ContractModel):
 
 class StartRequest(ContractModel):
     retry: StrictBool = False
+    external_ai_consent: StrictBool = False
 
 
 class JobSummary(ContractModel):

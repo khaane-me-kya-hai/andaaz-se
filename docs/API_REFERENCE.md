@@ -98,6 +98,8 @@ All times in the shared event contracts are seconds. These functions do not infe
 ```python
 VisionService(
     *, bedrock_client: Any | None = None,
+    gemini_client: Any | None = None,
+    external_ai_consent: bool = False,
     storage: S3Storage | None = None,
     config: Settings | None = None,
     cache_dir: str | Path = ".cache/vision",
@@ -115,7 +117,7 @@ analyze_sampling_result(sampling: SamplingResult, *, persist_evidence: bool = Fa
 analyze_evidence_window(sampling: SamplingResult, *, persist_evidence: bool = False) -> VisionAnalysisResult
 ```
 
-The service uses the lazy Bedrock Runtime `converse()` API with `modelId`, a system instruction, one user message containing timestamp/frame-ID text labels interleaved with image blocks, and `inferenceConfig` set to temperature zero and the configured `maxTokens`. The model response is expected as JSON text with an `observations` array. Each observation has `kind`, `description`, `certainty`, bounded `confidence`, exact `supporting_frame_ids`, and optional `gesture`. Local validation rejects unsupported IDs, extra fields such as model-authored timestamps, malformed JSON, and invalid confidence values. Actual times and evidence references always come from `SampledFrame`.
+`AI_PROVIDER=bedrock` uses the lazy Bedrock Runtime `converse()` API. `AI_PROVIDER=gemini` uses the Google GenAI `models.generate_content()` API with JSON MIME output and selected frame bytes. Both use the same prompt semantics and `_ModelResponse` parser. Each observation has `kind`, `description`, `certainty`, bounded `confidence`, exact `supporting_frame_ids`, and optional `gesture`. Local validation rejects unsupported IDs, extra fields such as model-authored timestamps, malformed JSON, and invalid confidence values. Actual times and evidence references always come from `SampledFrame`. Gemini requires `external_ai_consent=True` and `GEMINI_API_KEY`, checks consent before cache lookup, and returns provider/model identity in the result. A 429 quota failure stops without fallback. `VisionQuotaExhaustedError` identifies it.
 
 `VisionAnalysisResult` includes source video ID, validated `VisionObservation` values, shared `VisualEvent` values, analyzed frame count, this invocation's AWS request count, input/output token usage when returned, cache status/key, and the count of newly uploaded evidence objects. Local successful batches are cached before later calls. `persist_evidence=True` enables private S3 frame/result storage and S3 result-cache lookup. It requires `AWS_S3_BUCKET` and may perform S3 calls. Results are not streamed to the frontend API yet.
 
@@ -169,7 +171,11 @@ Only `missing_evidence_type="visual"` recommendations produce windows. Missing s
 
 ### app.agents.extraction
 
-The selected production interface is ExtractionService.extract(outcome: ProcessingOutcome) -> ExtractionOutcome. It consumes already collected transcript, vision, RecipeAlign and retrieval data. It creates evidence-linked draft claims, validates cited IDs and source quotes locally, preserves uncertainty and returns a draft status. It does not call vision, publish recipes, or grant sharing access. A model_provider injection seam supports a future explicitly configured provider while keeping the default Bedrock configuration and Strands Agent. Provider changes are a separate task. Bedrock access remains blocked live, and automated tests use mocked responses.
+The selected production interface is `ExtractionService.extract(outcome: ProcessingOutcome, *, external_ai_consent: bool = False) -> ExtractionOutcome`. It consumes already collected transcript, vision, RecipeAlign and retrieval data. It creates evidence-linked draft claims, validates cited IDs and source quotes locally, preserves uncertainty and returns a draft status. It does not call vision, publish recipes, or grant sharing access. `AI_PROVIDER=bedrock` retains the existing Bedrock Strands model. `AI_PROVIDER=gemini` uses the official Strands Gemini model adapter and `ModelDraft` structured output. Explicit consent and a configured key are required. No automatic switching occurs. Provider/model identity is included in ExtractionOutcome and cache identity. Bedrock access remains blocked live. Gemini account eligibility is unverified. Automated tests use mocks.
+
+### Provider configuration and health
+
+`GET /api/health` returns `status`, selected `ai_provider`, and selected `ai_model`. Configure `AI_PROVIDER`, `GEMINI_API_KEY`, and `GEMINI_MODEL` server-side. `POST /api/jobs/{source_video_id}/start` accepts `external_ai_consent: true` for Gemini jobs. The recipe studio asks the owner before sending recording-derived text/images to Google. A missing consent is rejected before processing. Keys are `SecretStr` backend settings and are never returned to the frontend or health response.
 
 ### `app.processing.graph`
 

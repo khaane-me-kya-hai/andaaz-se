@@ -49,8 +49,9 @@ export function createApi(token: string, onUnauthorized: () => void = () => {}, 
     jobs: (signal?: AbortSignal) => request<Job[]>("/jobs?limit=20", signal),
     job: (id: string, signal?: AbortSignal) => request<JobDetail>("/jobs/" + segment(id), signal),
     extraction: (id: string, signal?: AbortSignal) => request<Extraction>("/jobs/" + segment(id) + "/extraction", signal),
-    start: (id: string, retry: boolean, signal?: AbortSignal) =>
-      request<JobDetail>("/jobs/" + segment(id) + "/start", signal, { body: { retry } }),
+    health: (signal?: AbortSignal) => request<{ status: string; ai_provider: "bedrock" | "gemini"; ai_model: string }>("/health", signal),
+    start: (id: string, retry: boolean, signal?: AbortSignal, externalAiConsent = false) =>
+      request<JobDetail>("/jobs/" + segment(id) + "/start", signal, { body: { retry, external_ai_consent: externalAiConsent } }),
     async upload(file: File, signal: AbortSignal, phase: (step: string) => void, onStored: (id: string) => void) {
       phase("Preparing a private upload…");
       const upload = await request<UploadIntent>("/videos/upload-url", signal, { body: {

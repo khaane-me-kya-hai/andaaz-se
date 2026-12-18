@@ -80,6 +80,31 @@ class FakeBedrock:
         return response
 
 
+class FakeGeminiModels:
+    def __init__(self, responses: list[Any]) -> None:
+        self.responses = list(responses)
+        self.requests: list[dict[str, Any]] = []
+
+    def generate_content(self, **request: Any) -> Any:
+        self.requests.append(request)
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+class FakeGemini:
+    def __init__(self, responses: list[Any]) -> None:
+        self.models = FakeGeminiModels(responses)
+
+
+def _gemini_response(observations: list[dict[str, Any]]) -> Any:
+    return type("GeminiResponse", (), {
+        "text": json.dumps({"observations": observations}),
+        "usage_metadata": type("Usage", (), {"prompt_token_count": 80, "candidates_token_count": 30})(),
+    })()
+
+
 def _config(**kwargs: Any) -> Settings:
     values = {
         "aws_region": "ap-southeast-2",
@@ -291,6 +316,100 @@ def test_operation_not_allowed_is_actionable_and_never_switches_models(tmp_path:
         ).analyze_sampling_result(_sampling(_frames(tmp_path)))
     assert len(client.requests) == 1
     assert client.requests[0]["modelId"] == "amazon.nova-lite-v1:0"
+
+
+def test_gemini_visual_inference_preserves_provider_and_timestamp_evidence(tmp_path: Path) -> None:
+    client = FakeGemini([_gemini_response([_observation()])])
+    service = VisionService(
+        gemini_client=client, external_ai_consent=True,
+        config=_config(ai_provider="gemini", gemini_api_key="test-key"),
+        cache_dir=tmp_path / "gemini",
+    )
+    result = service.analyze_sampling_result(_sampling(_frames(tmp_path)))
+
+    assert result.model_provider == "gemini"
+    assert result.model_id == "gemini-3.5-flash-lite"
+    assert result.visual_events[0].start_seconds == 1.125
+    assert result.visual_events[0].evidence[0].id == "frame-0"
+    assert len(client.models.requests) == 1
+    assert client.models.requests[0]["model"] == "gemini-3.5-flash-lite"
+
+
+def test_gemini_requires_consent_and_credentials_before_any_request(tmp_path: Path) -> None:
+    frames = _sampling(_frames(tmp_path))
+    client = FakeGemini([_gemini_response([])])
+    service = VisionService(
+        gemini_client=client, config=_config(ai_provider="gemini", gemini_api_key="test-key"),
+        cache_dir=tmp_path / "cache",
+    )
+    with pytest.raises(VisionError, match="consent"):
+        service.analyze_sampling_result(frames)
+    assert not client.models.requests
+
+    service = VisionService(
+        gemini_client=client, external_ai_consent=True,
+        config=_config(ai_provider="gemini"), cache_dir=tmp_path / "cache2",
+    )
+    service._gemini_client_instance = None
+    with pytest.raises(VisionError, match="API key"):
+        service.analyze_sampling_result(frames)
+    assert not client.models.requests
+
+
+def test_gemini_rejects_invalid_evidence_ids_and_json(tmp_path: Path) -> None:
+    invalid_ids = _observation(frame_ids=["not-requested"])
+    for response in [
+        _gemini_response([invalid_ids]),
+        type("GeminiResponse", (), {"text": "not-json", "usage_metadata": None})(),
+    ]:
+        service = VisionService(
+            gemini_client=FakeGemini([response]), external_ai_consent=True,
+            config=_config(ai_provider="gemini", gemini_api_key="test-key"),
+            cache_dir=tmp_path / str(id(response)), max_retries=0,
+        )
+        with pytest.raises(VisionError):
+            service.analyze_sampling_result(_sampling(_frames(tmp_path)))
+
+
+def test_gemini_quota_is_terminal_and_transient_retries_are_bounded(tmp_path: Path) -> None:
+    class ProviderError(RuntimeError):
+        def __init__(self, code):
+            self.code = code
+
+    quota_client = FakeGemini([ProviderError(429)])
+    service = VisionService(
+        gemini_client=quota_client, external_ai_consent=True,
+        config=_config(ai_provider="gemini", gemini_api_key="test-key"),
+        cache_dir=tmp_path / "quota", max_retries=3,
+    )
+    from app.processing.vision.service import VisionQuotaExhaustedError
+    with pytest.raises(VisionQuotaExhaustedError):
+        service.analyze_sampling_result(_sampling(_frames(tmp_path)))
+    assert len(quota_client.models.requests) == 1
+
+    transient = FakeGemini([ProviderError(503), _gemini_response([])])
+    result = VisionService(
+        gemini_client=transient, external_ai_consent=True,
+        config=_config(ai_provider="gemini", gemini_api_key="test-key"),
+        cache_dir=tmp_path / "retry", max_retries=1,
+    ).analyze_sampling_result(_sampling(_frames(tmp_path)))
+    assert result.request_count == 2
+    assert len(transient.models.requests) == 2
+
+
+def test_vision_cache_isolated_by_provider_and_model(tmp_path: Path) -> None:
+    frames = _sampling(_frames(tmp_path))
+    shared = tmp_path / "shared-cache"
+    bedrock = FakeBedrock([_response([])])
+    gemini = FakeGemini([_gemini_response([])])
+    VisionService(bedrock_client=bedrock, config=_config(), cache_dir=shared).analyze_sampling_result(frames)
+    result = VisionService(
+        gemini_client=gemini, external_ai_consent=True,
+        config=_config(ai_provider="gemini", gemini_api_key="test-key"), cache_dir=shared,
+    ).analyze_sampling_result(frames)
+    assert len(bedrock.requests) == 1
+    assert len(gemini.models.requests) == 1
+    assert result.model_provider == "gemini"
 
 
 class FakeSts:

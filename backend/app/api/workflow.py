@@ -10,7 +10,7 @@ from uuid import uuid4
 from fastapi import Depends
 
 from app.agents.extraction import ExtractionService
-from app.core.config import settings
+from app.core.config import Settings, settings
 from app.processing.clarification import ClarificationService
 from app.processing.orchestration import ProcessingOrchestrator, ProcessingOutcome
 from app.processing.verification import TacitVerifyStatus
@@ -33,6 +33,10 @@ class WorkflowConflict(ValueError):
 
 
 class WorkerBusy(RuntimeError):
+    pass
+
+
+class ExternalConsentRequired(RuntimeError):
     pass
 
 
@@ -62,6 +66,9 @@ def _evidence_failure(outcome: ProcessingOutcome) -> tuple[str, str, bool] | Non
         return ("bedrock_blocked", "Bedrock vision is unavailable: ValidationException: Operation not allowed", False)
     if kinds & {"MediaBinaryNotFoundError", "VisionConfigurationError", "S3ConfigurationError"}:
         return ("processing_configuration", "A required processing service is not configured", False)
+    if kinds & {"VisionQuotaExhaustedError", "ExternalConsentRequired"}:
+        return ("provider_quota_exhausted" if "VisionQuotaExhaustedError" in kinds else "external_consent_required",
+                "The selected inference provider is unavailable or was not authorized. No paid fallback was attempted.", False)
     if kinds & {"AudioInputError", "AudioDurationLimitError", "MediaProcessingError", "VisionInputError", "ValueError"}:
         return ("invalid_media", "The video could not provide supported cooking evidence", False)
     if outcome.failures:
@@ -72,12 +79,13 @@ def _evidence_failure(outcome: ProcessingOutcome) -> tuple[str, str, bool] | Non
 class Workflow:
     def __init__(
         self, storage: S3Storage, table: DynamoTable, orchestrator: ProcessingOrchestrator,
-        extractor: ExtractionService, *, slots: int = 1,
+        extractor: ExtractionService, *, slots: int = 1, config: Settings | None = None,
     ) -> None:
         self.storage = storage
         self.table = table
         self.orchestrator = orchestrator
         self.extractor = extractor
+        self.config = config or settings
         self._slots = BoundedSemaphore(slots)
 
     def owner(self, identity: str) -> OwnerStorage:
@@ -143,7 +151,10 @@ class Workflow:
                 raise
             return existing
 
-    def claim(self, jobs: DynamoProcessingJobRepository, job_id: str, *, retry: bool) -> tuple[StoredProcessingJob, bool]:
+    def claim(
+        self, jobs: DynamoProcessingJobRepository, job_id: str, *, retry: bool,
+        external_ai_consent: bool = False,
+    ) -> tuple[StoredProcessingJob, bool]:
         current = jobs.get(job_id)
         if current is None:
             raise KeyError("Processing job not found")
@@ -152,6 +163,8 @@ class Workflow:
             raise WorkflowConflict("This job requires an explicit retry or has no retries available")
         if job.status not in {Status.QUEUED, Status.FAILED}:
             return current, False
+        if self.config.ai_provider == "gemini" and not external_ai_consent:
+            raise WorkflowConflict("Explicit Google Gemini processing consent is required before this job can start")
         if not self._slots.acquire(blocking=False):
             # The first request may have claimed the same job just before this one acquired its snapshot.
             latest = jobs.get(job_id)
@@ -162,6 +175,12 @@ class Workflow:
             claimed = self._checkpoint(
                 jobs, current, Stage.PREPROCESSING, 0, status=Status.RUNNING,
                 attempt=job.attempt + 1, claim_id=str(uuid4()), retryable=False, error_code=None, error_message=None,
+                **({
+                    "external_ai_consent": True,
+                    "external_ai_consent_provider": "gemini",
+                    "external_ai_consent_model": self.config.gemini_model,
+                    "external_ai_consent_at": _now(),
+                } if self.config.ai_provider == "gemini" else {}),
             )
         except PersistenceConflict:
             self._slots.release()
@@ -191,6 +210,13 @@ class Workflow:
         owner = self.owner(actor)
         jobs = DynamoProcessingJobRepository(owner)
         job_id = current.job.id
+        external_ai_consent = (
+            self.config.ai_provider == "gemini"
+            and current.job.external_ai_consent
+            and current.job.external_ai_consent_provider == "gemini"
+            and current.job.external_ai_consent_model == self.config.gemini_model
+            and current.job.external_ai_consent_at is not None
+        )
 
         def track(job: ProcessingJob) -> None:
             nonlocal current
@@ -203,20 +229,24 @@ class Workflow:
             evidence = jobs.get_outcome(job_id)
             if evidence is None or evidence.failures:
                 seed = self._job(current, Stage.QUEUED, 0, status=Status.QUEUED)
-                evidence = self.orchestrator.run(seed, original, on_stage=track)
+                evidence = self.orchestrator.run(seed, original, on_stage=track, external_ai_consent=external_ai_consent)
                 current = jobs.record_evidence(evidence, current.job, expected_version=current.version)
 
             upstream = _evidence_failure(evidence)
             extraction = jobs.get_extraction(job_id)
             if extraction is None or extraction.processing_failures != evidence.failures or extraction.status not in {"draft", "insufficient_evidence"}:
                 current = self._checkpoint(jobs, current, Stage.EXTRACTING, 85)
-                extraction = self.extractor.extract(evidence)
+                extraction = self.extractor.extract(evidence, external_ai_consent=external_ai_consent)
                 current = jobs.save_extraction(current.job, extraction, expected_version=current.version)
 
             failure = upstream
             if failure is None and extraction.status != "draft":
                 if extraction.status == "bedrock_blocked":
                     failure = ("bedrock_blocked", "Bedrock extraction is unavailable: ValidationException: Operation not allowed", False)
+                elif extraction.status == "quota_exhausted":
+                    failure = ("provider_quota_exhausted", "The selected inference provider quota is exhausted. No paid fallback was attempted.", False)
+                elif extraction.status == "external_consent_required":
+                    failure = ("external_consent_required", "Explicit consent is required before evidence is sent to an external provider.", False)
                 else:
                     failure = (
                         extraction.status, extraction.issue or "Extraction did not return usable evidence",
@@ -263,8 +293,8 @@ class Workflow:
 @lru_cache
 def get_workflow() -> Workflow:
     storage = get_s3_storage()
-    return Workflow(storage, DynamoTable(), ProcessingOrchestrator(storage=storage), ExtractionService(),
-                    slots=settings.api_processing_slots)
+    return Workflow(storage, DynamoTable(), ProcessingOrchestrator(storage=storage, config=settings), ExtractionService(),
+                    slots=settings.api_processing_slots, config=settings)
 
 
 Pipeline = Annotated[Workflow, Depends(get_workflow)]

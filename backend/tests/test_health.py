@@ -7,4 +7,8 @@ def test_health_endpoint() -> None:
     response = TestClient(app).get("/api/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    assert response.json() == {
+        "status": "ok",
+        "ai_provider": "bedrock",
+        "ai_model": "amazon.nova-lite-v1:0",
+    }

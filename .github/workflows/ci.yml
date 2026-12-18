@@ -4,7 +4,7 @@ on:
   push:
     branches: [vineet]
   pull_request:
-    branches: [vineet]
+    branches: [vineet, main]
 
 permissions:
   contents: read
@@ -20,6 +20,9 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          # On pull_request events this resolves to GitHub's synthetic merge commit.
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -36,7 +39,7 @@ jobs:
           ffprobe -version
 
       - name: Install backend dependencies
-        run: python -m pip install -e "./backend[test]"
+        run: python -m pip install -e "./backend[test,gemini]"
 
       - name: Run complete backend suite
         run: python -m pytest backend/tests -q

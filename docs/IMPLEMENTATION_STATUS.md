@@ -1,5 +1,11 @@
 # Implementation status
 
+## Configurable visual and Strands model provider
+
+The integration adds an explicit `AI_PROVIDER` setting while preserving Bedrock as the default and the existing Strands extraction pipeline. Google Gemini support uses the official Google GenAI SDK for visual inference and the official Strands Gemini model provider for structured `ModelDraft` extraction. Existing evidence/event contracts remain compatible and include additive provider/model provenance. The owner must explicitly consent before each job sends family-derived text or images to Google. Consent and provider identity are persisted with the job; workers verify the selection. Request/frame/token caps, bounded retries/concurrency, and provider-specific caching remain enforced. Quota exhaustion never triggers fallback. All provider calls in automated tests are mocked.
+
+Google's official materials currently list `gemini-3.5-flash-lite` and a Free tier, but no account test was performed and actual eligibility/limits remain unverified. Google's unpaid data-use policy permits human review and product improvement. See [AI provider setup](AI_PROVIDERS.md). Bedrock live access remains blocked by `ValidationException: Operation not allowed`.
+
 Home, Recipe Studio, and Recipe Overview use the private FastAPI workflow on `pks`. Andaaz Translator adds personal utensil calibration and read-only adaptations of published recipes. The Product Architecture Lock defines the five views, the full user journey, future CookGraph and CookSync behavior, and the privacy, consent, and review requirements. [INSTRUCTIONS.md](../INSTRUCTIONS.md) · [PRODUCT_FLOW.md](PRODUCT_FLOW.md)
 
 Prompt 9 is complete at the processing-module boundary (`a9a89f6`). The retrieval loop applies RecipeAlign recommendations to bounded visual windows, preserves timestamps and event lineage, and returns partial evidence and clarification candidates when evidence remains insufficient or Bedrock access is blocked. The two-attempt cap and cumulative frame and retry-aware request budgets are tested. [Retrieval implementation](../backend/app/processing/evidence/retrieval.py) · [Retrieval tests](../backend/tests/test_evidence_retrieval.py)

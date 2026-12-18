@@ -64,7 +64,7 @@ class ExtractionConfig(ContractModel):
 
 ExtractionStatus = Literal[
     "draft", "partial", "insufficient_evidence", "invalid_evidence", "input_limit",
-    "invalid_output", "bedrock_blocked", "model_unavailable",
+    "invalid_output", "bedrock_blocked", "model_unavailable", "quota_exhausted", "external_consent_required",
 ]
 
 
@@ -72,6 +72,8 @@ class ExtractionOutcome(ContractModel):
     job_id: ContractId
     source_video_id: ContractId
     status: ExtractionStatus
+    model_provider: str = Field(default="bedrock", min_length=1, max_length=40)
+    model_id: str = Field(default="amazon.nova-lite-v1:0", min_length=1, max_length=128)
     claims: list[ExtractedClaim] = Field(default_factory=list)
     evidence: list[EvidenceReference] = Field(default_factory=list)
     aligned_events: list[AlignedEvent] = Field(default_factory=list)

@@ -53,7 +53,11 @@ def start_job(
     owner = pipeline.owner(actor.id)
     # Read metadata before claiming so a failed read cannot leave an unscheduled running job.
     draft = DynamoClarificationRepository(owner).get_metadata(job_id)
-    item, start = pipeline.claim(DynamoProcessingJobRepository(owner), job_id, retry=request.retry if request else False)
+    item, start = pipeline.claim(
+        DynamoProcessingJobRepository(owner), job_id,
+        retry=request.retry if request else False,
+        external_ai_consent=request.external_ai_consent if request else False,
+    )
     if start:
         background.add_task(pipeline.run_claimed, actor.id, item)
     return JobDetail.from_stored(item, draft_available=draft is not None)

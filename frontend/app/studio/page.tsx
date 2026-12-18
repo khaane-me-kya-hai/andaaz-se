@@ -16,6 +16,8 @@ export default function Studio() {
   const [error, setError] = useState("");
   const [captureBusy, setCaptureBusy] = useState(false);
   const [stored, setStored] = useState<string>();
+  const [ai, setAi] = useState<{ ai_provider: "bedrock" | "gemini"; ai_model: string }>();
+  const [externalAiConsent, setExternalAiConsent] = useState(false);
   const action = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -25,11 +27,17 @@ export default function Studio() {
     return () => URL.revokeObjectURL(url);
   }, [file]);
   useEffect(() => () => action.current?.abort(), []);
+  useEffect(() => {
+    const controller = new AbortController();
+    api.health(controller.signal).then(setAi).catch((failure) => setError(errorMessage(failure)));
+    return () => controller.abort();
+  }, [api]);
 
   function select(video: File) {
     setFile(video);
     setPreview("");
     setStored(undefined);
+    setExternalAiConsent(false);
     setError("");
   }
 
@@ -44,7 +52,7 @@ export default function Studio() {
         : await api.upload(file, controller.signal, setPhase, setStored);
       setPhase("Starting processing…");
       try {
-        await api.start(job.id, false, controller.signal);
+        await api.start(job.id, false, controller.signal, externalAiConsent);
       } catch (failure) {
         if (!controller.signal.aborted) {
           setError("Your upload is confirmed. " + errorMessage(failure));
@@ -71,6 +79,10 @@ export default function Studio() {
           disabled={!!phase || captureBusy} onChange={(event) => { const video = event.target.files?.[0]; if (video) select(video); }} /></label>
         <Capture disabled={!!phase} onBusy={setCaptureBusy} onFile={(recording) => { if (!action.current) select(recording); }} />
         <p className="muted">Videos are stored privately with your cookbook.</p>
+        {ai?.ai_provider === "gemini" && <label className="consent-box">
+          <input type="checkbox" checked={externalAiConsent} onChange={(event) => setExternalAiConsent(event.target.checked)} />
+          I authorize Google Gemini ({ai.ai_model}) to process selected video frames and recipe transcript for this job. I understand Google’s unpaid service may use prompts and responses to improve its products and may have human review. I confirm I am authorized to share this content and it contains no sensitive, confidential, or personal information.
+        </label>}
         <button className="primary" onClick={upload} disabled={!file || !!phase || captureBusy}>
           {stored ? "Resume processing setup" : "Upload and start processing"}
         </button>

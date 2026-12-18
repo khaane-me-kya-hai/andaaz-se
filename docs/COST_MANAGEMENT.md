@@ -2,6 +2,12 @@
 
 ## Billing considerations
 
+### Optional Gemini provider
+
+Google AI Studio's current model/pricing pages list `gemini-3.5-flash-lite` with a Free tier. This can still be unavailable to a particular account or quota-limited. Verify the account's active limits before any opt-in test. This implementation never enables billing, selects a paid tier, or automatically changes providers/models after quota exhaustion. Set `AI_PROVIDER=gemini` explicitly, keep each request bounded by the existing frame, request, token and concurrency caps, and cache by provider/model identity. Vision permits at most 30 images per video and bounded request retries; adaptive retrieval remains capped at two attempts. Strands extraction keeps its configured one-turn invocation and bounded output/input limits. Check current official pricing and limits before use.
+
+Google's unpaid-service terms state that inputs and outputs may be used to improve Google products and may be reviewed by human reviewers. They advise against submitting sensitive, confidential, or personal information. Family recordings can contain such information. The application requires explicit owner consent for an external Gemini processing job, but the operator must assess whether using unpaid processing is appropriate. Never send private family recordings without authorization. No external request was made for this implementation.
+
 - Amazon Transcribe batch jobs incur charges based on audio duration and selected service/region pricing. The first optional live test should contain no more than 60 seconds of audio. Check current pricing for `ap-southeast-2` before launching any job.
 - S3 storage, requests, transfer, and lifecycle-retained artifacts can incur charges. WAV is larger than compressed source audio because preprocessing standardizes it to PCM. Transcription JSON is small but retained in S3 for cache reuse.
 - Presigned requests do not provision infrastructure. Upload/download traffic still uses S3 and may be billable.

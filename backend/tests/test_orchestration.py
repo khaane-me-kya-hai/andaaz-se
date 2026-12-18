@@ -9,13 +9,16 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Barrier, Event
+from types import SimpleNamespace
 
 import pytest
 from botocore.exceptions import ClientError
 
 from app.processing.orchestration import ProcessingOrchestrator, ProcessingOutcome
+from app.core.config import Settings
 from app.processing.transcription import TranscriptionService
 from app.processing.vision import VisionService
+from app.agents import ExtractionService
 from app.schemas import ProcessingJob, ProcessingJobStatus, ProcessingStage
 from app.storage.keys import generate_original_video_key
 from app.storage.s3 import S3Storage
@@ -85,6 +88,29 @@ class FakeBedrock:
             "confidence": 0.95, "supporting_frame_ids": [labels[0]],
         }] if response == "supported" else []
         return {"output": {"message": {"content": [{"text": json.dumps({"observations": observations})}]}}}
+
+
+class FakeGemini:
+    class Models:
+        def __init__(self):
+            self.calls = 0
+
+        def generate_content(self, **request):
+            self.calls += 1
+            labels = [
+                part["text"].removeprefix("Frame ID: ").split(";")[0]
+                for part in request["contents"][0]["parts"]
+                if isinstance(part, dict) and part.get("text", "").startswith("Frame ID: ")
+            ]
+            assert labels
+            content = {"observations": [{
+                "kind": "other", "description": "Stir onion", "certainty": "visible",
+                "confidence": 0.95, "supporting_frame_ids": [labels[0]],
+            }]}
+            return SimpleNamespace(text=json.dumps(content), usage_metadata=None)
+
+    def __init__(self):
+        self.models = self.Models()
 
 
 @pytest.fixture(scope="module")
@@ -181,6 +207,41 @@ def test_adaptive_retrieval_resolves_evidence_with_durable_frame_reference(pipel
     assert not result.unresolved
     assert bedrock.calls == 2
     assert not list(workspace.iterdir())
+
+
+def test_gemini_provider_runs_through_the_existing_synthetic_media_pipeline(pipeline, tmp_path):
+    runner, job, key, s3, transcribe, _, workspace = pipeline(["empty"])
+    client = FakeGemini()
+    config = Settings(ai_provider="gemini", gemini_api_key="test-key")
+    runner._config = config
+    runner._vision_factory = lambda: VisionService(
+        storage=runner._storage, gemini_client=client, config=config, external_ai_consent=True,
+        max_frames=30, max_requests=10, batch_size=4, max_retries=2,
+        cache_dir=tmp_path / "gemini-cache",
+    )
+
+    result = runner.run(job, key, external_ai_consent=True)
+
+    assert result.job.status == ProcessingJobStatus.COMPLETED, result.failures
+    assert result.vision is not None and result.vision.model_provider == "gemini"
+    assert result.vision.model_id == config.gemini_model
+    assert result.transcription is not None and result.alignment is not None
+    assert result.alignment.matches
+    assert transcribe.calls == 1 and client.models.calls == 1
+    reference = next(ref for ref in result.alignment.aligned_events[0].evidence if ref.source_kind == "visual")
+    assert reference.uri in s3.objects
+    assert not list(workspace.iterdir())
+    from app.agents.contracts import ModelDraft
+
+    extraction = ExtractionService(
+        aws_config=config,
+        agent_factory=lambda _prompt: lambda _message, *, limits: SimpleNamespace(
+            stop_reason="end_turn", structured_output=ModelDraft(claims=[]),
+        ),
+    ).extract(result, external_ai_consent=True)
+    assert extraction.status == "insufficient_evidence"
+    assert extraction.model_provider == "gemini"
+    assert extraction.aligned_events == result.alignment.aligned_events
 
 
 def test_two_retrieval_attempts_keep_unresolved_candidates(pipeline):

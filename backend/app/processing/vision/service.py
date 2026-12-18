@@ -15,6 +15,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 
 from app.core.config import Settings, settings
+from app.processing.model_providers import ProviderConcurrencyLimit, inference_slot, provider_identity
 from app.processing.sampling import SampledFrame, SamplingResult
 from app.schemas import VisualEvent
 from app.storage.s3 import S3Storage, get_s3_storage
@@ -63,6 +64,10 @@ class VisionRequestLimitError(VisionError):
     pass
 
 
+class VisionQuotaExhaustedError(VisionError):
+    """The selected provider quota is exhausted. No paid model fallback is attempted."""
+
+
 class VisionService:
     """Run bounded Converse requests over selected image frames only."""
 
@@ -70,6 +75,8 @@ class VisionService:
         self,
         *,
         bedrock_client: Any | None = None,
+        gemini_client: Any | None = None,
+        external_ai_consent: bool = False,
         storage: S3Storage | None = None,
         config: Settings | None = None,
         cache_dir: str | Path = ".cache/vision",
@@ -83,6 +90,8 @@ class VisionService:
     ) -> None:
         self.config = config or settings
         self._client_instance = bedrock_client
+        self._gemini_client_instance = gemini_client
+        self.external_ai_consent = external_ai_consent
         self.storage = storage if storage is not None else (get_s3_storage() if config is None else S3Storage(config=self.config))
         self.cache_dir = Path(cache_dir)
         self.max_frames = min(max_frames if max_frames is not None else self.config.aws_bedrock_max_frames, 30)
@@ -163,9 +172,29 @@ class VisionService:
                 raise VisionError("Could not initialize the Bedrock Runtime client. Check AWS credentials and region") from exc
         return self._client_instance
 
+    def _gemini_client(self) -> Any:
+        if not self.external_ai_consent:
+            raise VisionConfigurationError("Explicit consent is required before evidence is sent to Google Gemini")
+        if self._gemini_client_instance is None:
+            if self.config.gemini_api_key is None or not self.config.gemini_api_key.get_secret_value().strip():
+                raise VisionConfigurationError("Gemini API key is not configured")
+            try:
+                from google import genai
+            except ImportError as exc:
+                raise VisionConfigurationError("Install the optional Gemini provider dependencies") from exc
+            self._gemini_client_instance = genai.Client(
+                api_key=self.config.gemini_api_key.get_secret_value(),
+                http_options={"timeout": int(self.timeout_seconds * 1000)},
+            )
+        return self._gemini_client_instance
+
+    @property
+    def provider(self) -> str:
+        return provider_identity(self.config)[0]
+
     @property
     def model_id(self) -> str:
-        return self.config.aws_bedrock_model_id or "amazon.nova-lite-v1:0"
+        return provider_identity(self.config)[1]
 
     def analyze_frame(self, frame: SampledFrame, *, persist_evidence: bool = False) -> VisionAnalysisResult:
         """Analyze one sampled frame using its actual decoded timestamp."""
@@ -182,6 +211,8 @@ class VisionService:
     def _analyze_frames(
         self, source_video_id: str, frames: Sequence[SampledFrame], *, persist_evidence: bool
     ) -> VisionAnalysisResult:
+        if self.provider == "gemini" and not self.external_ai_consent:
+            raise VisionConfigurationError("Explicit consent is required before evidence is sent to Google Gemini")
         ordered = sorted(frames, key=lambda item: (item.actual_seconds, item.frame_id))
         if len(ordered) > self.max_frames:
             raise VisionInputError(f"Sampling result contains {len(ordered)} frames, exceeding the configured limit of {self.max_frames}")
@@ -190,7 +221,10 @@ class VisionService:
         if any(frame.source_video_id != source_video_id for frame in ordered):
             raise VisionInputError("All frames must belong to the SamplingResult source video")
         if not ordered:
-            return VisionAnalysisResult(source_video_id=source_video_id, frames_analyzed=0, request_count=0, cache_key=self._identity([]))
+            return VisionAnalysisResult(
+                source_video_id=source_video_id, model_provider=self.provider, model_id=self.model_id,
+                frames_analyzed=0, request_count=0, cache_key=self._identity([]),
+            )
         seen = self._frame_ids_by_video.get(source_video_id)
         if seen is None:
             if len(self._frame_ids_by_video) >= 256:
@@ -236,6 +270,8 @@ class VisionService:
             output_tokens += result.output_tokens or 0
         return VisionAnalysisResult(
             source_video_id=source_video_id,
+            model_provider=self.provider,
+            model_id=self.model_id,
             observations=aggregate,
             visual_events=events,
             frames_analyzed=len(ordered),
@@ -259,13 +295,16 @@ class VisionService:
             image_items.append({"id": frame.frame_id, "timestamp": frame.actual_seconds, "sha256": _sha256(path)})
         payload = {
             "schema": 1, "source_video_id": frames[0].source_video_id if frames else None,
-            "images": image_items, "model": self.model_id, "region": self.config.aws_bedrock_region,
+            "images": image_items, "provider": self.provider, "model": self.model_id,
+            "region": self.config.aws_bedrock_region if self.provider == "bedrock" else None,
             "prompt_version": PROMPT_VERSION, "batch_size": self.batch_size,
             "max_tokens": self.max_output_tokens, "temperature": 0,
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
     def _infer_batch(self, source_video_id: str, frames: Sequence[SampledFrame], key: str, request_budget: int) -> tuple[VisionAnalysisResult, int]:
+        if self.provider == "gemini":
+            return self._infer_gemini_batch(source_video_id, frames, key, request_budget)
         content: list[dict[str, Any]] = [{"text": "Analyze these selected cooking-video frames in timestamp order. Frame IDs and actual timestamps are labels for evidence only."}]
         for frame in frames:
             content.append({"text": f"Frame ID: {frame.frame_id}; actual timestamp: {frame.actual_seconds:.3f} seconds."})
@@ -291,8 +330,11 @@ class VisionService:
                 raise VisionRequestLimitError("Configured Bedrock request limit was reached during bounded retries")
             calls += 1
             try:
-                response = self._client().converse(**request)
+                with inference_slot(self.config):
+                    response = self._client().converse(**request)
                 break
+            except ProviderConcurrencyLimit as exc:
+                raise VisionRequestLimitError("Configured provider concurrency limit was reached") from exc
             except ClientError as exc:
                 code = str(exc.response.get("Error", {}).get("Code", "Unknown"))
                 if code in {"AccessDenied", "AccessDeniedException", "UnauthorizedException"}:
@@ -328,6 +370,8 @@ class VisionService:
         usage = response.get("usage") or {}
         result = VisionAnalysisResult(
             source_video_id=source_video_id,
+            model_provider="bedrock",
+            model_id=self.model_id,
             observations=observations,
             visual_events=events,
             frames_analyzed=len(frames),
@@ -336,6 +380,83 @@ class VisionService:
             output_tokens=_optional_nonnegative_int(usage.get("outputTokens")),
             cache_hit=False,
             cache_key=key,
+        )
+        return result, calls
+
+    def _infer_gemini_batch(
+        self, source_video_id: str, frames: Sequence[SampledFrame], key: str, request_budget: int,
+    ) -> tuple[VisionAnalysisResult, int]:
+        if not self.external_ai_consent:
+            raise VisionConfigurationError("Explicit consent is required before evidence is sent to Google Gemini")
+        try:
+            from google.genai import types
+        except ImportError as exc:
+            raise VisionConfigurationError("Install the optional Gemini provider dependencies") from exc
+
+        parts: list[Any] = [{"text": "Analyze these selected cooking-video frames in timestamp order. Frame IDs and actual timestamps are labels for evidence only."}]
+        for frame in frames:
+            parts.append({"text": f"Frame ID: {frame.frame_id}; actual timestamp: {frame.actual_seconds:.3f} seconds."})
+            path = Path(frame.frame_path)
+            try:
+                image_bytes = path.read_bytes()
+            except OSError as exc:
+                raise VisionInputError(f"Could not read sampled frame {path}") from exc
+            if not image_bytes or len(image_bytes) > 10 * 1024 * 1024:
+                raise VisionInputError(f"Sampled frame is empty or exceeds 10 MiB: {path}")
+            image_format = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}[path.suffix.lower()]
+            parts.append(types.Part.from_bytes(data=image_bytes, mime_type=image_format))
+
+        calls = 0
+        response = None
+        for attempt in range(self.max_retries + 1):
+            if calls >= request_budget:
+                raise VisionRequestLimitError("Configured Gemini request limit was reached during bounded retries")
+            calls += 1
+            try:
+                with inference_slot(self.config):
+                    response = self._gemini_client().models.generate_content(
+                        model=self.model_id,
+                        contents=[{"role": "user", "parts": parts}],
+                        config=types.GenerateContentConfig(
+                            system_instruction=_SYSTEM_PROMPT, response_mime_type="application/json",
+                            temperature=0, max_output_tokens=self.max_output_tokens,
+                        ),
+                    )
+                break
+            except ProviderConcurrencyLimit as exc:
+                raise VisionRequestLimitError("Configured provider concurrency limit was reached") from exc
+            except VisionConfigurationError:
+                raise
+            except Exception as exc:
+                status = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+                if status == 429 or str(status).upper() in {"429", "RESOURCE_EXHAUSTED", "TOO_MANY_REQUESTS"}:
+                    raise VisionQuotaExhaustedError("The selected Gemini model quota is exhausted. No paid fallback was attempted") from exc
+                retryable = isinstance(status, int) and status >= 500
+                if not retryable or attempt >= self.max_retries:
+                    raise VisionError("Gemini vision inference failed. Check provider availability and configuration") from exc
+                self._sleep(min(2 ** attempt, 4))
+        if response is None:
+            raise VisionError("Gemini returned no vision response")
+        text = getattr(response, "text", None)
+        if not isinstance(text, str) or not text.strip():
+            raise VisionResponseError("Gemini vision response did not contain JSON text")
+        try:
+            parsed = _ModelResponse.model_validate_json(_extract_json(text))
+        except (ValueError, TypeError) as exc:
+            raise VisionResponseError("Gemini response was not valid vision JSON") from exc
+        valid_ids = {frame.frame_id for frame in frames}
+        if any(not set(item.supporting_frame_ids).issubset(valid_ids) for item in parsed.observations):
+            raise VisionResponseError("Gemini response referenced a frame ID absent from this request")
+        frame_times = {frame.frame_id: frame.actual_seconds for frame in frames}
+        observations = [_enforce_still_uncertainty(item, frame_times) for item in parsed.observations]
+        usage = getattr(response, "usage_metadata", None)
+        result = VisionAnalysisResult(
+            source_video_id=source_video_id, model_provider="gemini", model_id=self.model_id,
+            observations=observations, visual_events=_to_events(source_video_id, observations, frames, key),
+            frames_analyzed=len(frames), request_count=calls,
+            input_tokens=_optional_nonnegative_int(getattr(usage, "prompt_token_count", None)),
+            output_tokens=_optional_nonnegative_int(getattr(usage, "candidates_token_count", None)),
+            cache_hit=False, cache_key=key,
         )
         return result, calls
 

@@ -14,6 +14,7 @@ from strands.models import BedrockModel, Model
 
 from app.core.config import Settings, settings
 from app.processing.orchestration import ProcessingOutcome
+from app.processing.model_providers import create_strands_model, inference_slot, provider_identity
 from app.schemas import EvidenceReference, ProcessingJobStatus
 
 from .contracts import ExtractionConfig, ExtractionOutcome, ModelDraft
@@ -89,6 +90,18 @@ def _is_bedrock_blocked(error: Exception) -> bool:
     return False
 
 
+def _is_gemini_quota_exhausted(error: Exception) -> bool:
+    current: BaseException | None = error
+    while current is not None:
+        code = getattr(current, "code", None) or getattr(current, "status_code", None)
+        if code == 429 or str(code).upper() in {"429", "RESOURCE_EXHAUSTED", "TOO_MANY_REQUESTS"}:
+            return True
+        if type(current).__name__.casefold() in {"resourceexhausted", "toomanyrequests"}:
+            return True
+        current = current.__cause__
+    return False
+
+
 class ExtractionService:
     """Produce an unvalidated draft from a complete or partial evidence job."""
 
@@ -109,10 +122,11 @@ class ExtractionService:
     def _new_agent(self, system_prompt: str) -> Agent:
         model = (
             self._model_provider() if self._model_provider is not None
-            else _bedrock_model(self._aws_config, self._config.max_output_tokens)
+            else create_strands_model(self._aws_config, self._config.max_output_tokens, bedrock_factory=_bedrock_model)
         )
         return Agent(
             model=model, system_prompt=system_prompt, tools=[], callback_handler=None,
+            structured_output_model=ModelDraft if self._aws_config.ai_provider == "gemini" else None,
             retry_strategy=None, context_manager=False, load_tools_from_directory=False,
         )
 
@@ -124,15 +138,28 @@ class ExtractionService:
                 while len(self._cache) > self._config.cache_entries:
                     self._cache.popitem(last=False)
 
-    def extract(self, outcome: ProcessingOutcome) -> ExtractionOutcome:
+    def extract(self, outcome: ProcessingOutcome, *, external_ai_consent: bool = False) -> ExtractionOutcome:
         """Return draft claims and original provenance, including when extraction fails."""
+        provider, model_id = provider_identity(self._aws_config)
         result = ExtractionOutcome(
             job_id=outcome.job.id, source_video_id=outcome.job.source_video_id, status="insufficient_evidence",
+            model_provider=provider, model_id=model_id,
             aligned_events=[event.model_copy(deep=True) for event in outcome.alignment.aligned_events]
             if outcome.alignment is not None else [],
             unresolved_candidates=[item.model_copy(deep=True) for item in outcome.unresolved],
             processing_failures=[item.model_copy(deep=True) for item in outcome.failures],
         )
+        if provider == "gemini" and not external_ai_consent:
+            result.status = "external_consent_required"
+            result.issue = "Explicit consent is required before evidence is sent to Google Gemini."
+            return result
+        if provider == "gemini" and (
+            self._aws_config.gemini_api_key is None
+            or not self._aws_config.gemini_api_key.get_secret_value().strip()
+        ):
+            result.status = "model_unavailable"
+            result.issue = "Gemini is selected but its API key is not configured."
+            return result
         try:
             refs, records = collect_evidence(outcome)
         except ValueError:
@@ -167,7 +194,8 @@ class ExtractionService:
             result.status = "input_limit"
             result.issue = "Source evidence exceeds the extraction input limit."
             return result
-        cache_key = sha256(payload.encode("utf-8")).hexdigest()
+        cache_identity = json.dumps({"provider": result.model_provider, "model": result.model_id}, sort_keys=True)
+        cache_key = sha256((cache_identity + "\n" + payload).encode("utf-8")).hexdigest()
         with self._lock:
             draft = self._cache.get(cache_key)
             if draft is not None:
@@ -188,17 +216,24 @@ class ExtractionService:
                 try:
                     agent = self._agent_factory(_SYSTEM_PROMPT)
                     result.attempts += 1
-                    response = agent(request, limits={"turns": 1})
+                    with inference_slot(self._aws_config):
+                        response = agent(request, limits={"turns": 1})
                 except Exception as error:
                     blocked = _is_bedrock_blocked(error)
-                    result.status = "bedrock_blocked" if blocked else "model_unavailable"
-                    result.issue = _KNOWN_BLOCKER if blocked else "The extraction model could not return a response."
+                    quota_exhausted = result.model_provider == "gemini" and _is_gemini_quota_exhausted(error)
+                    result.status = "bedrock_blocked" if blocked else "quota_exhausted" if quota_exhausted else "model_unavailable"
+                    result.issue = (
+                        _KNOWN_BLOCKER if blocked else
+                        "The selected Gemini model quota is exhausted. No paid fallback was attempted." if quota_exhausted else
+                        "The extraction model could not return a response."
+                    )
                     return result
 
                 try:
                     if getattr(response, "stop_reason", "end_turn") != "end_turn":
                         raise ValueError("The response did not finish as plain text")
-                    draft = (
+                    structured = getattr(response, "structured_output", None)
+                    draft = structured if isinstance(structured, ModelDraft) else (
                         ModelDraft.model_validate(response) if isinstance(response, (dict, ModelDraft))
                         else ModelDraft.model_validate_json(str(response))
                     )

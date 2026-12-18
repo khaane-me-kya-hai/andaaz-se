@@ -9,6 +9,7 @@ from threading import Lock
 
 from pydantic import Field
 
+from app.core.config import Settings, settings
 from app.processing.alignment import AlignmentResult, align_results
 from app.processing.evidence import (
     ClarificationCandidate,
@@ -29,6 +30,10 @@ class ProcessingFailure(ContractModel):
     stage: ProcessingStage
     error_type: str
     message: str
+
+
+class ExternalConsentRequired(RuntimeError):
+    """The selected external inference provider has no owner consent."""
 
 
 class ProcessingOutcome(ContractModel):
@@ -93,6 +98,7 @@ class ProcessingOrchestrator:
         sampling_config: SamplingConfig | None = None,
         retrieval_config: EvidenceRetrievalConfig | None = None,
         workspace_root: str | Path | None = None,
+        config: Settings | None = None,
     ) -> None:
         self._storage = storage if storage is not None else S3Storage()
         self._transcription = transcription
@@ -103,11 +109,13 @@ class ProcessingOrchestrator:
         self._sampling_config = sampling_config or SamplingConfig()
         self._retrieval_config = retrieval_config or EvidenceRetrievalConfig()
         self._workspace_root = workspace_root
+        self._config = config or settings
         self._in_flight: set[str] = set()
         self._lock = Lock()
 
     def run(
         self, job: ProcessingJob, source_key: str, *, on_stage: Callable[[ProcessingJob], None] | None = None,
+        external_ai_consent: bool = False,
     ) -> ProcessingOutcome:
         """Process a queued or failed evidence job and its private original S3 key."""
         if job.status not in {ProcessingJobStatus.QUEUED, ProcessingJobStatus.FAILED}:
@@ -121,6 +129,13 @@ class ProcessingOrchestrator:
         ):
             raise ValueError("The source key must be the original upload for this source video ID")
 
+        if self._config.ai_provider == "gemini" and not external_ai_consent:
+            outcome = ProcessingOutcome(job=job, source_key=source_key)
+            _record_failure(outcome, ProcessingStage.ANALYZING_VISUALS,
+                            ExternalConsentRequired("Explicit Google Gemini processing consent is required"))
+            _advance(outcome, ProcessingStage.FAILED, 0)
+            return outcome
+
         with self._lock:
             if job.source_video_id in self._in_flight:
                 raise ValueError("This source video already has an evidence job in progress")
@@ -132,7 +147,7 @@ class ProcessingOrchestrator:
             with TemporaryDirectory(prefix="andaaz-evidence-", dir=self._workspace_root) as workspace:
                 path = Path(workspace)
                 video = self._storage.download_file(source_key, path / source.name)
-                self._process(outcome, video, path, on_stage)
+                self._process(outcome, video, path, on_stage, external_ai_consent)
         except Exception as error:
             _record_failure(outcome, outcome.job.stage, error)
         finally:
@@ -175,6 +190,7 @@ class ProcessingOrchestrator:
     def _process(
         self, outcome: ProcessingOutcome, video: Path, workspace: Path,
         on_stage: Callable[[ProcessingJob], None] | None,
+        external_ai_consent: bool,
     ) -> None:
         source_id = outcome.job.source_video_id
         media = self._preprocess(source_id, video, workspace / "media")
@@ -195,7 +211,11 @@ class ProcessingOrchestrator:
 
             _advance(outcome, ProcessingStage.ANALYZING_VISUALS, 45, on_stage)
             try:
-                vision = self._vision_factory() if self._vision_factory is not None else VisionService(storage=self._storage)
+                vision = self._vision_factory() if self._vision_factory is not None else VisionService(
+                    storage=self._storage, config=self._config, external_ai_consent=external_ai_consent,
+                )
+                if hasattr(vision, "external_ai_consent"):
+                    vision.external_ai_consent = external_ai_consent
                 config = self._initial_sampling_config(vision)
                 visual = workers.submit(self._analyze_visuals, video, source_id, workspace / "frames", vision, config)
                 sampling, outcome.vision = visual.result()

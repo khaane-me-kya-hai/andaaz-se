@@ -22,6 +22,8 @@ function JobView({ jobId }: { jobId: string }) {
   const [actionError, setActionError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [ai, setAi] = useState<{ ai_provider: "bedrock" | "gemini"; ai_model: string }>();
+  const [externalAiConsent, setExternalAiConsent] = useState(false);
   const action = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -29,6 +31,11 @@ function JobView({ jobId }: { jobId: string }) {
     return watchJob((signal) => api.job(jobId, signal), setJob, (failure) => setError(errorMessage(failure)));
   }, [api, jobId, refresh, busy]);
   useEffect(() => () => action.current?.abort(), []);
+  useEffect(() => {
+    const controller = new AbortController();
+    api.health(controller.signal).then(setAi).catch((failure) => setError(errorMessage(failure)));
+    return () => controller.abort();
+  }, [api]);
 
   const extractionReady = !!job?.extraction_available && !isActive(job);
   const loadExtraction = useCallback((signal: AbortSignal) =>
@@ -44,7 +51,7 @@ function JobView({ jobId }: { jobId: string }) {
     setError("");
     setActionError("");
     try {
-      const result = await api.start(jobId, retry, controller.signal);
+      const result = await api.start(jobId, retry, controller.signal, externalAiConsent);
       if (!controller.signal.aborted) setJob(result);
     } catch (failure) {
       if (!controller.signal.aborted) setActionError(errorMessage(failure) +
@@ -64,8 +71,12 @@ function JobView({ jobId }: { jobId: string }) {
     {job && <section className="panel stack">
       <div aria-live="polite"><p className="eyebrow">Attempt {job.attempt}</p><h2>{stageName(job.stage)}</h2></div>
       {job.status === "failed" && <JobFailure job={job} />}
+      {ai?.ai_provider === "gemini" && <label className="consent-box">
+        <input type="checkbox" checked={externalAiConsent} onChange={(event) => setExternalAiConsent(event.target.checked)} />
+        I authorize Google Gemini ({ai.ai_model}) to process selected video frames and recipe transcript for this job. I understand Google’s unpaid service may use prompts and responses to improve its products and may have human review. I confirm I am authorized to share this content and it contains no sensitive, confidential, or personal information.
+      </label>}
       {(job.status === "queued" || job.retryable) &&
-        <button className="primary" disabled={busy} onClick={() => start(job.status === "failed")}>
+        <button className="primary" disabled={busy || (ai?.ai_provider === "gemini" && !externalAiConsent)} onClick={() => start(job.status === "failed")}>
           {busy ? "Starting…" : job.retryable ? "Retry processing" : "Start processing"}
         </button>}
       <h3>Stage history</h3>

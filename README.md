@@ -16,7 +16,8 @@ The finalized flow is Next.js → FastAPI → private S3 upload → processing o
 - `backend/app/processing/media/` local FFmpeg/FFprobe preprocessing
 - `backend/app/processing/transcription/` S3-backed Amazon Transcribe batch integration
 - `backend/app/processing/sampling/` local OpenCV importance scoring and budgeted FFmpeg frame extraction
-- `backend/app/processing/vision/` selected-frame Bedrock Converse analysis with local response validation and opt-in S3 evidence persistence
+- `backend/app/processing/vision/` selected-frame Bedrock or explicitly configured Gemini analysis with local response validation and opt-in S3 evidence persistence
+- `backend/app/processing/model_providers.py` shared explicit provider identity and bounded concurrency interface for vision and Strands extraction
 - `backend/app/processing/{alignment,evidence,graph,orchestration,verification,clarification}/` deterministic alignment, bounded retrieval, end-to-end job orchestration, CookGraph, TacitVerify, and expert clarification services
 - `backend/tests/` deterministic unit tests and optional local FFmpeg synthetic-media test
 - `datasets/tacitbench-manifest.csv` empty metadata template for an operator-managed dataset
@@ -65,7 +66,7 @@ Open `http://localhost:3000`. Backend tests run from the root with `python -m py
 
 ## Environment configuration
 
-Root `.env.example` contains non-secret local settings, the S3/Transcribe region and profile, an independent Bedrock region/profile/optional role, the Nova Lite model ID, bounded inference settings, S3 upload/URL settings, the configurable `AWS_DYNAMODB_TABLE=andaaz-se`, and Transcribe polling and audio-duration limits. The development transcription cap defaults to 300 seconds. `.env` is git-ignored. Never put access keys or other credentials in either file. Hosted roles omit `AWS_PROFILE` and use the standard AWS credential provider chain. See [docs/AWS_SETUP.md](docs/AWS_SETUP.md) for console, IAM, CLI, S3, DynamoDB, and OIDC setup steps.
+Root `.env.example` contains non-secret local settings, S3/Transcribe and independent Bedrock configuration, `AI_PROVIDER=bedrock`, `GEMINI_MODEL=gemini-3.5-flash-lite`, bounded inference settings, and an empty `GEMINI_API_KEY`. Bedrock remains the backward-compatible default. Select Gemini explicitly with `AI_PROVIDER=gemini`, configure a key through a secret manager or local `.env`, and do not expose it to the frontend. Google AI Studio currently lists this model and a Free tier, but account eligibility, active limits, and availability require operator verification. No provider falls back automatically. Before sending family recordings externally, obtain consent for each processing job. Google's unpaid-service policy says submitted content may be used to improve products and may be reviewed by people, and advises against sensitive, confidential, or personal data. Read [provider setup and privacy](docs/AI_PROVIDERS.md) before enabling Gemini. `.env` is git-ignored. Never put credentials in source or docs.
 
 Transcribe uses the profile and `AWS_REGION` from application configuration. Hindi (`hi-IN`), Indian English (`en-IN`), and automatic identification restricted to those languages are supported by this integration. AWS documents `hi-IN`/`en-IN` batch transcription and language identification, and lists `ap-southeast-2` for batch service use. Check current regional feature support before live use. [Supported languages](https://docs.aws.amazon.com/transcribe/latest/dg/supported-languages.html), [language identification](https://docs.aws.amazon.com/transcribe/latest/dg/lang-id-batch.html), [service regions](https://docs.aws.amazon.com/transcribe/latest/dg/).
 
@@ -73,7 +74,7 @@ Transcribe uses the profile and `AWS_REGION` from application configuration. Hin
 
 The vineet branch includes the connected PKS application: authenticated private upload and processing APIs, owner-scoped recipe and clarification flows, exact-revision private publication, Home, Recipe Studio, Recipe Overview, Andaaz Translator, personal utensil calibration, manual CookSync, reference playback, and persisted sessions. The production intelligence path is the selected PKS Strands, CookGraph, TacitVerify, clarification, orchestration and persistence stack. No duplicate Vineet processing pipeline is active.
 
-FFmpeg and FFprobe preprocessing, adaptive sparse sampling, Transcribe, Bedrock vision, RecipeAlign, bounded evidence retrieval, extraction, validation, private S3/DynamoDB persistence, and local/mock-backed integration tests are in place. Live Bedrock access remains blocked by ValidationException: Operation not allowed. No live AWS calls or paid inference were used for the branch integration.
+FFmpeg and FFprobe preprocessing, adaptive sparse sampling, Transcribe, Bedrock/Gemini vision selection, RecipeAlign, bounded evidence retrieval, Bedrock/Gemini Strands extraction, validation, private S3/DynamoDB persistence, and local/mock-backed integration tests are in place. Live Bedrock access remains blocked by ValidationException: Operation not allowed. Gemini has not been tested against the user's account. No live AWS calls or external model inference were used for this provider implementation.
 
 Selective CookSync camera observations, automatic checkpoint/deviation updates, adaptive playback and scaling, contextual GraphRAG, reproduction summaries, and Recipe Relay remain unfinished. See docs/PRODUCT_FLOW.md and docs/IMPLEMENTATION_STATUS.md for the five-view flow and reuse-first roadmap.
 ## TacitBench dataset workflow
@@ -93,12 +94,13 @@ The script writes an actual local JSON report under `.cache/transcription-smoke-
 - [Architecture](docs/ARCHITECTURE.md)
 - [AWS setup](docs/AWS_SETUP.md)
 - [API reference](docs/API_REFERENCE.md)
+- [AI provider setup](docs/AI_PROVIDERS.md)
 - [Cost management](docs/COST_MANAGEMENT.md)
 - [Testing](docs/TESTING.md)
 - [Persistence](docs/PERSISTENCE.md)
 - [Development log](docs/DEVELOPMENT_LOG.md)
 
-The reported live Bedrock response `ValidationException: Operation not allowed` is an AWS access blocker. The implementation remains available for mocked local tests. It does not switch models or retry this validation failure automatically. No paid AWS request is used in automated tests. See [AWS_SETUP.md](docs/AWS_SETUP.md) for independent Bedrock authentication and blocker checks.
+The reported live Bedrock response `ValidationException: Operation not allowed` remains an AWS access blocker. The implementation remains available for mocked tests. Neither provider selection nor quota errors trigger model switching. CI uses mocked external providers. See [AI provider setup](docs/AI_PROVIDERS.md) for the Gemini free-tier caveats, consent, data handling, and an opt-in bounded smoke test.
 ## RecipeAlign
 
 `app.processing.alignment` deterministically joins segmented speech with selected visual events. It keeps raw word evidence, original narration, actual frame timestamps, unmatched events, uncertainty and rejected semantic pairings. Hindi, common Hinglish and English terms are recognized through a small local vocabulary. The output includes evidence sufficiency decisions and suggested time windows. Different actions stay separate unless their semantics support a match.

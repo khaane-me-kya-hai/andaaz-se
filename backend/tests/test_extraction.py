@@ -367,3 +367,75 @@ def test_real_strands_agent_uses_one_bounded_bedrock_request(source, monkeypatch
     assert result.status == {"text": "draft", "blocked": "bedrock_blocked", "tool_use": "invalid_output"}[mode]
     if mode == "blocked":
         assert result.issue == "ValidationException: Operation not allowed"
+
+
+def test_gemini_strands_structured_extraction_uses_grounded_existing_contract(source, monkeypatch):
+    from app.agents.contracts import ModelDraft
+
+    draft = ModelDraft.model_validate({"claims": _claims()})
+    captured = {}
+
+    class FakeAgent:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        def __call__(self, message, *, limits):
+            captured["message"] = json.loads(message)
+            captured["limits"] = limits
+            return SimpleNamespace(stop_reason="end_turn", structured_output=draft)
+
+    monkeypatch.setattr("app.agents.extraction.Agent", FakeAgent)
+    config = Settings(ai_provider="gemini", gemini_api_key="test-key")
+    result = ExtractionService(aws_config=config).extract(source, external_ai_consent=True)
+
+    assert result.status == "draft", result.issue
+    assert result.model_provider == "gemini"
+    assert result.model_id == "gemini-3.5-flash-lite"
+    assert result.claims[0].evidence
+    assert captured["structured_output_model"] is ModelDraft
+    assert captured["model"].config["model_id"] == "gemini-3.5-flash-lite"
+    assert captured["limits"] == {"turns": 1}
+
+
+def test_gemini_extraction_requires_consent_and_key_without_invocation(source):
+    factory = FakeAgentFactory({"claims": _claims()})
+    no_consent = ExtractionService(
+        aws_config=Settings(ai_provider="gemini", gemini_api_key="test-key"), agent_factory=factory,
+    ).extract(source)
+    missing_key = ExtractionService(
+        aws_config=Settings(ai_provider="gemini"), agent_factory=factory,
+    ).extract(source, external_ai_consent=True)
+
+    assert no_consent.status == "external_consent_required"
+    assert missing_key.status == "model_unavailable"
+    assert not factory.calls
+
+
+def test_gemini_quota_failure_does_not_retry_or_fallback(source):
+    class QuotaError(RuntimeError):
+        code = 429
+
+    factory = FakeAgentFactory(QuotaError("quota"), {"claims": _claims()})
+    result = ExtractionService(
+        aws_config=Settings(ai_provider="gemini", gemini_api_key="test-key"), agent_factory=factory,
+    ).extract(source, external_ai_consent=True)
+
+    assert result.status == "quota_exhausted"
+    assert result.attempts == 1
+    assert len(factory.calls) == 1
+
+
+def test_strands_model_provider_is_explicit_and_keeps_bedrock_default():
+    from app.processing.model_providers import create_strands_model
+
+    bedrock_config = Settings(aws_bedrock_model_id="amazon.nova-lite-v1:0")
+    sentinel = object()
+    assert create_strands_model(bedrock_config, 256, bedrock_factory=lambda *_: sentinel) is sentinel
+
+    gemini = create_strands_model(
+        Settings(ai_provider="gemini", gemini_api_key="test-key"), 256,
+    )
+    assert gemini.config["model_id"] == "gemini-3.5-flash-lite"
+    assert gemini.client_args["http_options"]["timeout"] == 60_000
+    with pytest.raises(Exception, match="API key"):
+        create_strands_model(Settings(ai_provider="gemini"), 256)

@@ -1,5 +1,11 @@
 # Development log
 
+## Prompt 16.1R — Explicit Gemini provider for vision and Strands
+
+Added `AI_PROVIDER` (`bedrock` by default), `GEMINI_API_KEY`, `GEMINI_MODEL`, and a shared bounded provider/concurrency interface. VisionService now accepts the official Google GenAI client for image observations while retaining the same `VisionAnalysisResult` and `VisualEvent` contracts. The existing Strands extraction service now selects the official Strands Gemini provider and structured `ModelDraft` output when explicitly configured. Provider/model identity is included in results and cache keys. External job consent is an explicit API field and is persisted/rechecked before external inference. No automatic fallback is present. The UI explains unpaid-service data handling and asks for consent. Added provider documentation and a double opt-in synthetic-image smoke utility. CI covers pull requests to main and vineet and checks GitHub's proposed merge commit.
+
+Google AI Studio's official current model and pricing pages list `gemini-3.5-flash-lite` and a Free tier, but this account's access/limits were not tested. Google's unpaid terms allow input/output use for product improvement and potential human review. No Gemini or AWS live request was performed. Bedrock remains blocked by `ValidationException: Operation not allowed`. Final verification, branch hashes, commit, and hosted run will be recorded after checks and push.
+
 This log records repository history available in the current `vineet` checkout. Short hashes refer to commits present in the branch history. Historical test counts are recorded from their implementation reports; the full suite is rerun for the current Transcribe work before this entry is finalized.
 
 ## Prompt 12 — TacitVerify
