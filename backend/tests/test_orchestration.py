@@ -243,7 +243,11 @@ def test_video_to_clarification_approved_revision_end_to_end(tmp_path):
             target_id=question.request.related_entity_ids[0], depends_on_action_ids=[],
         ),
     )
-    proposal_id = answered.items[0].proposals[0].id
+    answered_item = next(
+        item for item in answered.items
+        if item.question.request.id == question.request.id
+    )
+    proposal_id = answered_item.proposals[0].id
     approved = review_correction(
         answered, proposal_id, approve=True, identity=reviewed,
         expected_session_version=answered.workflow_version,
@@ -355,8 +359,12 @@ def test_unresolved_essential_graph_gap_stays_awaiting_after_ineffective_review(
             target_id=target, depends_on_action_ids=action.depends_on_action_ids,
         ),
     )
+    answered_item = next(
+        item for item in answered.items
+        if item.question.request.id == question.request.id
+    )
     approved = review_correction(
-        answered, answered.items[0].proposals[0].id, approve=True, identity=reviewer,
+        answered, answered_item.proposals[0].id, approve=True, identity=reviewer,
         expected_session_version=answered.workflow_version,
     )
     still_waiting = service.resume_after_clarification(
