@@ -5,19 +5,12 @@ import { useParams } from "next/navigation";
 import { useCallback, useRef, useState } from "react";
 import { EvidenceList, OriginalVideo, type SeekRequest } from "../../../components/evidence";
 import { useApi } from "../../../components/session";
+import { RecipeMeasurements } from "../../../components/translator";
 import { Empty, Notice, PageHeading, dateLabel, label } from "../../../components/ui";
 import { ApiError, errorMessage } from "../../../lib/api";
 import type { Claim } from "../../../lib/contracts";
 import { useLoad } from "../../../lib/use-load";
 import { evidenceTime } from "../../../lib/workflow";
-
-function QuantityText({ claim }: { claim: Claim }) {
-  const quantity = claim.quantity;
-  if (!quantity?.amount) return <span>{quantity?.source_text ?? claim.source_text}</span>;
-  const amount = [quantity.amount, quantity.unit].filter(Boolean).join(" ");
-  const original = quantity.source_text ?? claim.source_text;
-  return <span>{quantity.qualifier === "approximate" && "About "}{amount}{amount !== original && <> · “{original}”</>}</span>;
-}
 
 export default function RecipeOverview() {
   const { recipeId } = useParams<{ recipeId: string }>();
@@ -70,16 +63,9 @@ export default function RecipeOverview() {
     </PageHeading>
     <div className="editor-grid overview-grid">
       <div className="stack">
-        <section className="panel stack">
-          <h2>Ingredients</h2>
-          {ingredients.length ? <ul className="ingredient-list">{ingredients.map((ingredient) => {
-            const measures = quantities(ingredient.id);
-            return <li key={ingredient.id}><strong>{ingredient.source_text}</strong>
-              <div>{measures.length ? measures.map((claim) => <p key={claim.id}><QuantityText claim={claim} /></p>) :
-                <span className="muted">Quantity unspecified</span>}</div></li>;
-          })}</ul> : <Empty>No ingredients were documented.</Empty>}
-          {!!utensils.length && <><h3>Utensils</h3><ul className="text-list">{utensils.map((claim) => <li key={claim.id}>{claim.source_text}</li>)}</ul></>}
-        </section>
+        <RecipeMeasurements key={recipe.recipe_id + recipe.revision_id} recipe={recipe}
+          ingredients={ingredients.map((claim) => ({ claim, quantities: quantities(claim.id) }))}
+          utensils={utensils} onSeek={selectEvidence} onReloadRecipe={reload} />
         <section className="stack">
           <h2>Cooking instructions</h2>
           {instructions.actions.length ? <ol className="steps">{instructions.actions.map(({ claim, checkpoint_ids, prerequisites, parallel_action_ids }, index) => {
@@ -130,7 +116,7 @@ export default function RecipeOverview() {
         </details>
         <nav className="panel stack" aria-label="Recipe tools">
           <h2>Recipe tools</h2>
-          <div className="future-tools">{["Andaaz Translator", "CookSync", "Recipe Relay"].map((name) =>
+          <div className="future-tools">{["CookSync", "Recipe Relay"].map((name) =>
             <button key={name} type="button" disabled>{name}<small>Unavailable</small></button>)}</div>
         </nav>
       </div>

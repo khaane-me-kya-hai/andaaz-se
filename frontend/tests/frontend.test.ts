@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { ApiError, createApi } from "../lib/api";
 import { readExpertAnswer } from "../lib/answers";
 import type { Clarification, Draft, JobDetail, Recipe } from "../lib/contracts";
+import { formatMeasurement, readCalibration } from "../lib/translation";
 import { needsPlaybackRefresh, restorePlayback, seekVideo } from "../lib/video";
 import { canRequestPublication, evidenceTime, watchJob } from "../lib/workflow";
 
@@ -164,4 +165,45 @@ test("timestamp seeking preserves fractional times and renewal restores position
   restorePlayback(video, { seconds: 14, resume: true });
   assert.equal(video.currentTime, 12);
   assert.equal(played, 1);
+});
+
+test("calibration forms retain decimal input and adaptations preserve uncertainty", () => {
+  const form = new FormData();
+  form.set("name", "  Mum's katori  ");
+  form.set("aliases", " katori, , Mum's katoris ");
+  form.set("capacity", "0.180");
+  form.set("unit", "l");
+  form.set("method", " Measured in jug ");
+  form.set("confirmed", "on");
+  assert.deepEqual(readCalibration(form), {
+    name: "Mum's katori", aliases: ["katori", "Mum's katoris"],
+    capacity: "0.180", unit: "l", method: "Measured in jug", confirmed: true,
+  });
+  assert.equal(formatMeasurement({ low: "90", high: "360", unit: "ml", precision: "range", rounded: false }), "90–360 ml");
+  assert.equal(formatMeasurement({ low: "0.333333", high: null, unit: "my cup", precision: "exact", rounded: true }, true),
+    "About 0.333333 of my cup");
+});
+
+test("personal mappings and published adaptations send authenticated, version-bound requests", async () => {
+  const sent: { path: string; method?: string; body: object | null }[] = [];
+  const api = createApi("session-key", undefined, async (path, request) => {
+    assert.equal(new Headers(request?.headers).get("Authorization"), "Bearer session-key");
+    sent.push({ path: String(path), method: request?.method, body: request?.body ? JSON.parse(String(request.body)) : null });
+    return request?.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json({});
+  });
+  const input = { name: "My glass", aliases: [], capacity: "250", unit: "ml" as const, method: "Read from jug", confirmed: true };
+  await api.createUtensil(input, signal);
+  await api.updateUtensil("personal-id", 1, input, signal);
+  const target = { utensil_id: "personal-id", version: 2 };
+  await api.approve("family-id", "rev:1", "Onions", signal, [{ ...target, claim_id: "quantity" }]);
+  await api.adapt("family-id", "rev:1", target, signal);
+  await api.deleteUtensil("personal-id", 2, signal);
+  assert.deepEqual(sent, [
+    { path: "/api/utensils", method: "POST", body: input },
+    { path: "/api/utensils/personal-id", method: "PUT", body: { ...input, version: 1 } },
+    { path: "/api/recipes/family-id/revisions/rev%3A1/publication-approval", method: "POST",
+      body: { title: "Onions", source_utensils: [{ ...target, claim_id: "quantity" }] } },
+    { path: "/api/recipes/family-id/adapt-measurements", method: "POST", body: { revision_id: "rev:1", target } },
+    { path: "/api/utensils/personal-id?version=2", method: "DELETE", body: null },
+  ]);
 });

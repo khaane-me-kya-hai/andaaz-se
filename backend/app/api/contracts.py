@@ -11,6 +11,7 @@ from app.processing.clarification.contracts import Wording
 from app.processing.graph.contracts import ActionPrerequisites, StateTransition
 from app.processing.orchestration import ProcessingFailure
 from app.schemas import ContractId, ContractModel, EvidenceReference, ProcessingJobStatus, ProcessingStage
+from app.schemas.calibration import SourceSelection
 from app.storage.drafts import RecipeDraftMetadata
 from app.storage.jobs import StoredProcessingJob
 from app.storage.publication import PublicationApproval, PublishedRecipeMetadata
@@ -110,6 +111,7 @@ class ApplyRequest(ContractModel):
 
 class ApprovePublicationRequest(ContractModel):
     title: Wording
+    source_utensils: list[SourceSelection] = Field(default_factory=list, max_length=50)
 
 
 class PublishRequest(ContractModel):

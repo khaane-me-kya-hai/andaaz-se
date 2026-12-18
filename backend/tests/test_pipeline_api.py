@@ -106,6 +106,7 @@ class APIHarness:
         self.extraction_calls = 0
         self.model_failure = False
         self.require_quantity = True
+        self.extra_quantity = False
         self.agent_hook = None
         self.pipeline = self.new_workflow()
         self.tokens = {identity: identity * 12 for identity in ("owner", "expert", "outsider")}
@@ -135,6 +136,9 @@ class APIHarness:
                 {"id": "qty", "kind": "quantity", "basis": "unresolved", "source_text": "some",
                  "evidence_ids": refs, "related_claim_ids": ["onion"]},
             ])
+            if self.extra_quantity:
+                claims.append({"id": "extra-qty", "kind": "quantity", "basis": "unresolved",
+                               "source_text": "some onion", "evidence_ids": refs, "related_claim_ids": ["onion"]})
         return {"claims": claims}
 
     def request(self, method, path, *, actor="owner", json=None):

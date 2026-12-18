@@ -17,7 +17,8 @@ async function proxy(request: NextRequest, context: Context) {
     const url = new URL("/api/" + path.map(encodeURIComponent).join("/"), origin.origin);
     url.search = request.nextUrl.search;
     const response = await fetch(url, {
-      method: request.method, headers, body: request.method === "POST" ? await request.text() : undefined,
+      method: request.method, headers,
+      body: ["POST", "PUT"].includes(request.method) ? await request.text() : undefined,
       cache: "no-store", redirect: "error", signal: request.signal,
     });
     const outgoing = new Headers({ "Cache-Control": "private, no-store" });
@@ -33,4 +34,4 @@ async function proxy(request: NextRequest, context: Context) {
   }
 }
 
-export { proxy as GET, proxy as POST };
+export { proxy as GET, proxy as POST, proxy as PUT, proxy as DELETE };

@@ -6,9 +6,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ClarificationCard } from "../../../../components/clarification";
 import { EvidenceList, OriginalVideo, type SeekRequest } from "../../../../components/evidence";
 import { useApi } from "../../../../components/session";
+import { SourceUtensilFields } from "../../../../components/translator";
 import { Empty, Notice, PageHeading, label } from "../../../../components/ui";
 import { ApiError, errorMessage } from "../../../../lib/api";
 import type { Approval } from "../../../../lib/contracts";
+import type { CalibrationRef } from "../../../../lib/translation";
 import { useLoad } from "../../../../lib/use-load";
 import { canRequestPublication } from "../../../../lib/workflow";
 
@@ -26,6 +28,7 @@ function DraftView({ recipeId }: { recipeId: string }) {
   const [busy, setBusy] = useState(false);
   const [title, setTitle] = useState("");
   const [approval, setApproval] = useState<Approval>();
+  const [sources, setSources] = useState<{ revision: string; values: Record<string, CalibrationRef> }>();
   const operation = useRef<AbortController | null>(null);
   const reference = useRef<HTMLDivElement>(null);
   const load = useCallback(async (signal: AbortSignal) => {
@@ -55,6 +58,7 @@ function DraftView({ recipeId }: { recipeId: string }) {
       if (!controller.signal.aborted) {
         if (failure instanceof ApiError && failure.status === 409) {
           setApproval(undefined);
+          setSources(undefined);
           setError(errorMessage(failure) + " The latest draft and clarification history have been requested.");
           reload();
         } else setError(errorMessage(failure));
@@ -87,6 +91,10 @@ function DraftView({ recipeId }: { recipeId: string }) {
       const applicable = current.filter((item) => item.status === "approved" && item.submission?.answer.kind !== "unknown");
       const eligible = canRequestPublication(recipe, draft, cases);
       const checked = approval?.revision_id === draft.id && eligible ? approval : undefined;
+      const selectedSources = sources?.revision === draft.id ? sources.values : {};
+      const sourceClaims = draft.extraction.claims.filter((claim) => claim.kind === "quantity" &&
+        (claim.quantity?.amount !== null && claim.quantity?.amount !== undefined ||
+          claim.evidence.some((ref) => ref.source_kind === "human" && ref.excerpt === claim.source_text)));
       return <div className="editor-grid">
         <div className="stack">
           <section className="panel stack">
@@ -145,7 +153,8 @@ function DraftView({ recipeId }: { recipeId: string }) {
                   const name = title.trim() || recipe.published?.title;
                   if (!name) return;
                   void mutate(async (signal) => {
-                    const receipt = await api.approve(recipeId, draft.id, name, signal);
+                    const receipt = await api.approve(recipeId, draft.id, name, signal,
+                      Object.entries(selectedSources).map(([claim_id, calibration]) => ({ claim_id, ...calibration })));
                     if (!signal.aborted) {
                       setApproval(receipt);
                       setMessage("Publication approval recorded for this revision.");
@@ -155,6 +164,8 @@ function DraftView({ recipeId }: { recipeId: string }) {
                   <label>Recipe title<input value={title}
                     placeholder={recipe.published?.title} onChange={(event) => { setTitle(event.target.value); setApproval(undefined); }}
                     maxLength={600} required={!recipe.published?.title} /></label>
+                  {!!sourceClaims.length && <SourceUtensilFields claims={sourceClaims} values={selectedSources}
+                    onChange={(values) => { setSources({ revision: draft.id, values }); setApproval(undefined); }} />}
                   <button disabled={!!checked}>{checked ? "Revision approved" : "Approve revision"}</button>
                 </fieldset></form>
                 <button className="primary" disabled={!checked || busy} onClick={() => {

@@ -143,7 +143,9 @@ def approve_publication(
     recipe_id: ApiId, revision_id: ApiId, request: ApprovePublicationRequest, actor: Authenticated, pipeline: Pipeline,
 ):
     service = recipe_access(pipeline, actor, recipe_id).publication()
-    return ApprovalReceipt.from_record(service.approve(recipe_id, revision_id, actor_id=actor.id, title=request.title))
+    return ApprovalReceipt.from_record(service.approve(
+        recipe_id, revision_id, actor_id=actor.id, title=request.title, source_utensils=tuple(request.source_utensils),
+    ))
 
 
 @router.post("/{recipe_id}/revisions/{revision_id}/publish", response_model=PublishedSummary)

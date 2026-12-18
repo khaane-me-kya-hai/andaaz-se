@@ -4,15 +4,18 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import AwareDatetime
+from pydantic import AwareDatetime, Field
 
 from app.processing.clarification import ClarificationLifecycle as CaseStatus, DraftRevision, UnknownAnswer
 from app.processing.clarification.contracts import Wording
 from app.processing.graph import ProceduralCookGraph, build_cookgraph
 from app.processing.graph.contracts import stable_id
+from app.processing.translation import matches_source
 from app.processing.verification import TacitVerifyStatus, validate_cookgraph
 from app.schemas import ContractId, ContractModel, ValidationSeverity
+from app.schemas.calibration import CalibrationBasis, SourceBinding, SourceSelection
 from app.storage.artifacts import ArtifactReference, token
+from app.storage.calibrations import CalibrationRepository
 from app.storage.drafts import DynamoClarificationRepository, RecipeDraftMetadata, RevisionMetadata
 from app.storage.dynamodb import PersistenceConflict, PersistenceError
 
@@ -34,6 +37,7 @@ class PublicationApproval(ContractModel):
     title: Wording
     approved_by: ContractId
     approved_at: AwareDatetime
+    source_utensils: list[SourceBinding] = Field(default_factory=list)
 
 
 class PublishedRecipeMetadata(ContractModel):
@@ -52,6 +56,7 @@ class PublishedRecipeMetadata(ContractModel):
     approved_at: AwareDatetime
     published_by: ContractId
     published_at: AwareDatetime
+    source_utensils: list[SourceBinding] = Field(default_factory=list)
 
 
 class RecipePublicationService:
@@ -83,7 +88,7 @@ class RecipePublicationService:
             {":version": head.version, ":revision": head.current_revision_id},
         )
 
-    def _eligible(self, head: RecipeDraftMetadata) -> RevisionMetadata:
+    def _eligible(self, head: RecipeDraftMetadata) -> tuple[RevisionMetadata, DraftRevision]:
         bundle = self.drafts.get_revision_bundle(head.draft_id, head.current_revision_id)
         if bundle is None:
             raise PublicationNotReady("The draft revision has no committed artifacts")
@@ -113,7 +118,28 @@ class RecipePublicationService:
                 or case.submission.expert_id != correction.expert_id or case.review.reviewer_id != correction.reviewer_id
             ):
                 raise PublicationNotReady("The corrected revision lacks applied approval provenance")
-        return meta
+        return meta, revision
+
+    def _source_snapshots(
+        self, revision: DraftRevision, selections: tuple[SourceSelection, ...],
+    ) -> tuple[list[SourceBinding], list[dict]]:
+        claims = {claim.id: claim for claim in revision.extraction.claims}
+        linked = {edge.target.removeprefix("claim:") for edge in revision.graph.edges if edge.relation == "has_quantity"}
+        if len(selections) > 50 or len({item.claim_id for item in selections}) != len(selections):
+            raise PublicationNotReady("Select at most one source utensil per quantity, up to 50")
+        repository = CalibrationRepository(self._owner)
+        bindings = []
+        guards = {}
+        for selection in sorted(selections, key=lambda item: item.claim_id):
+            item = repository.current(selection.utensil_id, selection.version)
+            if (selection.claim_id not in linked or not item.confirmed
+                    or not matches_source(claims[selection.claim_id], item)):
+                raise PublicationNotReady("A source utensil must have a confirmed calibration and match the quantity wording")
+            bindings.append(SourceBinding(
+                claim_id=selection.claim_id, calibration=CalibrationBasis.from_confirmed(item, self._owner.owner_id),
+            ))
+            guards[item.id] = repository.guard(item)
+        return bindings, list(guards.values())
 
     @staticmethod
     def _approval_key(draft: str, key: str) -> str:
@@ -127,19 +153,27 @@ class RecipePublicationService:
     def _published_key(draft: str) -> str:
         return f"PUBLISHED#{token(draft)}"
 
-    def approve(self, draft_id: str, revision_id: str, *, actor_id: str, title: str) -> PublicationApproval:
+    def approve(
+        self, draft_id: str, revision_id: str, *, actor_id: str, title: str,
+        source_utensils: tuple[SourceSelection, ...] = (),
+    ) -> PublicationApproval:
         self._access(actor_id, draft_id, "approve")
         head = self._current(draft_id, revision_id)
-        meta = self._eligible(head)
+        meta, revision = self._eligible(head)
+        bindings, calibration_guards = self._source_snapshots(revision, source_utensils) if source_utensils else ([], [])
+        identity = [draft_id, revision_id, head.version, actor_id, title.strip()]
+        if bindings:
+            identity.append([item.model_dump(mode="json") for item in bindings])
         approval = PublicationApproval(
-            id=stable_id("publication-approval-v1", [draft_id, revision_id, head.version, actor_id, title.strip()]),
+            id=stable_id("publication-approval-v1", identity),
             draft_id=draft_id, revision_id=revision_id, draft_version=head.version, graph_sha256=meta.graph.sha256,
             validation_sha256=meta.validation.sha256, title=title, approved_by=actor_id, approved_at=self._clock(),
+            source_utensils=bindings,
         )
         table = self._owner.table
         key = self._approval_key(draft_id, approval.id)
         try:
-            table.commit(self._guard(head), table.put({
+            table.commit(self._guard(head), *calibration_guards, table.put({
                 "PK": self._owner.pk, "SK": key, "approval_id": approval.id, "approval": approval.model_dump_json(),
             }))
         except PersistenceConflict:
@@ -173,7 +207,7 @@ class RecipePublicationService:
         if not item:
             raise PublicationNotReady("An explicit revision-bound publication approval is required")
         approval = PublicationApproval.model_validate_json(item["approval"])
-        meta = self._eligible(head)
+        meta, _ = self._eligible(head)
         if (
             approval.id != approval_id or approval.draft_id != draft_id or approval.revision_id != revision_id
             or approval.draft_version != head.version or approval.graph_sha256 != meta.graph.sha256
@@ -189,6 +223,7 @@ class RecipePublicationService:
             graph_id=meta.graph_id, graph_artifact=meta.graph, validation_artifact=meta.validation,
             approval_id=approval.id, approved_by=approval.approved_by, approved_at=approval.approved_at,
             published_by=actor_id, published_at=when,
+            source_utensils=approval.source_utensils,
         )
         value = {"PK": self._owner.pk, "publication": published.model_dump_json(), "revision_id": revision_id}
         try:

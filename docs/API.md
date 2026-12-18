@@ -34,6 +34,19 @@ Use the existing AWS settings from [PERSISTENCE.md](PERSISTENCE.md). For a brows
 | `POST /media/download-url` | Short-lived private S3 GET for a registered original or authorized recipe evidence. |
 | `POST /recipes/{recipe_id}/revisions/{revision_id}/publication-approval` | Explicit approval for the current eligible revision and title. |
 | `POST /recipes/{recipe_id}/revisions/{revision_id}/publish` | Publish privately using the exact revision's explicit approval ID. Repeating the same publication returns the committed receipt. |
+| `GET /utensils` · `POST /utensils` | List the authenticated cook's calibrations or create a personal utensil. |
+| `GET /utensils/{utensil_id}` · `PUT /utensils/{utensil_id}` · `DELETE /utensils/{utensil_id}?version=1` | Read, replace, or remove one owned mapping. Replacement and deletion require its current version. |
+| `POST /recipes/{recipe_id}/adapt-measurements` | Adapt the exact published revision for its owner or a cook with an existing recipe grant. |
+
+## Andaaz Translator
+
+Create a calibration with `{"name":"Mum's katori","aliases":["Mum's katoris"],"capacity":"180","unit":"ml","method":"Measured in a marked jug","confirmed":true}`. Capacities use decimal strings in `ml` or `l`. The server supplies the ID, version, and confirmation time. A PUT accepts the same fields plus the current `version`. A successful DELETE returns `204`. Missing or other owners' mappings return `404`. An obsolete version returns `409`. Only a confirmed mapping can participate in a conversion.
+
+The owner can attach a source calibration when approving an eligible revision with `{"title":"Family onions","source_utensils":[{"claim_id":"qty","utensil_id":"<uuid>","version":1}]}`. Each selection must match the complete unit wording of a confirmed quantity against the calibration's name or an explicit alias. Approval freezes the selected capacity and provenance. Publication carries that snapshot, so a later change or deletion of the personal utensil preserves earlier recipe confirmations.
+
+Post `{"revision_id":"<published-revision>","target":{"utensil_id":"<cook-owned-uuid>","version":1}}` to adapt to the signed-in cook's confirmed utensil. Pass `"target":null` for standard metric units. The response returns the original text, original numeric bounds where confirmed, standard amount, optional personal amount, precision and rounding flags, calibration provenance, and evidence. It returns a reason when it cannot translate an expression or use the requested volume measure. A stale published revision returns `409`.
+
+Recipe grants allow the adaptation and referenced evidence. Each user manages only their own utensil registry. Other cooks see the source calibration details explicitly saved with the recipe approval.
 
 ## Frontend sequence and examples
 

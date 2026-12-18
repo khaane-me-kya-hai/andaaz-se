@@ -3,6 +3,7 @@ import type {
   Instructions, Job, JobDetail, Playback, Published, Recipe, UploadIntent,
 } from "./contracts";
 import { uploadContentType } from "./video";
+import type { Calibration, CalibrationInput, CalibrationRef, SourceSelection, Translation } from "./translation";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public retryAfter: string | null = null) {
@@ -25,12 +26,12 @@ const revisionPath = (id: string, revision: string) => recipePath(id) + "/revisi
 const revisionQuery = (id: string) => "?revision_id=" + segment(id);
 
 export function createApi(token: string, onUnauthorized: () => void = () => {}, transport: typeof fetch = fetch) {
-  async function request<T>(path: string, signal?: AbortSignal, post?: { body?: object }): Promise<T> {
+  async function request<T>(path: string, signal?: AbortSignal, write?: { body?: object; method?: "PUT" | "DELETE" }): Promise<T> {
     const headers = new Headers({ Authorization: "Bearer " + token });
-    if (post?.body) headers.set("Content-Type", "application/json");
+    if (write?.body) headers.set("Content-Type", "application/json");
     const response = await transport("/api" + path, {
-      method: post ? "POST" : "GET",
-      body: post?.body ? JSON.stringify(post.body) : undefined,
+      method: write ? write.method ?? "POST" : "GET",
+      body: write?.body ? JSON.stringify(write.body) : undefined,
       signal, headers, cache: "no-store",
     });
     if (!response.ok) {
@@ -39,7 +40,7 @@ export function createApi(token: string, onUnauthorized: () => void = () => {}, 
       throw new ApiError(response.status, detailMessage(payload?.detail) ?? "The API request could not be completed.",
         response.headers.get("retry-after"));
     }
-    return response.json() as Promise<T>;
+    return response.status === 204 ? undefined as T : response.json() as Promise<T>;
   }
 
   return {
@@ -81,8 +82,10 @@ export function createApi(token: string, onUnauthorized: () => void = () => {}, 
         signal, { body: { approved, reason } }),
     apply: (id: string, revision: string, ids: string[], signal?: AbortSignal) =>
       request<Draft>(revisionPath(id, revision) + "/corrections", signal, { body: { case_ids: ids } }),
-    approve: (id: string, revision: string, title: string, signal?: AbortSignal) =>
-      request<Approval>(revisionPath(id, revision) + "/publication-approval", signal, { body: { title } }),
+    approve: (id: string, revision: string, title: string, signal?: AbortSignal, sources?: SourceSelection[]) =>
+      request<Approval>(revisionPath(id, revision) + "/publication-approval", signal, {
+        body: { title, ...(sources?.length ? { source_utensils: sources } : {}) },
+      }),
     publish: (id: string, revision: string, approval: string, signal?: AbortSignal) =>
       request<Published>(revisionPath(id, revision) + "/publish", signal, { body: { approval_id: approval } }),
     published: (id: string, signal?: AbortSignal) => request<Published>(recipePath(id) + "/published", signal),
@@ -91,6 +94,15 @@ export function createApi(token: string, onUnauthorized: () => void = () => {}, 
     instructions: (id: string, signal?: AbortSignal) => request<Instructions>(recipePath(id) + "/instructions", signal),
     evidence: (id: string, revision: string, signal?: AbortSignal) =>
       request<EvidenceItem[]>(recipePath(id) + "/evidence" + revisionQuery(revision), signal),
+    utensils: (signal?: AbortSignal) => request<Calibration[]>("/utensils", signal),
+    createUtensil: (body: CalibrationInput, signal?: AbortSignal) =>
+      request<Calibration>("/utensils", signal, { body }),
+    updateUtensil: (id: string, version: number, body: CalibrationInput, signal?: AbortSignal) =>
+      request<Calibration>("/utensils/" + segment(id), signal, { method: "PUT", body: { ...body, version } }),
+    deleteUtensil: (id: string, version: number, signal?: AbortSignal) =>
+      request<void>("/utensils/" + segment(id) + "?version=" + version, signal, { method: "DELETE" }),
+    adapt: (id: string, revision: string, target: CalibrationRef | null, signal?: AbortSignal) =>
+      request<Translation>(recipePath(id) + "/adapt-measurements", signal, { body: { revision_id: revision, target } }),
     playback: (id: string, revision: string, signal?: AbortSignal, evidence?: string) =>
       request<Playback>("/media/download-url", signal, {
         body: { recipe_id: id, revision_id: revision, ...(evidence ? { evidence_id: evidence } : {}) },

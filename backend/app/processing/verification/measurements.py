@@ -7,6 +7,7 @@ from itertools import combinations
 
 from app.agents.contracts import ExtractedClaim
 from app.agents.grounding import parse_quantity_expression
+from app.processing.measurement_literals import literal_measure, qualitative_measure
 from app.schemas import Quantity, ValidationIssueKind as Kind, ValidationSeverity as Severity
 
 from .context import ValidationContext, normalized
@@ -135,6 +136,12 @@ def check_measurements(ctx: ValidationContext) -> None:
                 ctx.issue("measurement.literal_available", "measurement", Kind.OTHER, Severity.WARNING,
                           "A literal amount is available in the source but is not stored as a number.", [key])
             elif ingredient_id in used:
+                # A reviewed literal range or named measure can be retained verbatim.
+                # Personal capacities are resolved separately when the recipe is approved.
+                if (claim.basis == "stated"
+                        and any(ref.source_kind == "human" and ref.excerpt == claim.source_text for ref in refs)
+                        and (literal_measure(claim.source_text) is not None or qualitative_measure(claim.source_text))):
+                    continue
                 ctx.ask(claim, "quantity", "How much of this ingredient should be used, and with which measure?",
                         "A used ingredient has an unresolved amount.", subject=ingredient_id, category="measurement")
             continue

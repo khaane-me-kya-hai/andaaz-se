@@ -1,5 +1,6 @@
 """Opt-in loopback browser fixture. Reuses real FastAPI services with the API test fakes."""
 
+from argparse import ArgumentParser
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -24,9 +25,10 @@ app.add_middleware(
 )
 
 
-def run(root: Path):
+def run(root: Path, *, translator: bool):
     harness = APIHarness(root)
     harness.bedrock.responses = ["empty", "supported"]
+    harness.extra_quantity = translator
     app.dependency_overrides[get_api_settings] = lambda: harness.config
     app.dependency_overrides[get_workflow] = lambda: harness.pipeline
     issue = harness.media.generate_presigned_post
@@ -36,6 +38,9 @@ def run(root: Path):
     def presign_post(**kwargs):
         result = issue(**kwargs)
         intents[kwargs["Key"]] = result["fields"]
+        if translator:
+            source = result["fields"]["x-amz-meta-source-video-id"]
+            harness.config.api_reviewer_grants = {"expert": {source: "owner"}}
         return {**result, "url": ORIGIN + "/fixture/upload"}
 
     def presign_get(operation, *, Params, ExpiresIn):
@@ -88,5 +93,8 @@ def run(root: Path):
 
 
 if __name__ == "__main__":
+    parser = ArgumentParser()
+    parser.add_argument("--translator", action="store_true", help="Enable the two-measurement family translation journey")
+    args = parser.parse_args()
     with TemporaryDirectory(prefix="andaaz-browser-") as directory:
-        run(Path(directory))
+        run(Path(directory), translator=args.translator)

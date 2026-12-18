@@ -4,6 +4,7 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from app.api.routes.calibrations import router as calibration_router
 from app.api.routes.health import router as health_router
 from app.api.routes.jobs import router as jobs_router
 from app.api.routes.media import router as media_router
@@ -14,6 +15,7 @@ app.include_router(health_router, prefix="/api")
 app.include_router(media_router, prefix="/api")
 app.include_router(jobs_router, prefix="/api")
 app.include_router(recipes_router, prefix="/api")
+app.include_router(calibration_router, prefix="/api")
 
 
 class ApiCacheControl:

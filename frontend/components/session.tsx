@@ -61,6 +61,7 @@ export function SessionShell({ children }: { children: ReactNode }) {
           {api && <nav aria-label="Main navigation">
             <Link href="/" aria-current={pathname === "/" ? "page" : undefined}>Cookbook</Link>
             <Link href="/studio" aria-current={pathname.startsWith("/studio") ? "page" : undefined}>Recipe Studio</Link>
+            <Link href="/utensils" aria-current={pathname === "/utensils" ? "page" : undefined}>My utensils</Link>
             <button type="button" className="quiet" onClick={() => { clearSession(); router.replace("/"); }}>Sign out</button>
           </nav>}
         </div>
