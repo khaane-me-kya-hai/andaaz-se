@@ -9,7 +9,7 @@ from .clarification import (
 )
 from .events import AlignedEvent, GestureKind, SpeechEvent, VisualEvent
 from .evidence import EvidenceReference, EvidenceSourceKind
-from .jobs import ProcessingJob, ProcessingJobStatus, ProcessingStage
+from .jobs import ProcessingJob, ProcessingJobStatus, ProcessingStage, ProcessingStageEvent
 from .recipe import (
     CookGraph,
     CookGraphEdge,
@@ -63,6 +63,7 @@ __all__ = [
     "ProcessingJob",
     "ProcessingJobStatus",
     "ProcessingStage",
+    "ProcessingStageEvent",
     "Quantity",
     "QuantityQualifier",
     "RecipeValidationStatus",

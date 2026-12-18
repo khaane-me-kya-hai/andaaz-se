@@ -306,3 +306,50 @@ Applying corrections creates a new `DraftRecipe` with an incremented `revision_n
 Example: if a draft lists `250 ml` milk without direct source support, the service asks what the family records for milk and shows the cited recording. The cook answers `I add 250 ml of milk.` and submits a typed exact `Quantity(amount=250, unit="ml")`. A reviewer approves it. The immutable new draft contains an exact quantity annotation with human provenance, a source-answer reference and original video references. CookGraph is rebuilt and TacitVerify validates the revised evidence binding. A qualitative answer such as `a small katori` remains approximate with no amount or unit. Unknowns are never converted to invented measurements.
 
 The answer and approval workflow is separate from recipe publication, family access control, and sharing consent. DynamoDB persistence and authenticated FastAPI orchestration are pending. See [Testing](TESTING.md) and [Cost management](COST_MANAGEMENT.md).
+
+## Processing orchestration service
+
+`app.processing.orchestration.ProcessingOrchestrator` coordinates the existing local and AWS-backed intelligence modules. It is a synchronous service for a future authenticated worker/API integration. This implementation adds no HTTP routes and does not create an AWS client at module import. An injected `ProcessingRepository` stores serializable run checkpoints. The default `InMemoryProcessingRepository` is thread-safe for tests and local use but loses data when its process exits.
+
+Public service interfaces:
+
+```python
+ProcessingOrchestrator(storage, *, repository=None, config=None,
+    transcriber_factory=None, vision_factory=None, extractor_factory=None,
+    preprocess=preprocess_video, sampler=sample_video,
+    workspace_root=None, worker_concurrency=2)
+
+create_processing_job(source_video_id: str, source_key: str, *, owner_id: str) -> ProcessingJob
+start_processing(job_id: str, *, identity: TrustedIdentityContext) -> ProcessingJob
+get_job_status(job_id: str, *, owner_id: str) -> ProcessingJob
+get_processing_artifacts(job_id: str, *, owner_id: str) -> ProcessingRun
+resume_after_clarification(job_id: str, session: ClarificationSession, *,
+    identity: TrustedIdentityContext, expected_session_version: int) -> ProcessingJob
+retry_failed_job(job_id: str, *, identity: TrustedIdentityContext) -> ProcessingJob
+```
+
+`ProcessingRepository` is a protocol with `create(run) -> (run, created)`, `get(job_id)`, `get_by_idempotency_key(key)`, and `save(run, expected_updated_at=None)`. A durable implementation belongs in Prompt 15 and must persist large artifacts privately to S3 while keeping DynamoDB job snapshots small and conditionally updated. Current `ProcessingRun` fields include the `ProcessingJob`, owner scope, idempotency/config fingerprints, source key, serialized intermediate contracts, stage history, errors and usage. The result contracts cover FFmpeg metadata, `TranscriptionResult`, sampling, vision, alignment, `EvidenceRetrievalOutcome`, `ExtractionResult`, `CookGraphBuildResult`, `VerificationOutcome`, and `ClarificationSession`.
+
+The job `status` is `queued`, `running`, `awaiting_clarification`, `completed`, or `failed`. `stage`, `progress_percent`, `created_at`, `updated_at`, `attempt`, `retryable`, `error_code`, `error_message`, `validation_status`, and timestamped `stage_history` remain distinct. A completed job has `validation_status="validated"` and is ready for owner review. It does not mean publication or sharing occurred. Essential issues pause the job with `awaiting_clarification`. `resume_after_clarification()` accepts the updated session only when it belongs to the job, applies only separately approved typed corrections, rebuilds CookGraph and reruns TacitVerify. It uses saved upstream artifacts and does not repeat Transcribe, vision, retrieval or extraction. If essential issues remain, the job stays awaiting clarification with newly generated questions. `retry_failed_job()` is explicit and limited by `OrchestrationConfig.max_job_attempts` (default two total attempts).
+
+Example status responses are Pydantic `ProcessingJob` JSON:
+
+```json
+{"id":"job-…","source_video_id":"video-1","status":"running","stage":"retrieving_evidence","progress_percent":70,"attempt":1,"retryable":false,"validation_status":null,"stage_history":[]}
+```
+
+```json
+{"id":"job-…","source_video_id":"video-1","status":"awaiting_clarification","stage":"awaiting_clarification","progress_percent":96,"attempt":1,"retryable":false,"validation_status":"needs_clarification","stage_history":[]}
+```
+
+```json
+{"id":"job-…","source_video_id":"video-1","status":"failed","stage":"failed","progress_percent":45,"attempt":1,"retryable":false,"error_code":"bedrock_blocked","error_message":"ValidationException: Operation not allowed","stage_history":[]}
+```
+
+The ellipsis stands for generated IDs. In actual responses, `stage_history` contains timestamped `ProcessingStageEvent` values and failure detail. `ProcessingUsage` reports configured bounds, selected/additional/total frames, visual request and token counts, extraction invocations and token counts, Transcribe duration limit and cache hits. Counts are actual module-reported values and never include a fabricated response.
+
+The methods check that `owner_id` matches the stored job scope. This is an ownership boundary inside the service, not authentication. The API must derive `owner_id` and `TrustedIdentityContext` from verified authorization data and enforce expert/reviewer membership before accepting clarification session changes. Do not expose private job data through unauthenticated endpoints. Original S3 source keys must match `videos/{source_video_id}/{upload-id}/original.<supported extension>`.
+
+The orchestrator borrows bounded worker, source-key validation, concurrent speech/vision scheduling, stage checkpointing, and owner scoping patterns inspected in the `pks` branch's `processing/orchestration`, `api/workflow.py`, and `storage/jobs.py`. The branch `pks` additionally depends on `app.agents.extraction.ExtractionService`/`ExtractionOutcome`, `TacitVerifyStatus`, `OwnerStorage`, `DynamoProcessingJobRepository`, and DynamoDB draft repositories. Those types and stores do not match vineet's `StrandsExtractionService`/`ExtractionResult`, `VerificationOutcome`, current clarification session, or repository interface. This implementation adapts orchestration concepts only. It does not copy pks endpoints or overwrite vineet modules. Durable artifact persistence and authenticated routes remain pending.
+
+The workspace is temporary and removed at the end of each processing call. `PreprocessingResult` and frame contracts retain paths that can expire when the workspace is cleaned. Persisted consumers must treat those path values as provenance hints and copy required artifacts to private S3 before the workspace closes. No current endpoint returns these paths publicly. This limitation is documented for the Prompt 15 repository adapter.

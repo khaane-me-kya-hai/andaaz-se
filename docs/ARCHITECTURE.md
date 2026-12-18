@@ -6,7 +6,7 @@ This document follows the locked backend flow in `context.txt` and `architecture
 
 1. React/Next.js presents upload and interactive recipe experiences.
 2. FastAPI issues a private S3 presigned upload policy for a source video.
-3. A future processing orchestrator resolves the stored source and runs local FFmpeg preprocessing.
+3. `app.processing.orchestration.ProcessingOrchestrator` validates and downloads the private original and runs local FFmpeg preprocessing. The current service is synchronous and uses an injectable repository. The default in-memory repository supports deterministic tests only and is not durable.
 4. The resulting audio is transcribed in Amazon Transcribe. In parallel, the local adaptive sampler selects a sparse set of images and Bedrock vision analyzes those selected images in bounded batches.
 5. RecipeAlign aligns timestamped speech and visual/gesture events. Evidence sufficiency checks identify gaps and adaptive retrieval is limited to at most two additional evidence retrieval **attempts**. An attempt may retrieve one or more frames as selected by the retrieval component. The limit counts attempts, not total frames.
 6. The Strands extraction agent turns supported evidence into CookGraph. CookGraph uses NetworkX for ingredient state changes, action ordering, conditional and parallel steps, and evidence edges.
@@ -32,7 +32,7 @@ This document follows the locked backend flow in `context.txt` and `architecture
 | TacitVerify | Evidence integrity, quantities, conservative contradiction checks, CookGraph consistency, knowledge-gap and CookSync-readiness assessment | Implemented deterministic local module; validated recipe publication remains pending |
 | Human clarification | Evidence-linked questions, trusted expert response history, typed proposals, reviewer approval/rejection, immutable draft revisions, graph rebuild and TacitVerify revalidation | Local deterministic workflow implemented; authenticated API and durable persistence pending |
 | DynamoDB | Recipe/job metadata | Pending |
-| Orchestrator | End-to-end job lifecycle | Pending |
+| Orchestrator | Source validation/download, preprocessing, parallel transcription and sampling, visual analysis, alignment, bounded retrieval, draft extraction, graph build, TacitVerify, clarification pause/resume, status/progress and retry | Implemented as an injectable synchronous service with deterministic in-memory repository; durable storage and authenticated HTTP integration pending |
 
 ## Future product integration
 
@@ -64,7 +64,18 @@ processing.extraction ──> transcription + vision + alignment + optional evid
                       ├──> one Strands Agent / BedrockModel (lazy)
                       └──> schemas.Ingredient / CookingAction + draft checkpoint contracts
 future orchestrator ──> media + transcription + sampling + vision + alignment + evidence + agents + graph + verification
+processing.orchestration ──> private S3 download + media preprocessing
+                         ├──> parallel transcription + OpenCV/FFmpeg sampling
+                         ├──> VisionService + RecipeAlign + bounded adaptive retrieval
+                         ├──> Strands draft extraction + CookGraph + TacitVerify
+                         └──> local clarification pause/resume + revision revalidation
 ```
+
+`ProcessingJob` carries status, current stage, monotonic timestamps, per-attempt progress, bounded retry metadata, separate recipe validation status, and timestamped stage history. Job `completed` means TacitVerify returned `validated` and the draft is ready for owner review. It does not publish or share the recipe. Essential validation issues transition to `awaiting_clarification`. Approved corrections resume from the stored draft and rebuild CookGraph/TacitVerify without repeating transcription, vision, retrieval, or extraction. Results retain source identity and every completed intermediate contract, usage counters, and failures.
+
+The worker bounds concurrent jobs and creates a temporary workspace for downloaded video, extracted WAV, and generated frames. The workspace is removed when the processing call returns. Serializable artifact paths can refer to that removed workspace. Prompt 15 persistence must store required media/evidence artifacts separately before using those paths across processes. The in-memory repository is thread-safe and owner-scoped but loses data on process exit. Its interface is the persistence seam for the future DynamoDB/S3 repository.
+
+Bedrock access errors, including `ValidationException: Operation not allowed`, stop the job with `failed` status while preserving earlier successful results. The orchestrator never substitutes mock results in normal operation. Module-level caches and request budgets are reused, and retries are explicit, limited, and resume from saved result contracts. A single active `VisionService` instance is reused through initial and targeted evidence analysis in one run.
 
 ## Adaptive sampling design
 
