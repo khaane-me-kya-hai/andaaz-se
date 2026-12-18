@@ -225,3 +225,40 @@ If `retrieval` is supplied, its final vision and alignment replace the earlier a
 `ExtractionResult.draft` is a `DraftRecipe`, never a `ValidatedRecipe`. It contains shared `Ingredient` and `CookingAction` models, `ActionDetail` technique/gesture evidence, `CookSyncCheckpoint` values, provenance annotations, original speech and word events, visual events, retrieval attempts/lineage, unresolved gaps and clarification candidates. A proposed title absent from the exact quote has `name_is_inferred=True` and an unresolved review note. A checkpoint records expected start/result state IDs, permitted next action IDs, observability and confirmation need. Example: “Stir onion then add milk when brown” can yield a stir action, a brown-onion state, and a conditional add-milk action if the quote and references are supplied. A taste condition is unobservable and requires user confirmation.
 
 `ExtractionConfig` defaults to `max_invocations=2`, `max_structured_output_failures=1`, `max_input_chars=40000`, `max_total_tokens=6000`, and `max_output_tokens=1200`. Strands enforces turn and structured-output limits and reports usage; SDK total-token limits are soft at a model-turn boundary, so reported overuse causes `ExtractionBudgetError`. Successful outputs are cached under evidence/model/prompt/schema/limits identity. `ExtractionResponseError` covers malformed, missing, conflicting or invented evidence and invalid references. `ExtractionAccessBlockedError` surfaces `ValidationException: Operation not allowed`; `ExtractionError` covers other service failures. All outputs support Pydantic JSON serialization. This module has no HTTP endpoint or live AWS verification.
+
+
+### `app.processing.graph`
+
+```python
+build_cookgraph(draft: DraftRecipe) -> CookGraphBuildResult
+validate_draft_recipe(draft: DraftRecipe) -> list[GraphDiagnostic]
+validate_cookgraph(graph: CookGraph) -> list[GraphDiagnostic]
+load_networkx(graph: CookGraph | str | bytes | dict) -> networkx.MultiDiGraph
+serialize_networkx(network: networkx.MultiDiGraph) -> CookGraph
+
+action_assessment(graph, action_id, completed_actions=(), *, confirmed_checkpoints=(), observed_checkpoints=(), satisfied_conditions=()) -> TransitionAssessment
+check_transition(
+    graph: CookGraph | networkx.MultiDiGraph,
+    action_id: str,
+    completed_actions: Iterable[str] = (),
+    *, confirmed_checkpoints: Iterable[str] = (),
+    observed_checkpoints: Iterable[str] = (),
+    satisfied_conditions: Iterable[str] = (),
+) -> TransitionAssessment
+
+available_actions(graph, completed_actions, *, confirmed_checkpoints=(), observed_checkpoints=(), satisfied_conditions=()) -> list[str]
+get_valid_next_actions(graph, completed_actions, *, confirmed_checkpoints=(), observed_checkpoints=(), satisfied_conditions=()) -> list[str]
+missing_prerequisites(graph, action_id, completed_actions, *, confirmed_checkpoints=(), observed_checkpoints=(), satisfied_conditions=()) -> list[str]
+action_prerequisites(graph, action_id) -> list[str]
+get_execution_layers(graph) -> list[list[str]]
+get_parallel_actions(graph, action_id: str | None = None) -> list[list[str]]
+expected_action_states(graph, action_id: str) -> dict[str, list[str]]
+get_checkpoints(graph, action_id: str | None = None) -> list[dict]
+get_ingredient_state_history(graph, ingredient_id: str) -> list[str]
+get_relevant_evidence(graph, entity_id: str, *, limit: int = 20) -> list[EvidenceReference]
+contextual_subgraph(graph, entity_ids, *, radius: int = 1, max_nodes: int = 100) -> CookGraph
+```
+
+All graph queries accept either the shared Pydantic `CookGraph` or an already-loaded `networkx.MultiDiGraph`. `TransitionAssessment.status` is `supported`, `blocked`, or `unknown`; it also reports missing actions, unmet conditions, and required checkpoint IDs. `completed_actions`, `confirmed_checkpoints`, `observed_checkpoints`, and `satisfied_conditions` are explicit caller-supplied session facts. Absence from these sets never implies completion. Checkpoint IDs are stable IDs returned by `get_checkpoints()`. Every permitted next action is blocked until its checkpoint is explicitly recorded as observed or confirmed. An observable checkpoint accepts `observed_checkpoints` or `confirmed_checkpoints`. An unobservable checkpoint accepts only `confirmed_checkpoints`, which the future CookSync client must populate through user confirmation.
+
+`get_execution_layers()` honors action dependencies and returns parallel-ready actions together when no dependency orders them. `contextual_subgraph()` preserves the requested seed entities within its node limit and rejects a limit smaller than the resolved seed set. `get_parallel_actions()` reports declared parallel groups. `get_ingredient_state_history()` is a static state-transition ordering, not a live session state. `get_relevant_evidence()` and `contextual_subgraph()` are bounded, evidence-preserving retrieval primitives for future GraphRAG integration. They do not generate answers or perform authorization. `GraphValidationError` is raised when loading or serializing an invalid graph; `validate_*()` returns structured diagnostics for inspection. Unknown condition/state/action claims remain visible as diagnostics or an `unknown` assessment instead of being silently treated as true.

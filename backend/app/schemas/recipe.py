@@ -104,6 +104,7 @@ class CookGraphNodeKind(StrEnum):
     INGREDIENT_STATE = "ingredient_state"
     ACTION = "action"
     CONDITION = "condition"
+    CHECKPOINT = "checkpoint"
 
 
 class CookGraphRelation(StrEnum):
@@ -112,6 +113,10 @@ class CookGraphRelation(StrEnum):
     DEPENDS_ON = "depends_on"
     CONDITIONAL = "conditional"
     PARALLEL_WITH = "parallel_with"
+    HAS_PRECONDITION = "has_precondition"
+    COMPLETES_AT = "completes_at"
+    PERMITS_NEXT = "permits_next"
+    EXPECTS_STATE = "expects_state"
 
 
 class CookGraphNode(ContractModel):
@@ -123,6 +128,8 @@ class CookGraphNode(ContractModel):
     end_seconds: MediaSeconds | None = None
     confidence: Confidence | None = None
     evidence: list[EvidenceReference] = Field(default_factory=list)
+    provenance: str | None = None
+    metadata: dict[str, object] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def node_interval_must_be_valid(self) -> "CookGraphNode":
@@ -144,6 +151,9 @@ class CookGraphEdge(ContractModel):
     parallel_group_id: ContractId | None = None
     confidence: Confidence | None = None
     evidence: list[EvidenceReference] = Field(default_factory=list)
+    provenance: str | None = None
+    uncertain: bool = False
+    metadata: dict[str, object] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def relation_metadata_must_be_present(self) -> "CookGraphEdge":
@@ -158,6 +168,9 @@ class CookGraph(ContractModel):
     id: ContractId
     nodes: list[CookGraphNode] = Field(default_factory=list)
     edges: list[CookGraphEdge] = Field(default_factory=list)
+    draft_recipe_id: ContractId | None = None
+    source_video_id: ContractId | None = None
+    schema_version: int = Field(default=1, ge=1)
 
     @model_validator(mode="after")
     def edges_must_reference_graph_nodes(self) -> "CookGraph":

@@ -69,3 +69,8 @@ The retrieval loop adds no cloud request by itself. When invoked with a live Vis
 ## Strands extraction cost controls
 
 The extraction stage sends only collected speech/vision/alignment evidence to one Bedrock-backed Strands Agent. It has no tools and makes no extra frame or vision request. Defaults limit it to two model turns, one failed structured-output attempt, 1,200 output tokens per turn, 6,000 total tokens, and a 40,000-character evidence input. Successful drafts are cached by evidence, model, prompt and schema identity. The configured model and region do not switch automatically. Strands' aggregate token cap is soft at a model-turn boundary; a single oversized response can incur usage before the service detects and rejects it. Check Bedrock model pricing and AWS Budget alerts before any separately authorized live run. No paid extraction call was made for Prompt 10; all tests used fake Bedrock clients. The live access blocker remains `ValidationException: Operation not allowed`.
+
+
+## CookGraph local processing
+
+CookGraph construction, cycle checks, transition assessment, evidence lookup, and bounded context extraction run locally through the existing Python and NetworkX dependencies. They make no AWS calls and incur no inference cost. The graph queries are not a permission system, online session database, or GraphRAG answer generator. Future hosted GraphRAG/vision stages must enforce per-session model and evidence budgets and authorize recipe/evidence access before retrieval. No cost or performance claim for those pending services is established by CookGraph tests.

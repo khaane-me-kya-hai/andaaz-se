@@ -17,7 +17,7 @@ The finalized flow is Next.js → FastAPI → private S3 upload → processing o
 - `backend/app/processing/transcription/` S3-backed Amazon Transcribe batch integration
 - `backend/app/processing/sampling/` local OpenCV importance scoring and budgeted FFmpeg frame extraction
 - `backend/app/processing/vision/` selected-frame Bedrock Converse analysis with local response validation and opt-in S3 evidence persistence
-- `backend/app/processing/{alignment,evidence,graph,orchestration,verification,clarification}/` remaining planned architecture modules
+- `backend/app/processing/{alignment,evidence,graph,orchestration,verification,clarification}/` deterministic RecipeAlign, bounded evidence retrieval, CookGraph graph algorithms, and planned orchestration/verification/clarification modules
 - `backend/tests/` deterministic unit tests and optional local FFmpeg synthetic-media test
 - `datasets/tacitbench-manifest.csv` empty metadata template for an operator-managed dataset
 - `scripts/transcribe_smoke.py` dry-run-first, explicit-opt-in local/S3 smoke tool
@@ -70,9 +70,9 @@ Transcribe uses the profile and `AWS_REGION` from application configuration. Hin
 
 ## Current implementation status
 
-Implemented and locally tested are the shared data contracts, FFmpeg metadata/audio/requested-frame preprocessing, private S3 helpers and URL endpoints, Amazon Transcribe batch orchestration, adaptive frame sampling, and Bedrock vision over selected frames. Bedrock requests use Converse, configurable Nova Lite, ordered small batches, strict local Pydantic validation, actual sampler timestamps, bounded retries/requests, and cache successful batches. Evidence persistence is opt-in. Media URL endpoints currently accept loopback clients only in development, are rate-limited, and fail closed outside development until public authentication/ownership is implemented. AWS integrations are tested with mocks. No paid live Transcribe or Bedrock request was run, so live AWS configuration is not marked verified.
+Implemented and locally tested are the shared data contracts, FFmpeg metadata/audio/requested-frame preprocessing, private S3 helpers and URL endpoints, Amazon Transcribe batch orchestration, adaptive frame sampling, Bedrock vision over selected frames, and deterministic CookGraph construction and queries. Bedrock requests use Converse, configurable Nova Lite, ordered small batches, strict local Pydantic validation, actual sampler timestamps, bounded retries/requests, and cache successful batches. Evidence persistence is opt-in. Media URL endpoints currently accept loopback clients only in development, are rate-limited, and fail closed outside development until public authentication/ownership is implemented. AWS integrations are tested with mocks. No paid live Transcribe or Bedrock request was run, so live AWS configuration is not marked verified.
 
-CookGraph algorithms, TacitVerify algorithms, clarification workflows, DynamoDB integration, processing orchestration, and interactive recipe playback remain pending. See [docs/DEVELOPMENT_LOG.md](docs/DEVELOPMENT_LOG.md).
+CookGraph construction, validation, graph queries, and procedural transition assessment are implemented. Online CookSync session state tracking, TacitVerify algorithms, expert clarification workflows, DynamoDB integration, processing orchestration, and interactive recipe playback remain pending. See [docs/DEVELOPMENT_LOG.md](docs/DEVELOPMENT_LOG.md).
 
 ## TacitBench dataset workflow
 
