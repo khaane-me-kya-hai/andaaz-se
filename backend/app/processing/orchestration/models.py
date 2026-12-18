@@ -71,6 +71,7 @@ class ProcessingRun(ContractModel):
     """Job, owner scope, stage history and serializable intermediate artifacts."""
 
     job: ProcessingJob
+    repository_version: int = Field(default=0, ge=0)
     owner_id: ContractId
     idempotency_key: ContractId
     config_fingerprint: ContractId

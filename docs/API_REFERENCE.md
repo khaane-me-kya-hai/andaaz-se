@@ -328,7 +328,7 @@ resume_after_clarification(job_id: str, session: ClarificationSession, *,
 retry_failed_job(job_id: str, *, identity: TrustedIdentityContext) -> ProcessingJob
 ```
 
-`ProcessingRepository` is a protocol with `create(run) -> (run, created)`, `get(job_id)`, `get_by_idempotency_key(key)`, and `save(run, expected_updated_at=None)`. A durable implementation belongs in Prompt 15 and must persist large artifacts privately to S3 while keeping DynamoDB job snapshots small and conditionally updated. Current `ProcessingRun` fields include the `ProcessingJob`, owner scope, idempotency/config fingerprints, source key, serialized intermediate contracts, stage history, errors and usage. The result contracts cover FFmpeg metadata, `TranscriptionResult`, sampling, vision, alignment, `EvidenceRetrievalOutcome`, `ExtractionResult`, `CookGraphBuildResult`, `VerificationOutcome`, and `ClarificationSession`.
+`ProcessingRepository` is a protocol with `create(run) -> (run, created)`, owner-scoped `get(job_id)`, `get_by_idempotency_key(key)`, and optimistic `save(run, expected_updated_at=None)`. `InMemoryProcessingRepository` supports local tests. `DynamoProcessingRepository` is the durable owner-bound implementation. It writes content-addressed S3 snapshots before conditional DynamoDB metadata transactions. Current `ProcessingRun` fields include the `ProcessingJob`, repository version, owner scope, idempotency/config fingerprints, source key, serialized intermediate contracts, stage history, errors and usage. The result contracts cover FFmpeg metadata, `TranscriptionResult`, sampling, vision, alignment, `EvidenceRetrievalOutcome`, `ExtractionResult`, `CookGraphBuildResult`, `VerificationOutcome`, and `ClarificationSession`.
 
 The job `status` is `queued`, `running`, `awaiting_clarification`, `completed`, or `failed`. `stage`, `progress_percent`, `created_at`, `updated_at`, `attempt`, `retryable`, `error_code`, `error_message`, `validation_status`, and timestamped `stage_history` remain distinct. A completed job has `validation_status="validated"` and is ready for owner review. It does not mean publication or sharing occurred. Essential issues pause the job with `awaiting_clarification`. `resume_after_clarification()` accepts the updated session only when it belongs to the job, applies only separately approved typed corrections, rebuilds CookGraph and reruns TacitVerify. It uses saved upstream artifacts and does not repeat Transcribe, vision, retrieval or extraction. If essential issues remain, the job stays awaiting clarification with newly generated questions. `retry_failed_job()` is explicit and limited by `OrchestrationConfig.max_job_attempts` (default two total attempts).
 
@@ -350,6 +350,44 @@ The ellipsis stands for generated IDs. In actual responses, `stage_history` cont
 
 The methods check that `owner_id` matches the stored job scope. This is an ownership boundary inside the service, not authentication. The API must derive `owner_id` and `TrustedIdentityContext` from verified authorization data and enforce expert/reviewer membership before accepting clarification session changes. Do not expose private job data through unauthenticated endpoints. Original S3 source keys must match `videos/{source_video_id}/{upload-id}/original.<supported extension>`.
 
-The orchestrator borrows bounded worker, source-key validation, concurrent speech/vision scheduling, stage checkpointing, and owner scoping patterns inspected in the `pks` branch's `processing/orchestration`, `api/workflow.py`, and `storage/jobs.py`. The branch `pks` additionally depends on `app.agents.extraction.ExtractionService`/`ExtractionOutcome`, `TacitVerifyStatus`, `OwnerStorage`, `DynamoProcessingJobRepository`, and DynamoDB draft repositories. Those types and stores do not match vineet's `StrandsExtractionService`/`ExtractionResult`, `VerificationOutcome`, current clarification session, or repository interface. This implementation adapts orchestration concepts only. It does not copy pks endpoints or overwrite vineet modules. Durable artifact persistence and authenticated routes remain pending.
+The orchestrator and persistence adapters reuse compatible patterns inspected in `pks`, including owner partitions, conditional transactions, strong reads, and content-addressed artifacts. The branch's `app.agents.extraction.ExtractionService`/`ExtractionOutcome`, `TacitVerifyStatus`, `DynamoProcessingJobRepository`, and draft types do not match vineet's `StrandsExtractionService`/`ExtractionResult`, `VerificationOutcome`, `ClarificationSession`, `RecipeRevision`, or repository protocol. The persistence layer was adapted to vineet contracts. No alternate `pks` workflow or intelligence modules were merged. Authenticated routes remain pending.
 
-The workspace is temporary and removed at the end of each processing call. `PreprocessingResult` and frame contracts retain paths that can expire when the workspace is cleaned. Persisted consumers must treat those path values as provenance hints and copy required artifacts to private S3 before the workspace closes. No current endpoint returns these paths publicly. This limitation is documented for the Prompt 15 repository adapter.
+The workspace is temporary and removed at the end of each processing call. The durable repository stores needed local files as private, content-addressed S3 objects, replaces local paths in the persisted snapshot with stable S3 URIs, and restores files into the next workspace when processing resumes. Original media is referenced through its registered key and is never copied or removed. The current HTTP routes do not expose these artifacts. Authentication and repository wiring into a production worker/API remain pending.
+
+## Durable persistence and private publication interfaces
+
+These are Python service interfaces only. Prompt 15 adds no FastAPI route and performs no live AWS request.
+
+```python
+DynamoTable(*, client=None, config=None, table_name=None)
+get_dynamo_table() -> DynamoTable
+OwnerStorage(owner_id: str, *, table: DynamoTable, s3: S3Storage)
+OwnerStorage.register_source(source_video_id: str, original_key: str) -> None
+OwnerStorage.original_key(source_video_id: str) -> str
+
+DynamoProcessingRepository(owner: OwnerStorage)
+create(run: ProcessingRun) -> tuple[ProcessingRun, bool]
+get(job_id: str, *, owner_id: str | None = None) -> ProcessingRun | None
+get_by_idempotency_key(key: str, *, owner_id: str | None = None) -> ProcessingRun | None
+save(run: ProcessingRun, *, expected_updated_at=None) -> ProcessingRun
+restore_for_workspace(run, workspace, *, original_video_path) -> ProcessingRun
+list_jobs(*, owner_id=None, limit=50, after=None) -> ProcessingCheckpointPage
+
+DynamoRecipeRepository(owner: OwnerStorage)
+save(session: ClarificationSession, *, expected_workflow_version=None) -> ClarificationSession
+get(recipe_id: str) -> ClarificationSession | None
+get_revision(recipe_id: str, revision_id: str) -> RecipeRevision | None
+list_revisions(recipe_id: str, *, limit=100) -> list[RecipeRevision]
+list_recipes(*, limit=50, after=None) -> RecipeHeadPage
+
+RecipePublicationService(recipes: DynamoRecipeRepository, *, clock=...)
+approve(recipe_id, revision_id, *, owner_id, actor_id) -> RecipePublicationApproval
+publish(recipe_id, revision_id, approval_id, *, owner_id, actor_id, title) -> PublishedRecipe
+get_published(recipe_id, *, owner_id, revision_id=None) -> PublishedRecipe | None
+```
+
+`OwnerStorage` is an owner-scoped capability and validates source registration and evidence provenance. Durable job reads and writes are limited to its owner partition. `ProcessingRun.repository_version` is incremented after each successful conditional checkpoint. The S3 snapshot keeps full stage history and large contracts; DynamoDB stores a small typed status record and artifact pointer. Local audio, frame, and preprocessing paths are rewritten into permanent S3 URIs before persistence. `restore_for_workspace()` verifies and restores files after process restart. Checksum, size, owner-prefix, and source checks fail closed.
+
+`DynamoRecipeRepository` stores clarification questions, answer/edit histories, approval records, human evidence, and revision lineage in immutable S3 ledgers/revision artifacts. Its DynamoDB recipe head points to the current revision independently from historical revision rows. Each update requires the expected workflow version. `RecipePublicationService.approve()` is separate from `publish()`. Both require the trusted owner ID supplied by the future authenticated caller. Approval captures exact revision/graph/verification digests. Publication rechecks the current revision and deterministic validation, rejects unresolved essential issues, and sets visibility to private. It does not enable sharing.
+
+Important persistence errors are `PersistenceError` for storage failures, `PersistenceConflict` for stale conditional writes, and `PublicationNotReady` when a recipe revision fails the publication boundary. S3/local paths never become public responses. A future API must apply authorization before calling these services. See [Persistence](PERSISTENCE.md) for table keys, IAM and recovery details.

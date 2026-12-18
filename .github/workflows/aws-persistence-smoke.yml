@@ -1,0 +1,68 @@
+name: Optional AWS persistence smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      approve_storage_smoke:
+        description: "I approve the bounded S3 and DynamoDB storage smoke test"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  storage-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
+      AWS_S3_BUCKET: ${{ vars.AWS_S3_BUCKET }}
+      AWS_DYNAMODB_TABLE: ${{ vars.AWS_DYNAMODB_TABLE || 'andaaz-se' }}
+    steps:
+      - name: Enforce repository, branch, and explicit approval
+        shell: bash
+        env:
+          APPROVED: ${{ inputs.approve_storage_smoke }}
+          ROLE_ARN: ${{ vars.AWS_PERSISTENCE_SMOKE_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "khaane-me-kya-hai/andaaz-se"
+          test "$GITHUB_REF" = "refs/heads/vineet"
+          test "$APPROVED" = "true"
+          test -n "$ROLE_ARN"
+          test -n "$AWS_S3_BUCKET"
+          test -n "$AWS_DYNAMODB_TABLE"
+
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install storage client dependencies
+        run: python -m pip install -e ./backend
+
+      - name: Obtain short-lived AWS credentials through OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PERSISTENCE_SMOKE_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: andaaz-se-persistence-${{ github.run_id }}
+          mask-aws-account-id: true
+
+      - name: Test isolated S3 and DynamoDB storage
+        env:
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: >-
+          python scripts/aws_persistence_smoke.py
+          --bucket "$AWS_S3_BUCKET"
+          --table "$AWS_DYNAMODB_TABLE"
+          --region "$AWS_REGION"
+          --run-id "${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"

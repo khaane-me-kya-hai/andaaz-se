@@ -4,7 +4,7 @@ Andaaz Se is a family cooking knowledge preservation and live guidance applicati
 
 ## Architecture overview
 
-The finalized flow is Next.js → FastAPI → private S3 upload → processing orchestrator → FFmpeg preprocessing. Audio proceeds through Amazon Transcribe while sampled frames proceed through visual analysis. RecipeAlign aligns the evidence, adaptive retrieval allows at most two additional evidence retrieval **attempts**, Strands Agents extract a procedural graph, CookGraph represents action dependencies, TacitVerify checks support and contradictions, and people clarify unresolved details. The limit is on attempts, not on frames per attempt. Validated recipe metadata is planned for DynamoDB while media and evidence remain in S3. The architecture is preserved in [context.txt](context.txt) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The finalized flow is Next.js → FastAPI → private S3 upload → processing orchestrator → FFmpeg preprocessing. Audio proceeds through Amazon Transcribe while sampled frames proceed through visual analysis. RecipeAlign aligns the evidence, adaptive retrieval allows at most two additional evidence retrieval **attempts**, Strands Agents extract a procedural graph, CookGraph represents action dependencies, TacitVerify checks support and contradictions, and people clarify unresolved details. The limit is on attempts, not on frames per attempt. Owner-scoped durable processing and recipe metadata now use the configured DynamoDB table, with large immutable contracts and local evidence artifacts in private S3. The architecture is preserved in [context.txt](context.txt) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Repository structure
 
@@ -12,7 +12,7 @@ The finalized flow is Next.js → FastAPI → private S3 upload → processing o
 - `backend/app/api/` FastAPI health and media URL endpoints
 - `backend/app/core/` environment-backed configuration
 - `backend/app/schemas/` shared Pydantic contracts
-- `backend/app/storage/` lazy S3 client, transfer and key helpers
+- `backend/app/storage/` lazy S3 and DynamoDB clients, owner-scoped artifact persistence, durable processing/revision repositories, private publication, and key helpers
 - `backend/app/processing/media/` local FFmpeg/FFprobe preprocessing
 - `backend/app/processing/transcription/` S3-backed Amazon Transcribe batch integration
 - `backend/app/processing/sampling/` local OpenCV importance scoring and budgeted FFmpeg frame extraction
@@ -22,7 +22,8 @@ The finalized flow is Next.js → FastAPI → private S3 upload → processing o
 - `datasets/tacitbench-manifest.csv` empty metadata template for an operator-managed dataset
 - `scripts/transcribe_smoke.py` dry-run-first, explicit-opt-in local/S3 smoke tool
 - `.github/workflows/ci.yml` backend, media integration, compilation, and frontend build checks
-- `.github/workflows/bedrock-vision-smoke.yml` separate manually approved OIDC smoke workflow, never part of normal CI
+- `.github/workflows/bedrock-vision-smoke.yml` separate manually approved OIDC inference smoke workflow, never part of normal CI
+- `.github/workflows/aws-persistence-smoke.yml` manual OIDC storage-only smoke workflow, never part of normal CI and not run during this task
 - `docs/` architecture, setup, API, cost, development and testing references
 
 ## Adaptive frame sampling
@@ -64,7 +65,7 @@ Open `http://localhost:3000`. Backend tests run from the root with `python -m py
 
 ## Environment configuration
 
-Root `.env.example` contains non-secret local settings, the S3/Transcribe region and profile, an independent Bedrock region/profile/optional role, the Nova Lite model ID, bounded inference settings, S3 upload/URL settings, and Transcribe polling and audio-duration limits. The development transcription cap defaults to 300 seconds. `.env` is git-ignored. Never put access keys or other credentials in either file. Hosted roles omit `AWS_PROFILE` and use the standard AWS credential provider chain. See [docs/AWS_SETUP.md](docs/AWS_SETUP.md) for console, IAM, CLI, S3, and OIDC setup steps.
+Root `.env.example` contains non-secret local settings, the S3/Transcribe region and profile, an independent Bedrock region/profile/optional role, the Nova Lite model ID, bounded inference settings, S3 upload/URL settings, the configurable `AWS_DYNAMODB_TABLE=andaaz-se`, and Transcribe polling and audio-duration limits. The development transcription cap defaults to 300 seconds. `.env` is git-ignored. Never put access keys or other credentials in either file. Hosted roles omit `AWS_PROFILE` and use the standard AWS credential provider chain. See [docs/AWS_SETUP.md](docs/AWS_SETUP.md) for console, IAM, CLI, S3, DynamoDB, and OIDC setup steps.
 
 Transcribe uses the profile and `AWS_REGION` from application configuration. Hindi (`hi-IN`), Indian English (`en-IN`), and automatic identification restricted to those languages are supported by this integration. AWS documents `hi-IN`/`en-IN` batch transcription and language identification, and lists `ap-southeast-2` for batch service use. Check current regional feature support before live use. [Supported languages](https://docs.aws.amazon.com/transcribe/latest/dg/supported-languages.html), [language identification](https://docs.aws.amazon.com/transcribe/latest/dg/lang-id-batch.html), [service regions](https://docs.aws.amazon.com/transcribe/latest/dg/).
 
@@ -72,7 +73,7 @@ Transcribe uses the profile and `AWS_REGION` from application configuration. Hin
 
 Implemented and locally tested are the shared data contracts, FFmpeg metadata/audio/requested-frame preprocessing, private S3 helpers and URL endpoints, Amazon Transcribe batch orchestration, adaptive frame sampling, Bedrock vision over selected frames, deterministic CookGraph construction and queries, deterministic TacitVerify draft checks, and the local reviewer-approved clarification/revision workflow. Bedrock requests use Converse, configurable Nova Lite, ordered small batches, strict local Pydantic validation, actual sampler timestamps, bounded retries/requests, and cache successful batches. Evidence persistence is opt-in. Media URL endpoints currently accept loopback clients only in development, are rate-limited, and fail closed outside development until public authentication/ownership is implemented. AWS integrations are tested with mocks. No paid live Transcribe or Bedrock request was run, so live AWS configuration is not marked verified.
 
-CookGraph construction, validation, graph queries, and procedural transition assessment are implemented. TacitVerify provides deterministic local verification of evidence provenance, numeric quantities, conservative contradictions, graph consistency, knowledge gaps, validation readiness, and CookSync checkpoint readiness. The local expert clarification workflow generates targeted questions, stores answer history, accepts typed corrections, requires explicit reviewer approval, creates immutable draft revisions, rebuilds CookGraph, and revalidates with TacitVerify. `app.processing.orchestration` now connects these modules through a checkpointed processing job, including resumable clarification and bounded explicit retries. Its default repository is in-memory and not durable. Authenticated FastAPI endpoints, production persistence, online CookSync session tracking, validated recipe publishing, and interactive recipe playback remain pending. See [docs/DEVELOPMENT_LOG.md](docs/DEVELOPMENT_LOG.md).
+CookGraph construction, validation, graph queries, and procedural transition assessment are implemented. TacitVerify provides deterministic local verification of evidence provenance, numeric quantities, conservative contradictions, graph consistency, knowledge gaps, validation readiness, and CookSync checkpoint readiness. The local expert clarification workflow generates targeted questions, stores answer history, accepts typed corrections, requires explicit reviewer approval, creates immutable draft revisions, rebuilds CookGraph, and revalidates with TacitVerify. `app.processing.orchestration` connects these modules through checkpointed processing jobs and bounded explicit retries. The default repository remains in-memory, while `DynamoProcessingRepository` provides an injectable, owner-bound durable adapter with private S3 snapshots and workspace artifact restoration. `DynamoRecipeRepository` persists clarification ledgers and immutable recipe revisions. `RecipePublicationService` supports separate owner approval and private publication. Authenticated FastAPI integration, live AWS verification, and downstream CookSync, GraphRAG, and sharing features remain pending. See [docs/PERSISTENCE.md](docs/PERSISTENCE.md) and [docs/DEVELOPMENT_LOG.md](docs/DEVELOPMENT_LOG.md).
 
 ## TacitBench dataset workflow
 
@@ -93,6 +94,7 @@ The script writes an actual local JSON report under `.cache/transcription-smoke-
 - [API reference](docs/API_REFERENCE.md)
 - [Cost management](docs/COST_MANAGEMENT.md)
 - [Testing](docs/TESTING.md)
+- [Persistence](docs/PERSISTENCE.md)
 - [Development log](docs/DEVELOPMENT_LOG.md)
 
 The reported live Bedrock response `ValidationException: Operation not allowed` is an AWS access blocker. The implementation remains available for mocked local tests. It does not switch models or retry this validation failure automatically. No paid AWS request is used in automated tests. See [AWS_SETUP.md](docs/AWS_SETUP.md) for independent Bedrock authentication and blocker checks.

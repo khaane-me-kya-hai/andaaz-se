@@ -242,6 +242,34 @@ For a separate runtime that explicitly opts into `persist_evidence=True`, add on
   ]
 }
 ```
+
+## 6. DynamoDB persistence table
+
+Prompt 15 uses one existing table named `andaaz-se` in `ap-southeast-2`. No table is created by the application or tests. An AWS administrator should check or create it manually:
+
+1. Sign in to the AWS Console with the authorized project account and choose **Asia Pacific (Sydney), ap-southeast-2**.
+2. Open **DynamoDB → Tables** and search for `andaaz-se`.
+3. If it already exists, select it and verify that its partition key is `PK` with type **String** and sort key is `SK` with type **String**. The implementation does not require secondary indexes.
+4. If an administrator determines that the table is absent and approves its creation, choose **Create table**, enter `andaaz-se`, set partition key `PK` to **String**, add sort key `SK` as **String**, and choose **On-demand** capacity for this low-idle-use project. Leave indexes disabled. Review the estimate and account policy before submitting. This repository task did not create the table.
+5. Wait until the table status is **Active**. Do not add TTL, global indexes, streams, backups, or other resources for this implementation.
+6. In the IAM Identity Center permission set or existing runtime role for the application, add the narrowly scoped actions `dynamodb:GetItem`, `dynamodb:Query`, and `dynamodb:TransactWriteItems` for this table. Transaction items include conditional puts and checks. Do not grant `Scan` or table administration.
+7. Add the S3 `GetObject`/`PutObject` and bucket `ListBucket` permissions for the private `artifacts/v1/` prefix, plus the application's existing original/audio/evidence/transcription prefixes. The full example and optional smoke-only policy are in [Persistence](PERSISTENCE.md#application-iam-policy).
+8. In the ignored root `.env`, set `AWS_DYNAMODB_TABLE=andaaz-se`. Keep `AWS_REGION=ap-southeast-2` and use the already configured `AWS_PROFILE=andaaz-se` for local SSO if needed. Do not paste access keys into `.env`.
+
+From PowerShell, refresh the short-lived SSO session and inspect the table:
+
+```powershell
+aws sso login --profile andaaz-se
+aws dynamodb describe-table --table-name andaaz-se --region ap-southeast-2 --profile andaaz-se
+```
+
+Expected output includes `TableStatus` set to `ACTIVE` and string key definitions for `PK` and `SK`. `ResourceNotFoundException` means the table is absent or the selected account/region is wrong. `AccessDeniedException` means the permission set lacks `dynamodb:DescribeTable` for this optional diagnostic or the table permissions. The runtime repository itself does not require `DescribeTable`.
+
+The workflow persists each large snapshot, frame, audio artifact, clarification ledger, and recipe revision in S3 before atomically updating small DynamoDB pointers. Check [Persistence](PERSISTENCE.md) for exact keys, bounded transaction behavior, checksum checks, recovery, and owner isolation. The current development media API is not authenticated and does not establish an owner binding. Do not connect the durable repository to a public request until trusted authentication and `register_source()` are wired in.
+
+### Optional storage-only GitHub OIDC smoke test
+
+The manual `.github/workflows/aws-persistence-smoke.yml` workflow was added but has not been executed. It requires the operator's approval checkbox, repository `khaane-me-kya-hai/andaaz-se`, and branch `vineet` before requesting OIDC credentials. Configure the exact-branch trust policy and scoped role in [Persistence](PERSISTENCE.md#optional-manual-github-oidc-storage-smoke-test), then add the role ARN as the GitHub Actions variable `AWS_PERSISTENCE_SMOKE_ROLE_ARN`. No long-lived credential is used. The smoke makes one small S3 round trip and one DynamoDB item round trip, with bounded cleanup calls. It makes no Bedrock or Transcribe request. It can incur small request charges and was deliberately not triggered for this task.
 ## Independent Bedrock region, profile, and cross-account role
 
 Vision configuration is separate from the S3/Transcribe identity settings:

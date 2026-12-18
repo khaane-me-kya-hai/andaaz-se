@@ -34,6 +34,7 @@ from app.schemas import (
     RecipeValidationStatus,
 )
 from app.storage.keys import VIDEO_EXTENSIONS, validate_s3_key
+from app.storage.dynamodb import PersistenceConflict
 from app.storage.s3 import S3Storage
 
 from .models import (
@@ -164,7 +165,7 @@ class ProcessingOrchestrator:
         return self._get_owned(job_id, owner_id)
 
     def _get_owned(self, job_id: str, owner_id: str) -> ProcessingRun:
-        run = self.repository.get(job_id)
+        run = self.repository.get(job_id, owner_id=owner_id)
         if run is None:
             raise KeyError("Processing job not found")
         if run.owner_id != owner_id:
@@ -270,6 +271,9 @@ class ProcessingOrchestrator:
                     raise MediaProcessingError("The original video download is missing or empty")
                 if video_path.stat().st_size > settings.aws_s3_max_video_upload_bytes:
                     raise MediaProcessingError("The original video exceeds the configured upload-size limit")
+                restore = getattr(self.repository, "restore_for_workspace", None)
+                if callable(restore):
+                    run = restore(run, workspace, original_video_path=video_path)
                 preprocessed = self._preprocess(
                     run.job.source_video_id, video_path, workspace / "media",
                 )
@@ -401,7 +405,9 @@ class ProcessingOrchestrator:
                     self._append_terminal(run, ProcessingStage.AWAITING_CLARIFICATION, "awaiting_clarification", 96)
             return self._persist(run).job
         except Exception as exc:
-            latest = self.repository.get(run.job.id)
+            latest = self.repository.get(run.job.id, owner_id=run.owner_id)
+            if isinstance(exc, PersistenceConflict) and latest is not None:
+                return latest.job
             if latest is not None:
                 run = latest
             if isinstance(exc, _RecordedStageFailure):

@@ -11,7 +11,7 @@ This document follows the locked backend flow in `context.txt` and `architecture
 5. RecipeAlign aligns timestamped speech and visual/gesture events. Evidence sufficiency checks identify gaps and adaptive retrieval is limited to at most two additional evidence retrieval **attempts**. An attempt may retrieve one or more frames as selected by the retrieval component. The limit counts attempts, not total frames.
 6. The Strands extraction agent turns supported evidence into CookGraph. CookGraph uses NetworkX for ingredient state changes, action ordering, conditional and parallel steps, and evidence edges.
 7. TacitVerify performs deterministic evidence-integrity, numeric-support, graph-consistency, conservative contradiction, knowledge-gap, and CookSync-readiness checks. It returns a validation status and clarification candidates without changing the draft. The local human clarification service creates approved evidence-backed revisions, rebuilds CookGraph, and revalidates. It never publishes recipes or shares family media.
-8. Validated recipe graph metadata is planned for DynamoDB. Original media, transcription audio, and evidence remain private S3 objects.
+8. Owner-scoped processing/job metadata, recipe heads, immutable revision pointers, clarification checkpoints, approval records, and private publication receipts use one DynamoDB table. Large processing snapshots, local audio/frame artifacts, clarification ledgers, and immutable recipe revisions use the existing private S3 bucket.
 
 ## Component responsibilities and status
 
@@ -30,9 +30,11 @@ This document follows the locked backend flow in `context.txt` and `architecture
 | Strands extraction | Evidence-grounded draft recipe and CookSync checkpoint extraction | Implemented with mocked Bedrock tests; live access unverified |
 | CookGraph | Deterministic graph construction and validation, ingredient state transitions, preconditions, permitted, conditional and parallel transitions, timestamped evidence, uncertainty, bounded retrieval queries, and transition assessment | Implemented locally with deterministic tests. Online CookSync session state persistence and UI integration pending |
 | TacitVerify | Evidence integrity, quantities, conservative contradiction checks, CookGraph consistency, knowledge-gap and CookSync-readiness assessment | Implemented deterministic local module; validated recipe publication remains pending |
-| Human clarification | Evidence-linked questions, trusted expert response history, typed proposals, reviewer approval/rejection, immutable draft revisions, graph rebuild and TacitVerify revalidation | Local deterministic workflow implemented; authenticated API and durable persistence pending |
-| DynamoDB | Recipe/job metadata | Pending |
-| Orchestrator | Source validation/download, preprocessing, parallel transcription and sampling, visual analysis, alignment, bounded retrieval, draft extraction, graph build, TacitVerify, clarification pause/resume, status/progress and retry | Implemented as an injectable synchronous service with deterministic in-memory repository; durable storage and authenticated HTTP integration pending |
+| Human clarification | Evidence-linked questions, trusted expert response history, typed proposals, reviewer approval/rejection, immutable draft revisions, graph rebuild and TacitVerify revalidation | Local deterministic workflow implemented; authenticated API integration pending |
+| DynamoDB | Owner-scoped processing metadata, optimistic checkpoints, recipe heads, revision pointers, clarification workflow pointers, approval and private publication metadata | Implemented through lazy injectable single-table repositories; tested with fake clients, live AWS unverified |
+| S3 persistence | Immutable content-addressed processing snapshots, local evidence files, clarification ledgers, and recipe revision artifacts | Implemented using existing private bucket; checksums/size verified; live AWS unverified |
+| Publication boundary | Exact-revision owner approval, revalidated graph/validation binding, private publication receipt | Implemented as a Python service; authenticated routes and sharing consent remain pending |
+| Orchestrator | Source validation/download, preprocessing, parallel transcription and sampling, visual analysis, alignment, bounded retrieval, draft extraction, graph build, TacitVerify, clarification pause/resume, status/progress and retry | Injectable synchronous service; default repository remains in-memory, durable owner-bound DynamoDB/S3 adapter available; authenticated HTTP integration pending |
 
 ## Future product integration
 
@@ -69,6 +71,11 @@ processing.orchestration ──> private S3 download + media preprocessing
                          ├──> VisionService + RecipeAlign + bounded adaptive retrieval
                          ├──> Strands draft extraction + CookGraph + TacitVerify
                          └──> local clarification pause/resume + revision revalidation
+storage.processing ──> ProcessingRepository + OwnerStorage
+                    ├──> bounded DynamoDB job metadata + conditional checkpoint transactions
+                    └──> immutable S3 snapshots + verified workspace artifact restoration
+storage.recipes ──> immutable clarification ledger + revision artifacts + current revision pointer
+storage.publication ──> exact-revision owner approval + private publication receipt
 ```
 
 `ProcessingJob` carries status, current stage, monotonic timestamps, per-attempt progress, bounded retry metadata, separate recipe validation status, and timestamped stage history. Job `completed` means TacitVerify returned `validated` and the draft is ready for owner review. It does not publish or share the recipe. Essential validation issues transition to `awaiting_clarification`. Approved corrections resume from the stored draft and rebuild CookGraph/TacitVerify without repeating transcription, vision, retrieval, or extraction. Results retain source identity and every completed intermediate contract, usage counters, and failures.
@@ -76,6 +83,8 @@ processing.orchestration ──> private S3 download + media preprocessing
 The worker bounds concurrent jobs and creates a temporary workspace for downloaded video, extracted WAV, and generated frames. The workspace is removed when the processing call returns. Serializable artifact paths can refer to that removed workspace. Prompt 15 persistence must store required media/evidence artifacts separately before using those paths across processes. The in-memory repository is thread-safe and owner-scoped but loses data on process exit. Its interface is the persistence seam for the future DynamoDB/S3 repository.
 
 Bedrock access errors, including `ValidationException: Operation not allowed`, stop the job with `failed` status while preserving earlier successful results. The orchestrator never substitutes mock results in normal operation. Module-level caches and request budgets are reused, and retries are explicit, limited, and resume from saved result contracts. A single active `VisionService` instance is reused through initial and targeted evidence analysis in one run.
+
+The durable implementation reuses the owner-partition, conditional transaction, and content-addressed artifact patterns inspected in the `pks` branch, adapted to this branch's `ProcessingRun`, `ClarificationSession`, `RecipeRevision`, and current S3 client. `DynamoProcessingRepository` is constructed with a single owner's `OwnerStorage`. Its jobs are idempotent by owner/source/configuration and each save advances a conditional repository version. Large serialized contracts and stage history are in S3, while DynamoDB stores small job and S3-reference metadata. Local paths are replaced with stable same-bucket URIs in persisted snapshots and restored with verified checksums before resumed local stages use them. `DynamoRecipeRepository` writes versioned clarification ledgers and immutable recipe artifacts before atomically moving the current revision pointer. `RecipePublicationService` independently requires owner approval for the exact current draft/graph/validation digest, rechecks deterministic validation, and stores only a private publication record. There are no new HTTP routes. See [PERSISTENCE.md](PERSISTENCE.md) for the exact key layout, setup, IAM, smoke workflow, and recovery behavior.
 
 ## Adaptive sampling design
 

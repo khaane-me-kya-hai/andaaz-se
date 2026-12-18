@@ -120,6 +120,18 @@ python -m pytest backend/tests/test_vision.py -q
 The separate `.github/workflows/bedrock-vision-smoke.yml` workflow is manual only, requires the paid-inference checkbox, runs only from `vineet`, uses GitHub OIDC and an existing S3 key under `videos/`, and caps analysis at five frames. It is intentionally never part of normal CI. Do not run it unless the owner explicitly approves a paid call. The expected artifact is `.cache/bedrock-vision-smoke-report.json`, including selected-frame statistics, events, token usage when returned, and status. Until a user-authorized workflow succeeds, the live integration remains unverified.
 The synthetic sampler-to-vision test generated a one-second, 5-fps test pattern. The sampler examined 5 candidates, selected 3 within a three-frame budget, and returned actual timestamps 0.0, 0.4, and 0.8 seconds. Those three extracted images were passed to a mocked Converse client. The test made no AWS calls.
 The Bedrock authentication tests mock Boto3 sessions and STS. They verify independent Bedrock region/profile selection, cross-account role assumption using temporary returned credentials, external ID/session-name handling, role-denial sanitization, and the reported `ValidationException: Operation not allowed`. No AWS call is made. This exception is an explicitly documented live access blocker and remains unresolved until the operator validates account/model access and role policy.
+
+## DynamoDB/S3 persistence tests
+
+Run the owner-scoped persistence and optional smoke-script unit tests with:
+
+```powershell
+python -m pytest backend/tests/test_aws_persistence.py -q
+```
+
+The tests inject fake S3 and DynamoDB SDK clients. They cover job creation/idempotency across repository instances, owner partition isolation, conditional checkpoint updates, strongly consistent reads, stage-history serialization outside bounded DynamoDB metadata, local WAV/frame path replacement and restoration into a new workspace, immutable artifact checksums, S3 and transaction failures, lost successful transaction responses, durable clarification answer/edit history, human evidence provenance, immutable revision history, stale workflow rejection, essential-gap publication blocking, exact revision owner approval, private publication, and bounded storage-smoke cleanup. They make no live AWS call.
+
+`python -m pytest backend/tests -q` is the complete suite and should also run the synthetic FFmpeg/FFprobe tests. The optional `.github/workflows/aws-persistence-smoke.yml` is manual only and has not been executed. If explicitly approved by the owner, it requires the storage approval checkbox and authorized OIDC role. It tests existing S3/DynamoDB resources only and never runs Bedrock or Transcribe. See [Persistence](PERSISTENCE.md) for the exact setup and IAM policy. No manual AWS test is needed for routine development.
 ## RecipeAlign verification
 
 `python -m pytest backend/tests/test_alignment.py -q` passed 8 synthetic tests. With FFmpeg and FFprobe 9.1 available, `python -m pytest backend/tests -q` passed 97 tests without skips. The fixture covers overlap, narration lead and lag, point frames, one-to-many and many-to-one groups, Hindi/Hinglish, contradiction, unmatched events, provenance, deterministic IDs, and retrieval-attempt bounds. It is synthetic and does not represent live Bedrock output. Python compilation and `git diff --check` passed. Live Bedrock remains blocked by `ValidationException: Operation not allowed`.
