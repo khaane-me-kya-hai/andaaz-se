@@ -374,3 +374,12 @@ def test_synthetic_media_through_retrieval_to_strands_draft(tmp_path):
     assert result.draft.actions[0].evidence[1].id == frame_id
     assert result.draft.retrieval_attempts == retrieval.attempts
     assert result.draft.aligned_event_lineage == retrieval.lineage
+    from app.processing.graph import build_cookgraph
+    from app.processing.verification import verify_draft
+    graph = build_cookgraph(result.draft)
+    verified = verify_draft(result.draft, graph, video_duration_seconds=2)
+    assert verified.draft_recipe_id == result.draft.id
+    assert verified.graph_id == graph.graph.id
+    assert verified.source_video_id == "video-1"
+    assert verified.issues
+    assert json.loads(verified.model_dump_json())["claim_verifications"]

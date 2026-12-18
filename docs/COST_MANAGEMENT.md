@@ -8,6 +8,10 @@
 - No paid AWS job was run during implementation or automated tests.
 - The development transcription cap defaults to 300 seconds via `AWS_TRANSCRIBE_MAX_AUDIO_DURATION_SECONDS`. The smoke utility enforces a stricter 60-second maximum. A regular call is rejected locally before upload/job creation when it exceeds the configured cap.
 
+## TacitVerify cost boundary
+
+TacitVerify is local deterministic Python processing over already available draft and CookGraph data. It makes no AWS or paid inference calls. Runtime cost is local CPU proportional to claim, evidence, and graph size. It does not increase Bedrock vision or Strands usage, and it performs no automatic retry or model fallback.
+
 ## Budgets and alerts
 
 Use the already configured AWS Budget. Confirm its alert email and threshold in **Billing and Cost Management → Budgets**. Budget notifications are alerts and do not automatically stop requests or impose a hard spending ceiling. The application does not read or change budgets.

@@ -1,5 +1,9 @@
 # Testing guide
 
+## TacitVerify tests
+
+`backend/tests/test_verification.py` uses local evidence contracts and fake extraction output. Coverage includes unsupported exact quantities and numeric temperatures/durations, qualitative unknowns, cross-video and out-of-duration evidence, conservative contradictions, dependency cycles, CookSync observability/confirmation, deterministic IDs, JSON serialization, and non-mutating revalidation. The synthetic media integration extends through mocked perception, RecipeAlign, adaptive retrieval, Strands draft extraction, CookGraph, and TacitVerify. No live AWS call is used.
+
 ## Unit tests
 
 From the repository root after activating the virtual environment:

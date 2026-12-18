@@ -259,6 +259,25 @@ get_relevant_evidence(graph, entity_id: str, *, limit: int = 20) -> list[Evidenc
 contextual_subgraph(graph, entity_ids, *, radius: int = 1, max_nodes: int = 100) -> CookGraph
 ```
 
+### TacitVerify module
+
+`app.processing.verification` is a deterministic Python module. It makes no model or AWS calls. Public interfaces are:
+
+```python
+verify_draft(draft: DraftRecipe, graph: CookGraph | CookGraphBuildResult | None = None, *, video_duration_seconds: float | None = None) -> VerificationOutcome
+revalidate_draft(draft: DraftRecipe, graph: CookGraph | CookGraphBuildResult | None = None, *, video_duration_seconds: float | None = None) -> VerificationOutcome
+verify_evidence(draft: DraftRecipe, *, video_duration_seconds: float | None = None) -> list[ValidationIssue]
+validate_quantities(draft: DraftRecipe) -> tuple[list[ValidationIssue], list[ClaimVerification]]
+detect_contradictions(draft: DraftRecipe) -> tuple[list[ValidationIssue], list[ClaimVerification]]
+assess_graph_consistency(draft: DraftRecipe, graph: CookGraph | CookGraphBuildResult | None = None) -> list[ValidationIssue]
+assess_cooksync_readiness(draft: DraftRecipe, graph: CookGraph | None = None) -> list[CookSyncCheckpointReadiness]
+detect_knowledge_gaps(draft: DraftRecipe, issues: list[ValidationIssue] | None = None) -> list[VerificationClarificationCandidate]
+```
+
+`VerificationOutcome` serializes through Pydantic JSON methods and carries a stable validation ID, source/draft/graph IDs, status, structured issues, claim-level dispositions, unresolved issue IDs, nonessential uncertainties, clarification candidates, CookSync checkpoint readiness, and a separate empty-by-default proposed-corrections list. `REJECTED` is reserved for evidence-integrity failures such as cross-video or out-of-duration references. `NEEDS_CLARIFICATION` means deterministic checks found unresolved essential claims or graph errors. `VALIDATED` means no blocking findings under the implemented lexical and structural rules. Nonessential unknown quantities and CookSync readiness gaps are still surfaced as candidates and readiness items, while remaining outside the global publication status. It is not proof of semantic correctness, cooking safety, expert approval, publication consent, or taste. Confidence scores do not replace evidence. Qualitative phrases and unknown quantities stay intact. Revalidation reruns the same checks and never modifies the input draft.
+
+The verifier is deliberately conservative. It checks direct cited phrases for numeric measures and identifies explicit overlapping negation only when a speech/visual pair shares a subject term. It does not translate units, infer ingredient identity from images, treat nearby unrelated actions as contradictions, or convert ambiguous phrases into measurements. Knowledge-gap classification is deterministic and heuristic, so an operator must review candidates.
+
 All graph queries accept either the shared Pydantic `CookGraph` or an already-loaded `networkx.MultiDiGraph`. `TransitionAssessment.status` is `supported`, `blocked`, or `unknown`; it also reports missing actions, unmet conditions, and required checkpoint IDs. `completed_actions`, `confirmed_checkpoints`, `observed_checkpoints`, and `satisfied_conditions` are explicit caller-supplied session facts. Absence from these sets never implies completion. Checkpoint IDs are stable IDs returned by `get_checkpoints()`. Every permitted next action is blocked until its checkpoint is explicitly recorded as observed or confirmed. An observable checkpoint accepts `observed_checkpoints` or `confirmed_checkpoints`. An unobservable checkpoint accepts only `confirmed_checkpoints`, which the future CookSync client must populate through user confirmation.
 
 `get_execution_layers()` honors action dependencies and returns parallel-ready actions together when no dependency orders them. `contextual_subgraph()` preserves the requested seed entities within its node limit and rejects a limit smaller than the resolved seed set. `get_parallel_actions()` reports declared parallel groups. `get_ingredient_state_history()` is a static state-transition ordering, not a live session state. `get_relevant_evidence()` and `contextual_subgraph()` are bounded, evidence-preserving retrieval primitives for future GraphRAG integration. They do not generate answers or perform authorization. `GraphValidationError` is raised when loading or serializing an invalid graph; `validate_*()` returns structured diagnostics for inspection. Unknown condition/state/action claims remain visible as diagnostics or an `unknown` assessment instead of being silently treated as true.

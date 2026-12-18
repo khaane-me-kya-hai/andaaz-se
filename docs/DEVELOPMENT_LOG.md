@@ -2,6 +2,12 @@
 
 This log records repository history available in the current `vineet` checkout. Short hashes refer to commits present in the branch history. Historical test counts are recorded from their implementation reports; the full suite is rerun for the current Transcribe work before this entry is finalized.
 
+## Prompt 12 — TacitVerify
+
+Implemented after verified team branch base `328a7b2`. Added a deterministic verifier under `backend/app/processing/verification/` with structured JSON outcomes, evidence-integrity checks, direct-source numeric quantity checks, cautious cross-modal contradiction detection, CookGraph diagnostic reuse, knowledge-gap/clarification candidates, CookSync checkpoint readiness, stable validation IDs, and non-mutating revalidation. Extended `backend/tests/test_extraction.py` synthetic media integration from mocked vision through RecipeAlign, adaptive retrieval, Strands draft extraction, CookGraph, and TacitVerify. Added focused regressions in `backend/tests/test_verification.py`. The verifier never calls AWS, modifies the draft, invents quantities, performs expert clarification, or publishes a recipe.
+
+Verification results, final commit hash, and hosted CI URL will be added after the full suite/build run and branch push. Bedrock live access remains blocked by `ValidationException: Operation not allowed`; all integration responses are mocked.
+
 ## Milestones
 
 | Milestone | Commit | Files and implementation | Tests recorded |
@@ -92,3 +98,5 @@ Corrected unfinished behavior discovered in focused tests, including expected-st
 Verification for this continuation passed `python -m pytest backend/tests -q` with FFmpeg/FFprobe 9.1 on `PATH`: **141 passed, no skips**. This includes synthetic FFmpeg tests and mocked extraction-to-CookGraph coverage. `python -m compileall -q backend/app backend/tests scripts`, `git diff --check`, `npm ci --no-audit --no-fund`, and the frontend `npm run build` passed. Npm needed registry access because the local dependency tree was empty; lockfile dependencies were installed. No AWS calls, paid inference, AWS resource changes, or live Bedrock tests occurred. Bedrock live access remains blocked by `ValidationException: Operation not allowed`. Hosted GitHub Actions status will be added after the implementation commit is pushed.
 
 Remaining limitations include no online CookSync state storage/UI, no autonomous camera observation loop, no authentication of session facts, no TacitVerify or human-clarification workflow, no validated recipe publication, and no GraphRAG answer generation. Callers must enforce recipe version and user authorization and supply trustworthy observations/user confirmations.
+
+Prompt 12 focused verification passes **16 tests**. Full backend verification with FFmpeg/FFprobe 9.1 and an in-repository pytest temporary directory passed **157 tests with no skips**. The expanded synthetic media pipeline reaches TacitVerify after mocked vision, RecipeAlign, adaptive retrieval, fake Bedrock-backed Strands extraction, and CookGraph. Python compilation, frontend production build, and `git diff --check` passed. GitHub network access is currently failing DNS resolution in this execution environment, so commit push and hosted CI status still require network restoration. No real AWS calls or paid inference were used. The `ValidationException: Operation not allowed` live Bedrock blocker remains unresolved.

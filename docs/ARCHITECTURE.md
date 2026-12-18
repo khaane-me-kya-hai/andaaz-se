@@ -10,7 +10,7 @@ This document follows the locked backend flow in `context.txt` and `architecture
 4. The resulting audio is transcribed in Amazon Transcribe. In parallel, the local adaptive sampler selects a sparse set of images and Bedrock vision analyzes those selected images in bounded batches.
 5. RecipeAlign aligns timestamped speech and visual/gesture events. Evidence sufficiency checks identify gaps and adaptive retrieval is limited to at most two additional evidence retrieval **attempts**. An attempt may retrieve one or more frames as selected by the retrieval component. The limit counts attempts, not total frames.
 6. The Strands extraction agent turns supported evidence into CookGraph. CookGraph uses NetworkX for ingredient state changes, action ordering, conditional and parallel steps, and evidence edges.
-7. TacitVerify performs deterministic support and contradiction checks. Human clarification resolves unresolved details.
+7. TacitVerify performs deterministic evidence-integrity, numeric-support, graph-consistency, conservative contradiction, knowledge-gap, and CookSync-readiness checks. It returns a validation status and clarification candidates without changing the draft. Human clarification remains a future workflow.
 8. Validated recipe graph metadata is planned for DynamoDB. Original media, transcription audio, and evidence remain private S3 objects.
 
 ## Component responsibilities and status
@@ -29,7 +29,7 @@ This document follows the locked backend flow in `context.txt` and `architecture
 | Adaptive evidence retrieval | Bounded targeted sampling, vision analysis, reassessment and clarification handoff | Implemented; mocked Bedrock tests only |
 | Strands extraction | Evidence-grounded draft recipe and CookSync checkpoint extraction | Implemented with mocked Bedrock tests; live access unverified |
 | CookGraph | Deterministic graph construction and validation, ingredient state transitions, preconditions, permitted, conditional and parallel transitions, timestamped evidence, uncertainty, bounded retrieval queries, and transition assessment | Implemented locally with deterministic tests. Online CookSync session state persistence and UI integration pending |
-| TacitVerify | Deterministic validation | Contracts present, algorithms pending |
+| TacitVerify | Evidence integrity, quantities, conservative contradiction checks, CookGraph consistency, knowledge-gap and CookSync-readiness assessment | Implemented deterministic local module; expert clarification and publication remain pending |
 | Human clarification | Questions and response capture | Contracts present, workflow pending |
 | DynamoDB | Recipe/job metadata | Pending |
 | Orchestrator | End-to-end job lifecycle | Pending |
