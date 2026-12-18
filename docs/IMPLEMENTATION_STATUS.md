@@ -1,6 +1,6 @@
 # Implementation status
 
-Prompt 17 was implemented and verified locally on `pks`. The Product Architecture Lock is complete as documentation. It defines the five views, the full user journey, future CookGraph and CookSync behavior, and the privacy, consent, and review requirements. [INSTRUCTIONS.md](../INSTRUCTIONS.md) · [PRODUCT_FLOW.md](PRODUCT_FLOW.md)
+Prompt 18 connects Home, Recipe Studio, and Recipe Overview to the private FastAPI workflow on `pks`. The Product Architecture Lock defines the five views, the full user journey, future CookGraph and CookSync behavior, and the privacy, consent, and review requirements. [INSTRUCTIONS.md](../INSTRUCTIONS.md) · [PRODUCT_FLOW.md](PRODUCT_FLOW.md)
 
 Prompt 9 is complete at the processing-module boundary (`a9a89f6`). The retrieval loop applies RecipeAlign recommendations to bounded visual windows, preserves timestamps and event lineage, and returns partial evidence and clarification candidates when evidence remains insufficient or Bedrock access is blocked. The two-attempt cap and cumulative frame and retry-aware request budgets are tested. [Retrieval implementation](../backend/app/processing/evidence/retrieval.py) · [Retrieval tests](../backend/tests/test_evidence_retrieval.py)
 
@@ -23,7 +23,7 @@ Prompt 9 is complete at the processing-module boundary (`a9a89f6`). The retrieva
 | DynamoDB persistence | Implemented behind repositories | Owner-scoped job history, revisions, clarification lifecycle, and publication metadata use conditional writes. Large private artifacts are in S3. AWS verification used fakes. [Persistence](PERSISTENCE.md) |
 | Private recipe publication | Implemented through FastAPI | Requires exact persisted validation and separate authorized approval and publish operations. Publication creates private cookbook metadata. [Service](../backend/app/storage/publication.py) |
 | Backend API | Implemented with AWS fakes | FastAPI exposes authenticated upload, job polling, drafts, validation, clarification, private publication and playback. Opaque bearer credentials and per-recipe grants are configured server-side. [API entry point](../backend/app/main.py) · [Media routes](../backend/app/api/routes/media.py) |
-| Frontend integration | Missing | Next.js builds a static foundation landing page. Browser capture, API integration, and the five product views are pending. [Landing page](../frontend/app/page.tsx) |
+| Frontend integration | Implemented for three views | Home lists authorized recipes, drafts, recent jobs, and failures. Recipe Studio uploads or records, tracks processing, reviews revised drafts, and publishes privately. Recipe Overview presents the published recipe and its original video evidence. [Cookbook](../frontend/app/page.tsx) · [Studio](../frontend/app/studio/page.tsx) · [Typed client](../frontend/lib/api.ts) |
 
 ## Interfaces to preserve
 
@@ -77,9 +77,39 @@ The owner-scoped DynamoDB repositories persist job checkpoints, draft revisions,
 
 FastAPI resolves verified identities to owner scopes or explicit per-recipe reviewer grants. A server-owned upload intent maps the signed staging POST to a sealed private original. DynamoDB conditionally claims each job. The in-process worker persists stage history, evidence, and extraction checkpoints and uses the existing clarification service for graph construction, validation, and drafts. Publication requires explicit owner approval and a separate operation. A process restart retains durable results and can leave a running claim that requires operator reconciliation. [API and frontend integration sequence](API.md) · [Workflow](../backend/app/api/workflow.py)
 
+## Prompt 18 frontend integration
+
+- `/` is the family cookbook. It lists published recipes with available private frame thumbnails, current draft validation, recent jobs, and failures.
+- `/studio` accepts a local file or records with the browser camera and microphone. It previews locally, initializes an upload, sends multipart form data directly to the returned S3 URL, confirms the original, and starts the job.
+- `/studio/jobs/[jobId]` polls job detail until a terminal status, shows the server's stage history and extraction checkpoint, and offers the existing retry operation when eligible. The server's `validating` stage covers CookGraph construction and TacitVerify.
+- `/studio/recipes/[recipeId]` opens the current revision and clarification history. It supports typed and unknown answers, separate approval and rejection, approved corrections, revalidation, and revision-bound publication approval and publication. Conflicts refresh the draft and cases.
+- `/recipes/[recipeId]` renders a consistent published revision using instructions, CookGraph, and evidence. It shows original quantities and wording, checkpoints, utensils, expert confirmations, and unresolved details. Evidence times seek the original recording. The player renews private media links and restores the playback position.
+
+The access key uses FastAPI's existing bearer contract. The client keeps the key in tab memory for the active session. A browser reload requires sign-in. Next.js forwards authorized API requests to the server-only `ANDAAZ_API_ORIGIN` setting, which defaults to `http://127.0.0.1:8000`. S3 receives its presigned POST fields or GET URL. Configure the app's origin in the bucket's CORS rules for deployment. [Private API](API.md)
+
+The browser fixture runs the real FastAPI and processing workflow on loopback with the existing stateful test fakes and a synthetic MP4. It is opt-in and separate from the app. To repeat it on PowerShell from the repository root, run the fixture and Next.js in separate terminals. Supply a local Chromium executable and the path to an external `playwright-core` installation for the browser command.
+
+```powershell
+# Terminal 1, from the repository root
+$env:PYTHONPATH = (Resolve-Path 'backend/tests').Path + ';' + (Resolve-Path 'backend').Path
+.venv/Scripts/python.exe frontend/tests/browser_fixture.py
+
+# Terminal 2, from the frontend directory
+$env:ANDAAZ_API_ORIGIN = 'http://127.0.0.1:8108'
+npm run build
+npm run start -- -H 127.0.0.1 -p 3108
+
+# Terminal 3, from the repository root
+$testVideo = Join-Path ([IO.Path]::GetTempPath()) 'andaaz-fixture.mp4'
+ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i testsrc2=size=96x64:rate=10:duration=4 -f lavfi -i sine=frequency=440:duration=4 -pix_fmt yuv420p -y $testVideo
+$env:ANDAAZ_PLAYWRIGHT_MODULE = 'C:/path/to/node_modules/playwright-core'
+$env:ANDAAZ_BROWSER_EXE = 'C:/path/to/chrome.exe'
+node frontend/tests/browser.mjs $testVideo
+```
+
 ## Recommended next implementation
 
-Connect **Home, Recipe Studio, and Recipe Overview** to the authenticated API. Cover direct S3 upload, job polling, revision-bound expert review, and private playback in the browser. Live processing remains blocked by Bedrock's recorded permission error. [PRODUCT_FLOW.md](PRODUCT_FLOW.md)
+Implement **Andaaz Translator** on Recipe Overview for confirmed quantities and personal utensil mappings, preserving the original expression and evidence. Live processing remains blocked by Bedrock's recorded permission error. CookSync and Recipe Relay remain pending. [PRODUCT_FLOW.md](PRODUCT_FLOW.md)
 
 ## Verification
 
@@ -90,4 +120,6 @@ Connect **Home, Recipe Studio, and Recipe Overview** to the authenticated API. C
 - Prompt 15 local verification passed with 30 clarification tests, 61 focused clarification and TacitVerify tests, 222 backend tests with zero skips, and Python compilation. The extraction-to-correction integration used a deterministic fake agent. No live AWS calls ran. [Clarification tests](../backend/tests/test_clarification_service.py)
 - Prompt 16 local verification passed with 21 AWS persistence and publication tests, 51 focused persistence and clarification tests, 243 backend tests with zero skips, and Python compilation. AWS clients were fakes and no resources were provisioned. [Persistence tests](../backend/tests/test_aws_persistence.py)
 - Prompt 17 local verification passed with 9 focused FastAPI integration tests and 248 backend tests with zero skips. Python compilation, OpenAPI 3.1 generation (21 operations), and the existing Next.js production build passed. The upload-to-publication tests ran real FFmpeg, RecipeAlign, retrieval, and the existing graph and review services with deterministic AWS and agent fakes. No live AWS calls ran. [API tests](../backend/tests/test_pipeline_api.py)
-- Hosted CI installs FFmpeg and FFprobe, runs the backend suite and compilation, and builds the frontend. The workflow filters pushes and pull request targets to `vineet`, so there is no hosted run for Prompt 17 on `pks`. The linked hosted run covers the earlier audit baseline. The Bedrock smoke workflow is separate, manual, and scoped to `vineet` with explicit paid-inference approval. [CI config](../.github/workflows/ci.yml) · [Passing run for `131e39f`](https://github.com/khaane-me-kya-hai/andaaz-se/actions/runs/50131664500) · [Smoke workflow](../.github/workflows/bedrock-vision-smoke.yml)
+- Prompt 18 local verification passed with 8 frontend tests, 9 focused FastAPI integration tests, and 248 backend tests with zero skips. TypeScript route generation and checking, the Next.js production build, and Python compilation passed. There is no existing frontend lint script or configuration. [Frontend tests](../frontend/tests/frontend.test.ts) · [API tests](../backend/tests/test_pipeline_api.py)
+- Playwright with Chrome verified the production build from home through browser capture, direct multipart upload, real processing with fakes, an explicit unknown answer, rejection, retention of a traditional measure, stale revision recovery, revalidation, private publication, timestamp seeking, playback with the original audio enabled, expired URL recovery, and a mobile viewport. It also verified invalid credentials, private recipe access, and loading and empty states. The fixture uses loopback, synthetic media, and fake AWS clients. [Browser test](../frontend/tests/browser.mjs) · [Fixture](../frontend/tests/browser_fixture.py)
+- Hosted CI installs FFmpeg and FFprobe, runs the backend suite and compilation, and tests and builds the frontend. The workflow filters pushes and pull request targets to `vineet`, so the Prompt 18 push to `pks` does not run hosted CI. The linked hosted run covers the earlier audit baseline. The Bedrock smoke workflow is separate, manual, and scoped to `vineet` with explicit paid-inference approval. [CI config](../.github/workflows/ci.yml) · [Passing run for `131e39f`](https://github.com/khaane-me-kya-hai/andaaz-se/actions/runs/50131664500) · [Smoke workflow](../.github/workflows/bedrock-vision-smoke.yml)

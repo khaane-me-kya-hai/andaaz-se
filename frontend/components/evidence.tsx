@@ -1,0 +1,134 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { errorMessage } from "../lib/api";
+import type { Evidence } from "../lib/contracts";
+import { needsPlaybackRefresh, restorePlayback, seekVideo, type PlaybackPosition } from "../lib/video";
+import { evidenceTime } from "../lib/workflow";
+import { useApi } from "./session";
+import { Empty, Notice } from "./ui";
+
+export type SeekRequest = { seconds: number };
+
+export function EvidenceList({ evidence, onSeek }: {
+  evidence: Evidence[];
+  onSeek: (seconds: number) => void;
+}) {
+  if (!evidence.length) return <Empty>No source evidence was attached.</Empty>;
+  return <ul className="evidence-list">{evidence.map((reference) => {
+    const time = evidenceTime(reference.start_seconds);
+    const end = evidenceTime(reference.end_seconds);
+    const original = reference.source_kind !== "human" && reference.source_kind !== "external";
+    return <li key={reference.id}>
+      {original && reference.start_seconds !== null ? <button type="button" className="timestamp"
+        aria-label={"Seek to " + time + " in original video"}
+        onClick={() => onSeek(reference.start_seconds!)}>{time}{end && end !== time && "–" + end}</button> :
+        <span className="eyebrow">{reference.source_kind === "human" ? "Expert confirmation" : reference.source_kind}</span>}
+      <span>{reference.excerpt ?? (original ? reference.source_kind + " evidence" : "")}</span>
+    </li>;
+  })}</ul>;
+}
+
+export function OriginalVideo({ recipeId, revision, seek }: {
+  recipeId: string; revision: string; seek: SeekRequest | null;
+}) {
+  const api = useApi();
+  const element = useRef<HTMLVideoElement>(null);
+  const lifetime = useRef<AbortController | null>(null);
+  const pending = useRef<PlaybackPosition | null>(null);
+  const lastPosition = useRef<PlaybackPosition>({ seconds: 0, resume: false });
+  const refreshing = useRef(false);
+  const automaticRetry = useRef(false);
+  const handledSeek = useRef<SeekRequest | null>(null);
+  const [media, setMedia] = useState<{ url: string; expiresAt: number; version: number }>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const refresh = useCallback(async () => {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || refreshing.current) return;
+    refreshing.current = true;
+    setError("");
+    setBusy(true);
+    try {
+      const playback = await api.playback(recipeId, revision, signal);
+      if (!signal.aborted) setMedia((previous) => ({
+        url: playback.url, expiresAt: Date.now() + playback.expires_in_seconds * 1000,
+        version: (previous?.version ?? 0) + 1,
+      }));
+    } catch (failure) {
+      if (!signal.aborted) setError(errorMessage(failure));
+    } finally {
+      if (!signal.aborted) { refreshing.current = false; setBusy(false); }
+    }
+  }, [api, recipeId, revision]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    refreshing.current = false;
+    void refresh();
+    return () => controller.abort();
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!seek || handledSeek.current === seek) return;
+    handledSeek.current = seek;
+    const video = element.current;
+    const position = { seconds: seek.seconds, resume: !!video && !video.paused };
+    if (media && needsPlaybackRefresh(media.expiresAt, Date.now())) {
+      automaticRetry.current = false;
+      pending.current = position;
+      void refresh();
+    } else if (video && video.readyState >= 1 && !refreshing.current) {
+      seekVideo(video, seek.seconds);
+    } else {
+      pending.current = position;
+    }
+  }, [seek, media, refresh]);
+
+  function renewPosition(video: HTMLVideoElement) {
+    if (!media || !needsPlaybackRefresh(media.expiresAt, Date.now()) || refreshing.current) return;
+    pending.current = { seconds: video.currentTime, resume: !video.paused };
+    automaticRetry.current = false;
+    void refresh();
+  }
+
+  return <section className="stack reference" aria-label="Original reference video">
+    <h2>Original recording</h2>
+    {media && <video key={media.version} ref={element} className="video" controls playsInline preload="metadata"
+      aria-label="Original cooking video"
+      src={media.url}
+      onLoadedMetadata={(event) => {
+        if (pending.current) {
+          const position = pending.current;
+          pending.current = null;
+          restorePlayback(event.currentTarget, position);
+        }
+      }}
+      onTimeUpdate={(event) => {
+        const video = event.currentTarget;
+        if (video.readyState >= 1) lastPosition.current.seconds = video.currentTime;
+      }}
+      onPlay={(event) => { lastPosition.current.resume = true; renewPosition(event.currentTarget); }}
+      onPause={(event) => { if (!event.currentTarget.error) lastPosition.current.resume = false; }}
+      onSeeking={(event) => renewPosition(event.currentTarget)}
+      onPlaying={() => { automaticRetry.current = false; }}
+      onError={() => {
+        if (refreshing.current) return;
+        pending.current ??= { ...lastPosition.current };
+        if (automaticRetry.current) {
+          setError("The original recording could not be played. Refresh its private link or try a browser that supports the video format.");
+        } else {
+          automaticRetry.current = true;
+          void refresh();
+        }
+      }}
+    />}
+    {busy && <Notice>{media ? "Refreshing the private video link…" : "Opening the original recording…"}</Notice>}
+    {error && <><Notice error>{error}</Notice><button onClick={() => {
+      automaticRetry.current = false;
+      void refresh();
+    }}>Refresh video link</button></>}
+  </section>;
+}

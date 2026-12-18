@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { basename, join } from "node:path";
+
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.ANDAAZ_PLAYWRIGHT_MODULE ?? "playwright-core");
+const [, , videoFile, screenshotDir] = process.argv;
+assert.ok(videoFile, "Pass the path to a synthetic MP4");
+const origin = "http://127.0.0.1:3108";
+const browser = await chromium.launch({
+  executablePath: process.env.ANDAAZ_BROWSER_EXE,
+  args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"],
+});
+const owner = "owner".repeat(12);
+const outsider = "outsider".repeat(12);
+const errors = [];
+try {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(20000);
+  page.on("pageerror", (error) => errors.push(error.message));
+
+  async function screenshot(name, target = page) {
+    if (!screenshotDir) return;
+    await mkdir(screenshotDir, { recursive: true });
+    await target.screenshot({ path: join(screenshotDir, name + ".png"), fullPage: true });
+  }
+
+  async function signIn(target, token) {
+    await target.getByLabel("Family access key").fill(token);
+    await target.getByRole("button", { name: "Sign in" }).click();
+  }
+
+  async function answer(target, text) {
+    await target.getByLabel("Quantity in the cook’s own words").fill(text);
+    await target.getByLabel("Reason for the answer").fill("Family cook confirmed");
+    await target.getByRole("button", { name: "Submit expert answer" }).click();
+  }
+
+  await page.goto(origin);
+  await signIn(page, "invalid-test-key");
+  await page.getByRole("alert").waitFor();
+  let releaseJobs;
+  const jobsGate = new Promise((resolve) => { releaseJobs = resolve; });
+  await page.route("**/api/jobs?limit=20", async (route) => {
+    await jobsGate;
+    await route.continue();
+  }, { times: 1 });
+  await signIn(page, owner);
+  await page.getByText("Checking processing jobs…").waitFor();
+  releaseJobs();
+  await page.getByText("Your published recipes will appear here.").waitFor();
+  await page.getByText("No recent processing jobs.").waitFor();
+
+  await page.getByRole("link", { name: "Preserve a family recipe" }).click();
+  await page.getByRole("button", { name: "Record a video" }).click();
+  await page.getByRole("button", { name: "Stop recording" }).waitFor();
+  await page.waitForFunction(() => document.querySelector('video[aria-label="Live camera preview"]').readyState >= 2);
+  const tracks = await page.locator('video[aria-label="Live camera preview"]').evaluateHandle((video) => video.srcObject.getTracks());
+  await page.getByRole("button", { name: "Stop recording" }).click();
+  await page.getByText(/family-recording\.(mp4|webm)/).waitFor();
+  assert.equal(await tracks.evaluate((items) => items.every((track) => track.readyState === "ended")), true);
+
+  await page.getByLabel("Choose a video").setInputFiles(videoFile);
+  await page.getByText(basename(videoFile), { exact: true }).waitFor();
+  const transfer = page.waitForResponse((response) =>
+    response.url().includes(":8108/fixture/upload") && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Upload and start processing" }).click();
+  assert.equal((await transfer).status(), 204);
+  await page.getByRole("heading", { name: "Awaiting expert clarification" }).waitFor({ timeout: 60000 });
+  await page.getByText("Adaptive evidence retrieval", { exact: true }).waitFor();
+  await page.getByText("CookGraph construction and TacitVerify validation", { exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Extraction checkpoint" }).waitFor();
+  await screenshot("studio-processing");
+
+  await page.getByRole("link", { name: "Open extraction draft" }).click();
+  await page.waitForURL("**/studio/recipes/*");
+  await page.getByRole("heading", { name: "Expert clarification" }).waitFor();
+  const draftUrl = page.url();
+  await page.getByText("Expected answer · quantity").waitFor();
+  await page.getByText(/This revision is blocked/).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Publish to family cookbook" }).count(), 0);
+  await page.getByRole("button", { name: /Seek to .* in original video/ }).first().click();
+  await screenshot("studio-clarification");
+  await page.getByLabel("Answer type").selectOption("unknown");
+  await page.getByLabel("Why is the answer unknown?").fill("I need to check with the cook.");
+  await page.getByRole("button", { name: "Submit expert answer" }).click();
+  await page.getByLabel("Reason for review").fill("Check the wording with the cook");
+  await page.getByRole("button", { name: "Reject answer" }).click();
+  await page.getByText("Answer rejected. The question has reopened.").waitFor();
+  await page.getByLabel("Quantity in the cook’s own words").waitFor();
+
+  const stale = await context.newPage();
+  await stale.goto(draftUrl);
+  await signIn(stale, owner);
+  await stale.getByLabel("Quantity in the cook’s own words").waitFor();
+
+  await answer(page, "one katori");
+  await page.getByLabel("Reason for review").fill("Verified with the cook");
+  await page.getByRole("button", { name: "Approve answer" }).click();
+  await page.getByRole("button", { name: "Apply approved corrections and revalidate" }).click();
+  await page.getByRole("heading", { name: "Revalidation · passed" }).waitFor({ timeout: 60000 });
+  await answer(stale, "2 cups");
+  await stale.getByRole("alert").filter({ hasText: "latest draft and clarification history" }).waitFor();
+  await stale.getByRole("heading", { name: "Revalidation · passed" }).waitFor();
+  await stale.close();
+
+  await page.getByLabel("Recipe title").fill("Family onion recipe");
+  assert.equal(await page.getByRole("button", { name: "Publish to family cookbook" }).isDisabled(), true);
+  await page.getByRole("button", { name: "Approve revision" }).click();
+  await page.getByRole("button", { name: "Publish to family cookbook" }).click();
+  await page.waitForURL("**/recipes/*");
+  await page.getByRole("heading", { level: 1, name: "Family onion recipe" }).waitFor();
+  await page.getByRole("heading", { name: "Confirmed by an expert" }).waitFor();
+  assert.ok(await page.getByText("one katori", { exact: true }).count() > 0);
+  await page.getByRole("button", { name: /CookSync.*Unavailable/ }).waitFor();
+  const recipeUrl = page.url();
+  const video = page.getByLabel("Original cooking video");
+  await page.waitForFunction(() => document.querySelector('video[aria-label="Original cooking video"]')?.readyState >= 1);
+  const original = await video.getAttribute("src");
+  const step = page.getByRole("button", { name: /Watch step/ }).first();
+  await step.click();
+  await page.waitForFunction(() => document.querySelector('video[aria-label="Original cooking video"]').currentTime > 0);
+  const time = await video.evaluate((element) => element.currentTime);
+  assert.equal(await video.evaluate((element) => element.muted), false);
+
+  const signature = new URL(original).pathname.split("/").pop();
+  assert.equal((await fetch("http://127.0.0.1:8108/fixture/expire/" + signature, { method: "POST" })).status, 204);
+  // Force a fresh request for the same signature instead of replaying buffered bytes.
+  await video.evaluate((element) => {
+    const url = new URL(element.src);
+    url.searchParams.set("cache-bypass", "1");
+    element.src = url.href;
+    element.load();
+  });
+  await page.waitForFunction((src) => {
+    const element = document.querySelector('video[aria-label="Original cooking video"]');
+    return element?.src && new URL(element.src).pathname !== new URL(src).pathname && element.readyState >= 1;
+  }, original);
+  assert.ok(Math.abs(await video.evaluate((element) => element.currentTime) - time) < 0.15);
+  await video.evaluate((element) => element.play());
+  await page.waitForFunction((start) => document.querySelector('video[aria-label="Original cooking video"]').currentTime > start + 0.2, time);
+  await video.evaluate((element) => element.pause());
+  await screenshot("recipe-overview");
+
+  await page.getByRole("link", { name: "Cookbook", exact: true }).click();
+  await page.getByRole("link", { name: "Family onion recipe" }).waitFor();
+  await screenshot("family-cookbook");
+
+  const phone = await context.newPage();
+  await phone.setViewportSize({ width: 390, height: 844 });
+  await phone.goto(recipeUrl);
+  await signIn(phone, owner);
+  await phone.getByRole("heading", { name: "Cooking instructions" }).waitFor();
+  assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await screenshot("recipe-overview-mobile", phone);
+  await phone.close();
+
+  const stranger = await browser.newPage();
+  await stranger.goto(recipeUrl);
+  await signIn(stranger, outsider);
+  await stranger.getByRole("alert").filter({ hasText: "private resource was not found" }).waitFor();
+  assert.equal(await stranger.getByRole("heading", { name: "Family onion recipe" }).count(), 0);
+  assert.deepEqual(errors, []);
+  console.log("Passed browser journey: access gating, recording, direct multipart upload, processing, rejection and approval, stale revision refresh, revalidation, publication, timestamp seeking, expired video recovery, and mobile layout.");
+} finally {
+  await browser.close();
+}

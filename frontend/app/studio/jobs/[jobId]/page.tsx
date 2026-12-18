@@ -1,0 +1,88 @@
+"use client";
+
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useApi } from "../../../../components/session";
+import { Empty, JobFailure, Notice, PageHeading, stageName, label } from "../../../../components/ui";
+import { ApiError, errorMessage } from "../../../../lib/api";
+import type { JobDetail } from "../../../../lib/contracts";
+import { useLoad } from "../../../../lib/use-load";
+import { isActive, watchJob } from "../../../../lib/workflow";
+
+export default function JobPage() {
+  const { jobId } = useParams<{ jobId: string }>();
+  return <JobView key={jobId} jobId={jobId} />;
+}
+
+function JobView({ jobId }: { jobId: string }) {
+  const api = useApi();
+  const [job, setJob] = useState<JobDetail>();
+  const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const action = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (busy) return;
+    return watchJob((signal) => api.job(jobId, signal), setJob, (failure) => setError(errorMessage(failure)));
+  }, [api, jobId, refresh, busy]);
+  useEffect(() => () => action.current?.abort(), []);
+
+  const extractionReady = !!job?.extraction_available && !isActive(job);
+  const loadExtraction = useCallback((signal: AbortSignal) =>
+    extractionReady ? api.extraction(jobId, signal) : Promise.resolve(null),
+  [api, jobId, extractionReady]);
+
+  const extraction = useLoad(loadExtraction);
+  async function start(retry: boolean) {
+    if (action.current) return;
+    const controller = new AbortController();
+    action.current = controller;
+    setBusy(true);
+    setError("");
+    setActionError("");
+    try {
+      const result = await api.start(jobId, retry, controller.signal);
+      if (!controller.signal.aborted) setJob(result);
+    } catch (failure) {
+      if (!controller.signal.aborted) setActionError(errorMessage(failure) +
+        (failure instanceof ApiError && failure.retryAfter ? " Try again in " + failure.retryAfter + " seconds." : ""));
+    } finally {
+      action.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  return <div className="page-stack">
+    <PageHeading eyebrow="Recipe Studio" title="Processing your video" />
+    {error && <div className="stack"><Notice error>{error}</Notice>
+      <button onClick={() => { setError(""); setRefresh((value) => value + 1); }}>Check status again</button></div>}
+    {actionError && <Notice error>{actionError}</Notice>}
+    {!job && !error && <Notice>Loading processing status…</Notice>}
+    {job && <section className="panel stack">
+      <div aria-live="polite"><p className="eyebrow">Attempt {job.attempt}</p><h2>{stageName(job.stage)}</h2></div>
+      {job.status === "failed" && <JobFailure job={job} />}
+      {(job.status === "queued" || job.retryable) &&
+        <button className="primary" disabled={busy} onClick={() => start(job.status === "failed")}>
+          {busy ? "Starting…" : job.retryable ? "Retry processing" : "Start processing"}
+        </button>}
+      <h3>Stage history</h3>
+      <ol className="timeline">{job.stages.map((stage, index) => <li key={stage + index}>{stageName(stage)}</li>)}</ol>
+      {job.draft_available &&
+        <Link className="primary" href={"/studio/recipes/" + encodeURIComponent(job.id)}>Open extraction draft</Link>}
+    </section>}
+    {job?.extraction_available && !isActive(job) && <section className="panel stack">
+      <h2>Extraction checkpoint</h2>
+      {extraction.loading && <Notice>Loading extraction…</Notice>}
+      {extraction.error !== undefined && <><Notice error>{errorMessage(extraction.error)}</Notice><button onClick={extraction.reload}>Retry loading extraction</button></>}
+      {extraction.data && <>
+        <p className="muted">Status · {label(extraction.data.status)}</p>
+        {extraction.data.issue && <p>{extraction.data.issue}</p>}
+        {extraction.data.claims.length ? <ul className="text-list">{extraction.data.claims.map((claim) =>
+          <li key={claim.id}>{claim.source_text}</li>)}</ul> : <Empty>No extracted claims are available.</Empty>}
+      </>}
+    </section>}
+  </div>;
+}

@@ -1,0 +1,105 @@
+import type {
+  Approval, Clarification, Draft, EvidenceItem, ExpertAnswer, Extraction, Graph,
+  Instructions, Job, JobDetail, Playback, Published, Recipe, UploadIntent,
+} from "./contracts";
+import { uploadContentType } from "./video";
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string, public retryAfter: string | null = null) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+function detailMessage(detail: unknown): string | undefined {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const messages = detail.flatMap((issue) => typeof issue?.msg === "string" ? [issue.msg] : []);
+    return messages.join(". ") || undefined;
+  }
+}
+
+const segment = encodeURIComponent;
+const recipePath = (id: string) => "/recipes/" + segment(id);
+const revisionPath = (id: string, revision: string) => recipePath(id) + "/revisions/" + segment(revision);
+const revisionQuery = (id: string) => "?revision_id=" + segment(id);
+
+export function createApi(token: string, onUnauthorized: () => void = () => {}, transport: typeof fetch = fetch) {
+  async function request<T>(path: string, signal?: AbortSignal, post?: { body?: object }): Promise<T> {
+    const headers = new Headers({ Authorization: "Bearer " + token });
+    if (post?.body) headers.set("Content-Type", "application/json");
+    const response = await transport("/api" + path, {
+      method: post ? "POST" : "GET",
+      body: post?.body ? JSON.stringify(post.body) : undefined,
+      signal, headers, cache: "no-store",
+    });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null);
+      if (response.status === 401) onUnauthorized();
+      throw new ApiError(response.status, detailMessage(payload?.detail) ?? "The API request could not be completed.",
+        response.headers.get("retry-after"));
+    }
+    return response.json() as Promise<T>;
+  }
+
+  return {
+    recipes: (signal?: AbortSignal) => request<Recipe[]>("/recipes", signal),
+    jobs: (signal?: AbortSignal) => request<Job[]>("/jobs?limit=20", signal),
+    job: (id: string, signal?: AbortSignal) => request<JobDetail>("/jobs/" + segment(id), signal),
+    extraction: (id: string, signal?: AbortSignal) => request<Extraction>("/jobs/" + segment(id) + "/extraction", signal),
+    start: (id: string, retry: boolean, signal?: AbortSignal) =>
+      request<JobDetail>("/jobs/" + segment(id) + "/start", signal, { body: { retry } }),
+    async upload(file: File, signal: AbortSignal, phase: (step: string) => void, onStored: (id: string) => void) {
+      phase("Preparing a private upload…");
+      const upload = await request<UploadIntent>("/videos/upload-url", signal, { body: {
+        filename: file.name, content_type: uploadContentType(file), file_size_bytes: file.size,
+      } });
+      phase("Uploading your original video…");
+      const form = new FormData();
+      for (const [name, value] of Object.entries(upload.fields)) form.append(name, value);
+      form.append("file", file);
+      const response = await transport(upload.url, {
+        method: "POST", body: form, credentials: "omit", redirect: "error", signal,
+      });
+      if (!response.ok) throw new ApiError(response.status, "The storage service declined the upload. Select the video and try again.");
+      onStored(upload.source_video_id);
+      phase("Confirming the uploaded video…");
+      return request<JobDetail>("/videos/" + segment(upload.source_video_id) + "/confirm", signal, {});
+    },
+    confirm: (id: string, signal?: AbortSignal) =>
+      request<JobDetail>("/videos/" + segment(id) + "/confirm", signal, {}),
+    draft: (id: string, signal?: AbortSignal) => request<Draft>(recipePath(id) + "/draft", signal),
+    validation: (id: string, revision: string, signal?: AbortSignal) =>
+      request<Draft["validation"]>(recipePath(id) + "/validation" + revisionQuery(revision), signal),
+    cases: (id: string, signal?: AbortSignal) =>
+      request<Clarification[]>(recipePath(id) + "/clarifications?pending_only=false", signal),
+    answer: (id: string, revision: string, item: string, answer: ExpertAnswer, reason: string, signal?: AbortSignal) =>
+      request<Clarification>(revisionPath(id, revision) + "/clarifications/" + segment(item) + "/answer",
+        signal, { body: { answer, reason } }),
+    review: (id: string, revision: string, item: string, approved: boolean, reason: string, signal?: AbortSignal) =>
+      request<Clarification>(revisionPath(id, revision) + "/clarifications/" + segment(item) + "/review",
+        signal, { body: { approved, reason } }),
+    apply: (id: string, revision: string, ids: string[], signal?: AbortSignal) =>
+      request<Draft>(revisionPath(id, revision) + "/corrections", signal, { body: { case_ids: ids } }),
+    approve: (id: string, revision: string, title: string, signal?: AbortSignal) =>
+      request<Approval>(revisionPath(id, revision) + "/publication-approval", signal, { body: { title } }),
+    publish: (id: string, revision: string, approval: string, signal?: AbortSignal) =>
+      request<Published>(revisionPath(id, revision) + "/publish", signal, { body: { approval_id: approval } }),
+    published: (id: string, signal?: AbortSignal) => request<Published>(recipePath(id) + "/published", signal),
+    graph: (id: string, revision: string, signal?: AbortSignal) =>
+      request<Graph>(recipePath(id) + "/graph" + revisionQuery(revision), signal),
+    instructions: (id: string, signal?: AbortSignal) => request<Instructions>(recipePath(id) + "/instructions", signal),
+    evidence: (id: string, revision: string, signal?: AbortSignal) =>
+      request<EvidenceItem[]>(recipePath(id) + "/evidence" + revisionQuery(revision), signal),
+    playback: (id: string, revision: string, signal?: AbortSignal, evidence?: string) =>
+      request<Playback>("/media/download-url", signal, {
+        body: { recipe_id: id, revision_id: revision, ...(evidence ? { evidence_id: evidence } : {}) },
+      }),
+  };
+}
+
+export type Api = ReturnType<typeof createApi>;
+
+export function errorMessage(error: unknown): string {
+  return error instanceof ApiError ? error.message : "Check your connection and try again.";
+}
