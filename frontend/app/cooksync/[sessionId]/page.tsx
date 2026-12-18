@@ -1,0 +1,235 @@
+"use client";
+
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CookAction } from "../../../components/cook-action";
+import { EvidenceList, OriginalVideo, type SeekRequest } from "../../../components/evidence";
+import { useApi } from "../../../components/session";
+import { Empty, Notice, PageHeading } from "../../../components/ui";
+import { ApiError, errorMessage } from "../../../lib/api";
+import {
+  conditionLabels, eventDescription, type ActionState, type ConditionValue, type CookingSession,
+  type ObservationRequest, type SessionObservation,
+} from "../../../lib/cooksync";
+import { formatMeasurement, adaptationReasons } from "../../../lib/translation";
+import { useLoad } from "../../../lib/use-load";
+import { evidenceTime } from "../../../lib/workflow";
+
+export default function CookingPage() {
+  const { sessionId } = useParams<{ sessionId: string }>();
+  return <Session key={sessionId} sessionId={sessionId} />;
+}
+
+const statuses: Record<CookingSession["status"], string> = {
+  cooking: "Cooking", paused: "Paused", completed: "Session completed", abandoned: "Session ended early",
+};
+
+function Session({ sessionId }: { sessionId: string }) {
+  const api = useApi();
+  const load = useCallback((signal: AbortSignal) => api.cookingSession(sessionId, signal), [api, sessionId]);
+  const query = useLoad(load);
+  const [updated, setUpdated] = useState<CookingSession>();
+  const { data, error, loading } = query;
+  const session = updated && (!data || updated.version > data.version) ? updated : data;
+  const [failure, setFailure] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [seek, setSeek] = useState<SeekRequest | null>(null);
+  const [selected, setSelected] = useState<string>();
+  const referencePanel = useRef<HTMLDivElement>(null);
+  const action = useRef<AbortController | null>(null);
+  const retry = useRef<ObservationRequest | null>(null);
+  useEffect(() => () => action.current?.abort(), []);
+
+  const actions = session?.actions ?? [];
+  const active = actions.filter((item) => item.phase === "active");
+  const reference = active.find((item) => item.id === selected && item.reference)?.reference
+    ?? active.find((item) => item.reference)?.reference;
+  const start = reference?.start_seconds;
+  useEffect(() => {
+    if (start !== undefined && start !== null) setSeek({ seconds: start });
+  }, [reference?.evidence[0]?.id, start]);
+
+  function playReference(action: ActionState) {
+    setSelected(action.id);
+    if (action.reference?.start_seconds != null) {
+      setSeek({ seconds: action.reference.start_seconds });
+      referencePanel.current?.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function seekTo(seconds: number) {
+    setSeek({ seconds });
+    referencePanel.current?.scrollIntoView({ block: "nearest" });
+  }
+
+  async function submit(observation: SessionObservation) {
+    if (!session || action.current) return;
+    const command = retry.current && JSON.stringify(retry.current.observation) === JSON.stringify(observation)
+      ? retry.current : { event_id: crypto.randomUUID(), version: session.version, observation };
+    retry.current = command;
+    const controller = new AbortController();
+    action.current = controller;
+    setFailure("");
+    setBusy(true);
+    try {
+      const result = await api.observeCooking(sessionId, command, controller.signal);
+      if (!controller.signal.aborted) {
+        retry.current = null;
+        setUpdated(result);
+      }
+    } catch (problem) {
+      if (!controller.signal.aborted) {
+        setFailure(errorMessage(problem));
+        if (problem instanceof ApiError && [404, 409].includes(problem.status)) {
+          retry.current = null;
+          setUpdated(undefined);
+          query.reload();
+        }
+      }
+    } finally {
+      action.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  if (!session) return <div className="stack">
+    {failure && <Notice error>{failure}</Notice>}
+    {loading && <Notice>Restoring your cooking session…</Notice>}
+    {error !== undefined && <><Notice error>{errorMessage(error)}</Notice><button onClick={query.reload}>Retry session</button></>}
+    <Link href="/">Family cookbook</Link>
+  </div>;
+
+  const editable = session.status === "cooking" && !busy;
+  const open = session.status === "cooking" || session.status === "paused";
+  const available = actions.filter((item) => item.phase === "available");
+  const blocked = actions.filter((item) => item.phase === "blocked");
+  const finished = actions.filter((item) => item.phase === "completed");
+  const focus = active.length ? active : available;
+  const focusIngredients = new Set(focus.flatMap((item) => item.ingredient_ids));
+  const ingredients = session.ingredients.filter((item) => !focusIngredients.size || focusIngredients.has(item.id));
+  const names = new Map([
+    ...actions, ...actions.flatMap((item) => item.checkpoints), ...session.conditions,
+    ...session.ingredients, ...session.ingredients.flatMap((item) => item.states),
+  ].map(({ id, text }) => [id, text]));
+  const control = (kind: "pause" | "resume" | "complete" | "abandon") =>
+    submit({ source: "manual_confirmation", value: { kind } });
+  const card = (item: ActionState) => <CookAction key={item.run_id ?? item.id} action={item} names={names}
+    editable={editable} onObserve={submit} onReference={playReference} onSeek={seekTo} />;
+
+  return <div className="page-stack cook">
+    <Link href={"/recipes/" + encodeURIComponent(session.recipe_id)}>← Recipe Overview</Link>
+    <PageHeading eyebrow="CookSync · Manual cooking mode" title={session.title}>
+      <p>Progress comes from your confirmations. The recording provides reference guidance.</p>
+    </PageHeading>
+    <div className="panel stack">
+      <h2 aria-live="polite">{statuses[session.status]}</h2>
+      {open && <div className="button-row">
+        {session.status === "paused" ? <button disabled={busy} onClick={() => control("resume")}>Resume cooking</button> :
+          <button disabled={busy} onClick={() => control("pause")}>Pause cooking</button>}
+        <button className="primary" disabled={busy || !session.can_complete} onClick={() => control("complete")}>Finish session</button>
+        <button disabled={busy} onClick={() => control("abandon")}>End session early</button>
+      </div>}
+      {open && !session.can_complete && <p className="muted">Finish your active and required actions to complete this session.</p>}
+      {busy && <Notice>Saving cooking progress…</Notice>}
+      {failure && <Notice error>{failure}</Notice>}
+    </div>
+    <div className="editor-grid">
+      <div className="stack">
+        <section className="stack">
+          <h2>Active actions</h2>
+          {active.length ? active.map(card) : <Empty>No actions are active.</Empty>}
+        </section>
+        <section className="stack">
+          <h2>Available next</h2>
+          {available.length ? available.map(card) : <Empty>No new actions are available.</Empty>}
+        </section>
+        {!!session.conditions.length && <section className="panel stack">
+          <h2>Conditions and branches</h2>
+          {session.conditions.map((condition) => {
+            const branches = actions.filter((item) => item.prerequisites.conditional_ids.includes(condition.id));
+            return <div key={condition.id} className="inset stack">
+              <h3>{condition.text}</h3>
+              <p>Current status · {conditionLabels[condition.value]}</p>
+              {!!branches.length && <p>When met · {branches.map((item) => item.text).join(" · ")}</p>}
+              <div className="button-row">{(["met", "not_met", "unknown"] as const).map((value: ConditionValue) =>
+                <button type="button" key={value} disabled={!editable} onClick={() => submit({
+                  source: "manual_confirmation", value: { kind: "condition", condition_id: condition.id, value },
+                })}>{value === "met" && branches.length ? "Confirm and enable branch" : "Mark " + conditionLabels[value].toLowerCase()}</button>)}</div>
+            </div>;
+          })}
+        </section>}
+        {session.ingredients.some((item) => item.states.length > 0) && <section className="panel stack">
+          <h2>Ingredient states</h2>
+          {session.ingredients.filter((item) => item.states.length).map((item) => <div className="stack" key={item.id}>
+            <h3>{item.text}</h3>
+            {item.confirmed_state_id ? <p>Confirmed · {names.get(item.confirmed_state_id)}</p> : <>
+              <p>State unknown</p>
+              <div className="button-row">{item.states.map((state) =>
+                <button type="button" key={state.id} disabled={!editable} onClick={() => submit({
+                  source: "manual_confirmation", value: { kind: "ingredient_state", state_id: state.id },
+                })}>Confirm {state.text}</button>)}</div>
+            </>}
+          </div>)}
+        </section>}
+        {!!blocked.length && <details className="stack"><summary>Blocked actions ({blocked.length})</summary>{blocked.map(card)}</details>}
+        {!!finished.length && <details className="stack"><summary>Completed actions ({finished.length})</summary>{finished.map(card)}</details>}
+      </div>
+      <div className="stack editor-aside" ref={referencePanel}>
+        <OriginalVideo recipeId={session.recipe_id} revision={session.revision_id} seek={seek} />
+        {reference?.start_seconds != null && <div className="panel stack">
+          <p>Action reference · {evidenceTime(reference.start_seconds)}</p>
+          <button onClick={() => setSeek({
+            seconds: reference.start_seconds!,
+            endSeconds: reference.end_seconds ?? undefined,
+            play: true,
+          })}>Replay action reference</button>
+          <EvidenceList evidence={reference.evidence} onSeek={seekTo} />
+        </div>}
+        <section className="panel stack">
+          <h2>{focusIngredients.size ? "Ingredients for these actions" : "Recipe ingredients"}</h2>
+          {session.translation.target && <p>Using {session.translation.target.name} · {session.translation.target.capacity} {session.translation.target.unit}</p>}
+          {!ingredients.length && <Empty>No ingredients were documented.</Empty>}
+          {ingredients.map((item) => {
+            const quantities = session.translation.measurements.filter((quantity) => quantity.ingredient_id === item.id);
+            return <div key={item.id} className="stack">
+              <h3>{item.text}</h3>
+              {!quantities.length && <p className="muted">Quantity unspecified</p>}
+              {quantities.map((quantity) => <div key={quantity.claim_id}>
+                <p>Original · {quantity.original}</p>
+                {quantity.standard && <p>Standard · {formatMeasurement(quantity.standard)}</p>}
+                {quantity.adapted && <p>Adapted · {formatMeasurement(quantity.adapted, true)}</p>}
+                {quantity.reason && <p className="muted">{adaptationReasons[quantity.reason]}</p>}
+              </div>)}
+            </div>;
+          })}
+        </section>
+      </div>
+    </div>
+    <section className="panel stack">
+      <h2>Session history</h2>
+      {!session.events.length && <Empty>Confirmed progress will appear here.</Empty>}
+      {[...session.events].reverse().map((event) => {
+        const value = event.observation.value;
+        const canCorrect = open && event.observation.source === "manual_confirmation" &&
+          !["pause", "resume", "complete", "abandon"].includes(value.kind) && !session.invalidated[event.id];
+        return <article className="inset stack" key={event.id}>
+          <p>{eventDescription(event, names)}</p>
+          <time className="muted" dateTime={event.observed_at}>{new Date(event.observed_at).toLocaleTimeString()}</time>
+          {session.invalidated[event.id] && <p>Removed from current progress · {session.invalidated[event.id]}</p>}
+          {canCorrect && <details><summary>Correct observation</summary>
+            <form className="stack" onSubmit={(form) => {
+              form.preventDefault();
+              const reason = String(new FormData(form.currentTarget).get("reason") ?? "").trim();
+              if (reason) void submit({ source: "manual_correction", value: { kind: "correct", event_id: event.id, reason } });
+            }}>
+              <p>Retract this observation and record the corrected progress. Dependent observations are reevaluated.</p>
+              <label>Reason for correction<input name="reason" required maxLength={240} /></label>
+              <button disabled={busy}>Retract observation</button>
+            </form>
+          </details>}
+        </article>;
+      })}
+    </section>
+  </div>;
+}

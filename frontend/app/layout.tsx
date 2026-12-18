@@ -1,15 +1,13 @@
 import type { Metadata } from "next";
+import { SessionShell } from "../components/session";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Andaaz Se | Recipes with the evidence",
-  description: "Turn traditional cooking videos into evidence-backed recipes.",
+  title: "Andaaz Se | Family cookbook",
+  description: "Preserve your family’s cooking in the cook’s own words.",
+  referrer: "no-referrer",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  return (
-    <html lang="en">
-      <body>{children}</body>
-    </html>
-  );
+  return <html lang="en"><body><SessionShell>{children}</SessionShell></body></html>;
 }

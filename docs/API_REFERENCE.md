@@ -1,41 +1,6 @@
 # API and module reference
 
-## HTTP endpoints
-
-### `GET /api/health`
-
-No request body. Returns `200` with:
-
-```json
-{"status":"ok"}
-```
-
-### `POST /api/videos/upload-url`
-
-Request:
-
-```json
-{
-  "filename": "cooking.mp4",
-  "content_type": "video/mp4",
-  "file_size_bytes": 123456,
-  "sha256": "optional 64-character hexadecimal digest"
-}
-```
-
-`sha256` is optional. The response contains a `source_video_id`, unique private `object_key`, `url`, required multipart `fields`, and `expires_in_seconds`. Submit every returned field and a form file field named `file` to the returned URL. The S3 POST policy enforces the configured maximum.
-
-### `POST /api/media/download-url`
-
-Request:
-
-```json
-{"object_key":"videos/source-id/unique/original.mp4","filename":"cooking.mp4"}
-```
-
-`filename` is optional. Only `videos/` originals and `evidence/` frames are allowed. Returns the object key, signed GET `url`, and expiry.
-
-Common responses are `413` for an upload over the configured size, `422` for invalid media/key/prefix input, `404` for missing objects, `503` when bucket configuration is absent or a non-development environment disables media URLs, `403` for non-loopback clients, `429` for more than 30 media URL requests per minute per loopback address/process, and `502` for storage/AWS errors. The media routes do not yet implement user authentication or object ownership. They fail closed outside local development and must not be exposed publicly until that work is done. Transcribe validates actual WAV format/duration and `transcribe_video()` runs FFprobe before any AWS upload/job.
+See [the private cookbook API](API.md) for current HTTP routes and authentication.
 
 ## Python public interfaces
 
@@ -202,30 +167,9 @@ run_adaptive_retrieval(
 
 Only `missing_evidence_type="visual"` recommendations produce windows. Missing speech and unobservable claims are passed through as unresolved clarification candidates. The module does not expose an HTTP endpoint or create AWS clients. `VisionAccessBlockedError` is caught and reported with partial results; other media, validation, and service errors remain explicit exceptions. Never substitute mock results during production processing.
 
-### `app.processing.extraction`
+### app.agents.extraction
 
-```python
-StrandsExtractionService(
-    *, config: Settings | None = None,
-    limits: ExtractionConfig | None = None,
-    model: strands.models.Model | None = None,
-    cache_dir: str | Path = ".cache/extraction",
-)
-
-extract(
-    transcription: TranscriptionResult,
-    vision: VisionAnalysisResult,
-    alignment: AlignmentResult,
-    *, retrieval: EvidenceRetrievalOutcome | None = None,
-) -> ExtractionResult
-```
-
-If `retrieval` is supplied, its final vision and alignment replace the earlier arguments after source-video ID validation. The service lazily creates one Strands `Agent` with a `BedrockModel`, no external tools, no autonomous agents, and `ExtractionPayload` as its Pydantic structured-output schema. The model receives only existing event/evidence JSON. It may return ingredient, state, action, and checkpoint claims with evidence IDs, exact quotes, and `observed`/`narrated`/`inferred`/`uncertain` provenance. Local validation resolves IDs, rejects missing source quotes, derives action timestamps from supplied references, checks numeric quantities against narration, requires evidence for dependencies and parallel cues, and rejects visually inferred taste or safety checkpoints.
-
-`ExtractionResult.draft` is a `DraftRecipe`, never a `ValidatedRecipe`. It contains shared `Ingredient` and `CookingAction` models, `ActionDetail` technique/gesture evidence, `CookSyncCheckpoint` values, provenance annotations, original speech and word events, visual events, retrieval attempts/lineage, unresolved gaps and clarification candidates. A proposed title absent from the exact quote has `name_is_inferred=True` and an unresolved review note. A checkpoint records expected start/result state IDs, permitted next action IDs, observability and confirmation need. Example: “Stir onion then add milk when brown” can yield a stir action, a brown-onion state, and a conditional add-milk action if the quote and references are supplied. A taste condition is unobservable and requires user confirmation.
-
-`ExtractionConfig` defaults to `max_invocations=2`, `max_structured_output_failures=1`, `max_input_chars=40000`, `max_total_tokens=6000`, and `max_output_tokens=1200`. Strands enforces turn and structured-output limits and reports usage; SDK total-token limits are soft at a model-turn boundary, so reported overuse causes `ExtractionBudgetError`. Successful outputs are cached under evidence/model/prompt/schema/limits identity. `ExtractionResponseError` covers malformed, missing, conflicting or invented evidence and invalid references. `ExtractionAccessBlockedError` surfaces `ValidationException: Operation not allowed`; `ExtractionError` covers other service failures. All outputs support Pydantic JSON serialization. This module has no HTTP endpoint or live AWS verification.
-
+The selected production interface is ExtractionService.extract(outcome: ProcessingOutcome) -> ExtractionOutcome. It consumes already collected transcript, vision, RecipeAlign and retrieval data. It creates evidence-linked draft claims, validates cited IDs and source quotes locally, preserves uncertainty and returns a draft status. It does not call vision, publish recipes, or grant sharing access. A model_provider injection seam supports a future explicitly configured provider while keeping the default Bedrock configuration and Strands Agent. Provider changes are a separate task. Bedrock access remains blocked live, and automated tests use mocked responses.
 
 ### `app.processing.graph`
 

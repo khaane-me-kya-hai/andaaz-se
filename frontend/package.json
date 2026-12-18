@@ -5,7 +5,9 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "typecheck": "next typegen && tsc --noEmit --incremental false",
+    "test": "tsc -p tests/tsconfig.json && node node_modules/.cache/andaaz-tests/tests/frontend.test.js"
   },
   "dependencies": {
     "next": "^16.5.3",

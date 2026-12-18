@@ -1,0 +1,156 @@
+"""Private cookbook, Recipe Studio, and reviewed publication endpoints."""
+
+from fastapi import APIRouter
+
+from app.api.auth import Authenticated
+from app.api.contracts import (
+    AnswerRequest, ApiId, ApplyRequest, ApprovalReceipt, ApprovePublicationRequest, CookingAction,
+    CookingInstructions, DraftRevisionResponse, EvidenceItem, PublishedSummary, PublishRequest,
+    RecipeSummary, ReviewRequest, draft_response, private_response,
+)
+from app.api.errors import PRIVATE_ERRORS, PrivateRoute
+from app.api.recipes import RecipeAccess, recipe_access
+from app.api.workflow import Pipeline
+from app.processing.clarification import ClarificationCase
+from app.processing.graph import CookGraphDocument, ProceduralCookGraph
+from app.processing.graph.contracts import ClaimNode, EvidenceNode
+from app.processing.verification import TacitVerifyResult
+from app.storage.drafts import DynamoClarificationRepository
+
+router = APIRouter(prefix="/recipes", tags=["recipes"], route_class=PrivateRoute, responses=PRIVATE_ERRORS)
+
+
+@router.get("", response_model=list[RecipeSummary])
+def list_recipes(actor: Authenticated, pipeline: Pipeline):
+    drafts = DynamoClarificationRepository(pipeline.owner(actor.id))
+    accessible = {meta.draft_id: RecipeAccess(drafts, actor, meta) for meta in drafts.list_recipes()}
+    for recipe_id, owner_id in actor.reviewer_grants.items():
+        if recipe_id not in accessible:
+            granted = DynamoClarificationRepository(pipeline.owner(owner_id))
+            meta = granted.get_metadata(recipe_id)
+            if meta is not None:
+                accessible[recipe_id] = RecipeAccess(granted, actor, meta)
+    return [
+        RecipeSummary.from_record(
+            access.meta, actor.id, access.publication().get_published(access.meta.draft_id, actor_id=actor.id),
+        )
+        for access in sorted(accessible.values(), key=lambda item: item.meta.draft_id)
+    ]
+
+
+@router.get("/{recipe_id}/draft", response_model=DraftRevisionResponse)
+def get_draft(recipe_id: ApiId, actor: Authenticated, pipeline: Pipeline, revision_id: ApiId | None = None):
+    access = recipe_access(pipeline, actor, recipe_id)
+    revision = access.drafts.get_revision(recipe_id, revision_id or access.meta.current_revision_id)
+    if revision is None:
+        raise KeyError("Draft revision not found")
+    return draft_response(revision)
+
+
+@router.get("/{recipe_id}/validation", response_model=TacitVerifyResult)
+def get_validation(recipe_id: ApiId, actor: Authenticated, pipeline: Pipeline, revision_id: ApiId | None = None):
+    access = recipe_access(pipeline, actor, recipe_id)
+    result = access.drafts.get_validation(recipe_id, revision_id or access.meta.current_revision_id)
+    if result is None:
+        raise KeyError("Validation report not found")
+    return private_response(result)
+
+
+@router.get("/{recipe_id}/clarifications", response_model=list[ClarificationCase])
+def list_clarifications(recipe_id: ApiId, actor: Authenticated, pipeline: Pipeline, pending_only: bool = True):
+    access = recipe_access(pipeline, actor, recipe_id)
+    cases = access.drafts.pending_requests(recipe_id) if pending_only else access.drafts.list_cases(recipe_id)
+    return private_response(cases)
+
+
+@router.post("/{recipe_id}/revisions/{revision_id}/clarifications/{case_id}/answer", response_model=ClarificationCase)
+def submit_answer(
+    recipe_id: ApiId, revision_id: ApiId, case_id: ApiId, request: AnswerRequest, actor: Authenticated, pipeline: Pipeline,
+):
+    service = recipe_access(pipeline, actor, recipe_id).clarification()
+    return private_response(service.submit_answer(
+        recipe_id, revision_id, case_id, actor_id=actor.id, answer=request.answer, reason=request.reason,
+    ))
+
+
+@router.post("/{recipe_id}/revisions/{revision_id}/clarifications/{case_id}/review", response_model=ClarificationCase)
+def review_answer(
+    recipe_id: ApiId, revision_id: ApiId, case_id: ApiId, request: ReviewRequest, actor: Authenticated, pipeline: Pipeline,
+):
+    service = recipe_access(pipeline, actor, recipe_id).clarification()
+    return private_response(service.review_answer(
+        recipe_id, revision_id, case_id, actor_id=actor.id, approved=request.approved, reason=request.reason,
+    ))
+
+
+@router.post("/{recipe_id}/revisions/{revision_id}/corrections", response_model=DraftRevisionResponse)
+def apply_corrections(
+    recipe_id: ApiId, revision_id: ApiId, request: ApplyRequest, actor: Authenticated, pipeline: Pipeline,
+):
+    service = recipe_access(pipeline, actor, recipe_id).clarification()
+    return draft_response(service.apply_approved(recipe_id, revision_id, request.case_ids, actor_id=actor.id))
+
+
+@router.get("/{recipe_id}/published", response_model=PublishedSummary)
+def get_published(recipe_id: ApiId, actor: Authenticated, pipeline: Pipeline):
+    return PublishedSummary.from_record(recipe_access(pipeline, actor, recipe_id).published())
+
+
+def _graph(access: RecipeAccess, revision_id: str | None) -> tuple[str, CookGraphDocument]:
+    revision_id = revision_id or access.published().revision_id
+    graph = access.drafts.get_graph(access.meta.draft_id, revision_id)
+    if graph is None:
+        raise KeyError("CookGraph revision not found")
+    return revision_id, graph
+
+
+@router.get("/{recipe_id}/graph", response_model=CookGraphDocument)
+def get_graph(recipe_id: ApiId, actor: Authenticated, pipeline: Pipeline, revision_id: ApiId | None = None):
+    return private_response(_graph(recipe_access(pipeline, actor, recipe_id), revision_id)[1])
+
+
+@router.get("/{recipe_id}/evidence", response_model=list[EvidenceItem])
+def get_evidence(recipe_id: ApiId, actor: Authenticated, pipeline: Pipeline, revision_id: ApiId | None = None):
+    _, document = _graph(recipe_access(pipeline, actor, recipe_id), revision_id)
+    return [
+        EvidenceItem(reference=private_response(node.reference), has_media=node.reference.uri is not None)
+        for node in document.nodes if isinstance(node, EvidenceNode)
+    ]
+
+
+@router.get("/{recipe_id}/instructions", response_model=CookingInstructions)
+def get_instructions(recipe_id: ApiId, actor: Authenticated, pipeline: Pipeline):
+    revision_id, document = _graph(recipe_access(pipeline, actor, recipe_id), None)
+    graph = ProceduralCookGraph(document)
+    claims = [node.claim for node in document.nodes if isinstance(node, ClaimNode) and node.claim.kind == "action"]
+    claims.sort(key=lambda claim: (claim.start_seconds is None, claim.start_seconds or 0, claim.id))
+    return private_response(CookingInstructions(
+        revision_id=revision_id, entry_action_ids=[claim.id for claim in graph.entry_actions()],
+        actions=[
+            CookingAction(
+                claim=claim, prerequisites=graph.prerequisites(claim.id),
+                checkpoint_ids=[item.id for item in graph.checkpoints(claim.id)],
+                parallel_action_ids=[item.id for item in graph.parallel_actions(claim.id)],
+                transitions=graph.permitted_transitions(claim.id),
+            )
+            for claim in claims
+        ],
+    ))
+
+
+@router.post("/{recipe_id}/revisions/{revision_id}/publication-approval", response_model=ApprovalReceipt)
+def approve_publication(
+    recipe_id: ApiId, revision_id: ApiId, request: ApprovePublicationRequest, actor: Authenticated, pipeline: Pipeline,
+):
+    service = recipe_access(pipeline, actor, recipe_id).publication()
+    return ApprovalReceipt.from_record(service.approve(
+        recipe_id, revision_id, actor_id=actor.id, title=request.title, source_utensils=tuple(request.source_utensils),
+    ))
+
+
+@router.post("/{recipe_id}/revisions/{revision_id}/publish", response_model=PublishedSummary)
+def publish_recipe(
+    recipe_id: ApiId, revision_id: ApiId, request: PublishRequest, actor: Authenticated, pipeline: Pipeline,
+):
+    service = recipe_access(pipeline, actor, recipe_id).publication()
+    return PublishedSummary.from_record(service.publish(recipe_id, revision_id, request.approval_id, actor_id=actor.id))

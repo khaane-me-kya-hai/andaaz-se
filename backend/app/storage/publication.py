@@ -1,263 +1,261 @@
-"""Explicit owner approval and private publication of immutable recipe versions."""
+"""Explicit publication into the owner's private family cookbook."""
 
-from __future__ import annotations
-
-import hashlib
+from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Callable
+from typing import Literal
 
-from pydantic import AwareDatetime
+from pydantic import AwareDatetime, Field
 
-from app.processing.clarification.models import ClarificationSession, RecipeRevision
-from app.processing.verification import verify_draft
-from app.schemas import ContractId, ContractModel, RecipeValidationStatus
-from app.processing.graph import build_cookgraph
-from app.storage.artifacts import ArtifactReference, OwnerStorage, json_bytes, token
+from app.processing.clarification import ClarificationLifecycle as CaseStatus, DraftRevision, UnknownAnswer
+from app.processing.clarification.contracts import Wording
+from app.processing.graph import ProceduralCookGraph, build_cookgraph
+from app.processing.graph.contracts import stable_id
+from app.processing.translation import matches_source
+from app.processing.verification import TacitVerifyStatus, validate_cookgraph
+from app.schemas import ContractId, ContractModel, ValidationSeverity
+from app.schemas.calibration import CalibrationBasis, SourceBinding, SourceSelection
+from app.storage.artifacts import ArtifactReference, token
+from app.storage.calibrations import CalibrationRepository
+from app.storage.drafts import DynamoClarificationRepository, RecipeDraftMetadata, RevisionMetadata
 from app.storage.dynamodb import PersistenceConflict, PersistenceError
 
-from .recipes import DynamoRecipeRepository, StoredRecipeRevision
+PublicationOperation = Literal["read", "approve", "publish"]
+PublicationAuthorization = Callable[[str, str, PublicationOperation], bool]
 
 
-class PublicationNotReady(RuntimeError):
-    """The exact recipe revision is not eligible for private publication."""
+class PublicationNotReady(ValueError):
+    """The persisted revision does not meet private publication requirements."""
 
 
-class RecipePublicationApproval(ContractModel):
+class PublicationApproval(ContractModel):
     id: ContractId
-    recipe_id: ContractId
+    draft_id: ContractId
     revision_id: ContractId
-    owner_id: ContractId
+    draft_version: int
+    graph_sha256: ContractId
+    validation_sha256: ContractId
+    title: Wording
     approved_by: ContractId
     approved_at: AwareDatetime
-    revision_sha256: str
-    graph_sha256: str
-    validation_sha256: str
+    source_utensils: list[SourceBinding] = Field(default_factory=list)
 
 
-class PublishedRecipe(ContractModel):
+class PublishedRecipeMetadata(ContractModel):
     id: ContractId
-    recipe_id: ContractId
+    draft_id: ContractId
     revision_id: ContractId
     source_video_id: ContractId
     owner_id: ContractId
-    title: str
-    visibility: str = "private"
-    revision_artifact: ArtifactReference
+    title: Wording
+    visibility: Literal["private"] = "private"
+    graph_id: ContractId
+    graph_artifact: ArtifactReference
+    validation_artifact: ArtifactReference
     approval_id: ContractId
     approved_by: ContractId
     approved_at: AwareDatetime
     published_by: ContractId
     published_at: AwareDatetime
+    source_utensils: list[SourceBinding] = Field(default_factory=list)
 
 
 class RecipePublicationService:
-    """Private publication workflow, separate from sharing consent and access APIs."""
+    """Only trusted actor IDs may be passed after future API authentication."""
 
     def __init__(
-        self, recipes: DynamoRecipeRepository, *,
+        self, drafts: DynamoClarificationRepository, *, authorize: PublicationAuthorization,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ) -> None:
-        self.recipes = recipes
-        self.owner: OwnerStorage = recipes.owner
-        self.table = self.owner.table
+        self.drafts = drafts
+        self._owner = drafts.owner
+        self._authorize = authorize
         self._clock = clock
 
-    @staticmethod
-    def _approval_key(recipe_id: str, approval_id: str) -> str:
-        return f"APPROVAL#{token(recipe_id)}#{token(approval_id)}"
+    def _access(self, actor: str, draft: str, operation: PublicationOperation) -> None:
+        if not actor or actor.strip() != actor or not self._authorize(actor, draft, operation):
+            raise PermissionError("The actor is not authorized for the requested recipe operation")
 
-    @staticmethod
-    def _history_key(recipe_id: str, revision_id: str) -> str:
-        return f"PUBLICATION#{token(recipe_id)}#{token(revision_id)}"
+    def _current(self, draft_id: str, revision_id: str) -> RecipeDraftMetadata:
+        head = self.drafts.get_metadata(draft_id)
+        if head is None or head.current_revision_id != revision_id:
+            raise PublicationNotReady("Only the current persisted draft revision can be approved or published")
+        return head
 
-    @staticmethod
-    def _published_key(recipe_id: str) -> str:
-        return f"PUBLISHED#{token(recipe_id)}"
+    def _guard(self, head: RecipeDraftMetadata) -> dict:
+        return self._owner.table.check(
+            self._owner.pk, self.drafts.head_key(head.draft_id),
+            "write_version = :version AND current_revision_id = :revision",
+            {":version": head.version, ":revision": head.current_revision_id},
+        )
 
-    def _session(self, recipe_id: str, owner_id: str) -> ClarificationSession:
-        self.owner.require_owner(owner_id)
-        session = self.recipes.get(recipe_id)
-        if session is None:
-            raise PublicationNotReady("The recipe has no persisted clarification and revision record")
-        return session
-
-    def _eligible(self, recipe_id: str, owner_id: str) -> tuple[ClarificationSession, RecipeRevision, StoredRecipeRevision]:
-        session = self._session(recipe_id, owner_id)
-        revision = next((item for item in session.revisions if item.revision_id == session.current_revision_id), None)
-        stored_pair = self.recipes._load_revision(recipe_id, session.current_revision_id)
-        if revision is None or stored_pair is None:
-            raise PublicationNotReady("The current immutable recipe revision is missing")
-        stored, durable_revision = stored_pair
-        if revision != durable_revision:
-            raise PersistenceError("The loaded recipe revision differs from its immutable artifact")
-        verification = revision.verification
+    def _eligible(self, head: RecipeDraftMetadata) -> tuple[RevisionMetadata, DraftRevision]:
+        bundle = self.drafts.get_revision_bundle(head.draft_id, head.current_revision_id)
+        if bundle is None:
+            raise PublicationNotReady("The draft revision has no committed artifacts")
+        meta, revision = bundle
+        validation = revision.validation
         if (
-            revision.draft.source_video_id != session.source_video_id
-            or revision.graph.source_video_id != session.source_video_id
-            or revision.graph.draft_recipe_id != revision.draft.id
-            or verification.source_video_id != session.source_video_id
-            or verification.draft_recipe_id != revision.draft.id
-            or verification.graph_id != revision.graph.graph.id
-            or verification.status != RecipeValidationStatus.VALIDATED
-            or not revision.graph.is_valid
-            or any(item.question.classification.value == "essential" and item.status.value == "pending"
-                   for item in session.items)
+            revision.graph.source_video_id != head.source_video_id or revision.graph.id != validation.graph_id
+            or validation.source_video_id != head.source_video_id or validation.status != TacitVerifyStatus.PASSED
+            or validation.clarification_requests or validation.processing_failures
+            or any(issue.severity == ValidationSeverity.ERROR or issue.requires_human_clarification for issue in validation.issues)
         ):
-            raise PublicationNotReady("The current revision has unresolved essential validation or clarification issues")
-        rebuilt = build_cookgraph(revision.draft)
-        revalidated = verify_draft(revision.draft, rebuilt)
-        if rebuilt != revision.graph or revalidated != verification:
-            raise PublicationNotReady("The stored graph or validation does not match a fresh deterministic check")
-        return session, revision, stored
+            raise PublicationNotReady("The exact revision needs successful validation and resolved blocking issues")
+
+        rebuilt = build_cookgraph(revision.extraction).document
+        if rebuilt != revision.graph or validate_cookgraph(ProceduralCookGraph(revision.graph)) != validation:
+            raise PublicationNotReady("Stored validation does not match the current graph and extraction")
+        cases = {case.id: case for case in self.drafts.list_cases(head.draft_id)}
+        if any(case.revision_id == revision.id and case.status in {CaseStatus.PENDING, CaseStatus.ANSWERED, CaseStatus.APPROVED}
+               for case in cases.values()):
+            raise PublicationNotReady("Current clarification or approved corrections remain pending")
+        for correction in revision.corrections:
+            case = cases.get(correction.case_id)
+            if (
+                case is None or case.applied_revision_id != revision.id or case.status != CaseStatus.APPLIED
+                or case.submission is None or isinstance(case.submission.answer, UnknownAnswer)
+                or case.submission.id != correction.answer_id or case.review is None or not case.review.approved
+                or case.submission.expert_id != correction.expert_id or case.review.reviewer_id != correction.reviewer_id
+            ):
+                raise PublicationNotReady("The corrected revision lacks applied approval provenance")
+        return meta, revision
+
+    def _source_snapshots(
+        self, revision: DraftRevision, selections: tuple[SourceSelection, ...],
+    ) -> tuple[list[SourceBinding], list[dict]]:
+        claims = {claim.id: claim for claim in revision.extraction.claims}
+        linked = {edge.target.removeprefix("claim:") for edge in revision.graph.edges if edge.relation == "has_quantity"}
+        if len(selections) > 50 or len({item.claim_id for item in selections}) != len(selections):
+            raise PublicationNotReady("Select at most one source utensil per quantity, up to 50")
+        repository = CalibrationRepository(self._owner)
+        bindings = []
+        guards = {}
+        for selection in sorted(selections, key=lambda item: item.claim_id):
+            item = repository.current(selection.utensil_id, selection.version)
+            if (selection.claim_id not in linked or not item.confirmed
+                    or not matches_source(claims[selection.claim_id], item)):
+                raise PublicationNotReady("A source utensil must have a confirmed calibration and match the quantity wording")
+            bindings.append(SourceBinding(
+                claim_id=selection.claim_id, calibration=CalibrationBasis.from_confirmed(item, self._owner.owner_id),
+            ))
+            guards[item.id] = repository.guard(item)
+        return bindings, list(guards.values())
+
+    @staticmethod
+    def _approval_key(draft: str, key: str) -> str:
+        return f"APPROVAL#{token(draft)}#{token(key)}"
+
+    @staticmethod
+    def _history_key(draft: str, revision: str) -> str:
+        return f"PUBLICATION#{token(draft)}#{token(revision)}"
+
+    @staticmethod
+    def _published_key(draft: str) -> str:
+        return f"PUBLISHED#{token(draft)}"
 
     def approve(
-        self, recipe_id: str, revision_id: str, *, owner_id: str, actor_id: str,
-    ) -> RecipePublicationApproval:
-        self.owner.require_owner(owner_id)
-        if actor_id != owner_id:
-            raise PermissionError("Only the authenticated owner can approve private publication")
-        session, revision, stored = self._eligible(recipe_id, owner_id)
-        if revision.revision_id != revision_id:
-            raise PublicationNotReady("Approval must target the current persisted recipe revision")
-        identity = [recipe_id, revision_id, session.workflow_version, self.owner.owner_token,
-                    stored.artifact.sha256, stored.graph_sha256, stored.validation_sha256]
-        approval_id = "approval-" + hashlib.sha256(json_bytes(identity)).hexdigest()[:32]
-        key = self._approval_key(recipe_id, approval_id)
-        existing = self.table.get(self.owner.pk, key)
-        if existing:
-            return RecipePublicationApproval.model_validate_json(existing["approval"])
-        now = self._clock()
-        if now.utcoffset() is None:
-            raise ValueError("Approval timestamp must be timezone-aware")
-        approval = RecipePublicationApproval(
-            id=approval_id, recipe_id=recipe_id, revision_id=revision_id,
-            owner_id=owner_id, approved_by=actor_id, approved_at=now,
-            revision_sha256=stored.artifact.sha256,
-            graph_sha256=stored.graph_sha256, validation_sha256=stored.validation_sha256,
+        self, draft_id: str, revision_id: str, *, actor_id: str, title: str,
+        source_utensils: tuple[SourceSelection, ...] = (),
+    ) -> PublicationApproval:
+        self._access(actor_id, draft_id, "approve")
+        head = self._current(draft_id, revision_id)
+        meta, revision = self._eligible(head)
+        bindings, calibration_guards = self._source_snapshots(revision, source_utensils) if source_utensils else ([], [])
+        identity = [draft_id, revision_id, head.version, actor_id, title.strip()]
+        if bindings:
+            identity.append([item.model_dump(mode="json") for item in bindings])
+        approval = PublicationApproval(
+            id=stable_id("publication-approval-v1", identity),
+            draft_id=draft_id, revision_id=revision_id, draft_version=head.version, graph_sha256=meta.graph.sha256,
+            validation_sha256=meta.validation.sha256, title=title, approved_by=actor_id, approved_at=self._clock(),
+            source_utensils=bindings,
         )
-        head_key = self.recipes.head_key(recipe_id)
-        head_item = self.table.get(self.owner.pk, head_key)
-        if head_item is None:
-            raise PublicationNotReady("The recipe current revision pointer is missing")
+        table = self._owner.table
+        key = self._approval_key(draft_id, approval.id)
         try:
-            self.table.commit(
-                self.table.check(
-                    self.owner.pk, head_key,
-                    "write_version = :version AND current_revision_id = :revision",
-                    {":version": head_item["write_version"], ":revision": revision_id},
-                ),
-                self.table.put({
-                    "PK": self.owner.pk, "SK": key, "approval_id": approval_id,
-                    "recipe_id": recipe_id, "revision_id": revision_id,
-                    "approval": approval.model_dump_json(),
-                }),
-            )
+            table.commit(self._guard(head), *calibration_guards, table.put({
+                "PK": self._owner.pk, "SK": key, "approval_id": approval.id, "approval": approval.model_dump_json(),
+            }))
         except PersistenceConflict:
-            current = self.table.get(self.owner.pk, key)
-            if current:
-                return RecipePublicationApproval.model_validate_json(current["approval"])
-            raise PublicationNotReady("The recipe revision changed during owner approval") from None
-        except PersistenceError:
-            current = self.table.get(self.owner.pk, key)
-            if current:
-                return RecipePublicationApproval.model_validate_json(current["approval"])
-            raise
+            if self._current(draft_id, revision_id) != head:
+                raise PublicationNotReady("The draft changed while approval was being recorded") from None
+            stored = table.get(self._owner.pk, key)
+            if stored is None:
+                raise
+            return PublicationApproval.model_validate_json(stored["approval"])
         return approval
 
+    def _published(self, draft: str, revision: str | None = None) -> PublishedRecipeMetadata | None:
+        key = self._history_key(draft, revision) if revision else self._published_key(draft)
+        item = self._owner.table.get(self._owner.pk, key)
+        return PublishedRecipeMetadata.model_validate_json(item["publication"]) if item else None
+
     def publish(
-        self, recipe_id: str, revision_id: str, approval_id: str, *,
-        owner_id: str, actor_id: str, title: str,
-    ) -> PublishedRecipe:
-        self.owner.require_owner(owner_id)
-        if actor_id != owner_id:
-            raise PermissionError("Only the authenticated owner can publish to the private cookbook")
-        if not title.strip() or len(title) > 200:
-            raise ValueError("A recipe title of 1 to 200 characters is required")
-        publication_key = self._history_key(recipe_id, revision_id)
-        existing = self.table.get(self.owner.pk, publication_key)
+        self, draft_id: str, revision_id: str, approval_id: str, *, actor_id: str,
+    ) -> PublishedRecipeMetadata:
+        self._access(actor_id, draft_id, "publish")
+        existing = self._published(draft_id, revision_id)
         if existing:
-            receipt = PublishedRecipe.model_validate_json(existing["publication"])
-            if receipt.approval_id != approval_id:
-                raise PublicationNotReady("This recipe revision already has a different publication approval")
-            return receipt
-        session, revision, stored = self._eligible(recipe_id, owner_id)
-        if revision.revision_id != revision_id:
-            raise PublicationNotReady("Only the current validated recipe revision can be published")
-        approval_item = self.table.get(self.owner.pk, self._approval_key(recipe_id, approval_id))
-        if approval_item is None:
-            raise PublicationNotReady("Explicit owner approval for this revision is required")
-        approval = RecipePublicationApproval.model_validate_json(approval_item["approval"])
+            if existing.approval_id != approval_id:
+                raise PublicationNotReady("This revision was already published with a different approval")
+            return existing
+
+        head = self._current(draft_id, revision_id)
+        table = self._owner.table
+        key = self._approval_key(draft_id, approval_id)
+        item = table.get(self._owner.pk, key)
+        if not item:
+            raise PublicationNotReady("An explicit revision-bound publication approval is required")
+        approval = PublicationApproval.model_validate_json(item["approval"])
+        meta, _ = self._eligible(head)
         if (
-            approval.id != approval_id or approval.recipe_id != recipe_id
-            or approval.revision_id != revision_id or approval.owner_id != owner_id
-            or approval.revision_sha256 != stored.artifact.sha256
-            or approval.graph_sha256 != stored.graph_sha256
-            or approval.validation_sha256 != stored.validation_sha256
+            approval.id != approval_id or approval.draft_id != draft_id or approval.revision_id != revision_id
+            or approval.draft_version != head.version or approval.graph_sha256 != meta.graph.sha256
+            or approval.validation_sha256 != meta.validation.sha256
         ):
-            raise PublicationNotReady("Owner approval is stale or bound to a different draft, graph, or validation")
-        published_at = self._clock()
-        if published_at.utcoffset() is None or published_at < approval.approved_at:
-            raise ValueError("Publication timestamp must be timezone-aware and after owner approval")
-        receipt = PublishedRecipe(
-            id="published-" + hashlib.sha256(json_bytes([recipe_id, revision_id])).hexdigest()[:32],
-            recipe_id=recipe_id, revision_id=revision_id, source_video_id=session.source_video_id,
-            owner_id=owner_id, title=title.strip(), visibility="private", revision_artifact=stored.artifact,
+            raise PublicationNotReady("The publication approval targets a stale or different validation snapshot")
+        when = self._clock()
+        if when.utcoffset() is None or when < approval.approved_at:
+            raise ValueError("Publication must have a timezone-aware time at or after approval")
+        published = PublishedRecipeMetadata(
+            id=stable_id("published-recipe-v1", [draft_id, revision_id]), draft_id=draft_id, revision_id=revision_id,
+            source_video_id=head.source_video_id, owner_id=head.owner_id, title=approval.title,
+            graph_id=meta.graph_id, graph_artifact=meta.graph, validation_artifact=meta.validation,
             approval_id=approval.id, approved_by=approval.approved_by, approved_at=approval.approved_at,
-            published_by=actor_id, published_at=published_at,
+            published_by=actor_id, published_at=when,
+            source_utensils=approval.source_utensils,
         )
-        head_key = self.recipes.head_key(recipe_id)
-        head_item = self.table.get(self.owner.pk, head_key)
-        if head_item is None:
-            raise PublicationNotReady("The recipe current revision pointer is missing")
-        current_pointer = self.table.get(self.owner.pk, self._published_key(recipe_id))
-        pointer_version = int(current_pointer["write_version"]) if current_pointer else 0
-        pointer = {
-            "PK": self.owner.pk, "SK": self._published_key(recipe_id),
-            "write_version": pointer_version + 1, "recipe_id": recipe_id,
-            "revision_id": revision_id, "publication": receipt.model_dump_json(),
-        }
-        history = {
-            "PK": self.owner.pk, "SK": publication_key,
-            "recipe_id": recipe_id, "revision_id": revision_id,
-            "publication": receipt.model_dump_json(),
-        }
-        pointer_condition = "attribute_not_exists(PK)" if pointer_version == 0 else "write_version = :previous"
-        pointer_values = None if pointer_version == 0 else {":previous": pointer_version}
+        value = {"PK": self._owner.pk, "publication": published.model_dump_json(), "revision_id": revision_id}
         try:
-            self.table.commit(
-                self.table.check(
-                    self.owner.pk, head_key,
-                    "write_version = :version AND current_revision_id = :revision",
-                    {":version": head_item["write_version"], ":revision": revision_id},
-                ),
-                self.table.check(
-                    self.owner.pk, self._approval_key(recipe_id, approval_id),
-                    "approval_id = :approval AND revision_id = :revision",
-                    {":approval": approval_id, ":revision": revision_id},
-                ),
-                self.table.put(history),
-                self.table.put(pointer, pointer_condition, pointer_values),
+            table.commit(
+                self._guard(head),
+                table.check(self._owner.pk, key, "approval_id = :approval", {":approval": approval.id}),
+                table.put({**value, "SK": self._history_key(draft_id, revision_id)}),
+                table.put({**value, "SK": self._published_key(draft_id)}, condition=None),
             )
         except PersistenceConflict:
-            published = self.table.get(self.owner.pk, publication_key)
-            if published:
-                recovered = PublishedRecipe.model_validate_json(published["publication"])
-                if recovered.approval_id == approval_id:
-                    return recovered
-            raise PublicationNotReady("The recipe or approval changed before private publication committed") from None
-        except PersistenceError:
-            published = self.table.get(self.owner.pk, publication_key)
-            if published:
-                recovered = PublishedRecipe.model_validate_json(published["publication"])
-                if recovered.approval_id == approval_id:
-                    return recovered
-            raise
-        return receipt
+            existing = self._published(draft_id, revision_id)
+            if existing and existing.approval_id == approval_id:
+                return existing
+            raise PublicationNotReady("The draft or approval changed before private publication committed") from None
+        return published
 
     def get_published(
-        self, recipe_id: str, *, owner_id: str, revision_id: str | None = None,
-    ) -> PublishedRecipe | None:
-        self.owner.require_owner(owner_id)
-        key = self._history_key(recipe_id, revision_id) if revision_id else self._published_key(recipe_id)
-        item = self.table.get(self.owner.pk, key)
-        return PublishedRecipe.model_validate_json(item["publication"]) if item else None
+        self, draft_id: str, *, actor_id: str, revision_id: str | None = None,
+    ) -> PublishedRecipeMetadata | None:
+        self._access(actor_id, draft_id, "read")
+        return self._published(draft_id, revision_id)
+
+    def get_published_revision(self, draft_id: str, *, actor_id: str) -> DraftRevision | None:
+        publication = self.get_published(draft_id, actor_id=actor_id)
+        if publication is None:
+            return None
+        revision = self.drafts.get_revision(draft_id, publication.revision_id)
+        if revision is None:
+            raise PersistenceError("The published recipe's committed revision is missing")
+        return revision
+
+    def list_authorized_recipes(self, *, actor_id: str) -> list[RecipeDraftMetadata]:
+        if not actor_id or actor_id.strip() != actor_id:
+            raise PermissionError("A trusted actor ID is required")
+        return [item for item in self.drafts.list_recipes() if self._authorize(actor_id, item.draft_id, "read")]

@@ -7,6 +7,7 @@ import json
 import math
 from pathlib import Path
 from typing import Sequence
+from uuid import uuid4
 
 import cv2
 import numpy as np
@@ -168,7 +169,7 @@ def _sample(
             excluded_timestamps=excluded_times,
             excluded_frame_ids=exclude_frame_ids,
             output_dir=Path(output_dir).expanduser().resolve(),
-        )
+        )[:32]
         + ".json"
     )
     cached = _read_cached_result(cache_file, source_video_id=source_video_id)
@@ -272,9 +273,17 @@ def _sample(
             window_end=window_end,
         )
 
-    temporary_cache = cache_file.with_suffix(".tmp")
-    temporary_cache.write_text(result.model_dump_json(), encoding="utf-8")
-    temporary_cache.replace(cache_file)
+    temporary_cache = cache_file.with_name(f"{cache_file.stem}.{uuid4().hex[:6]}.tmp")
+    try:
+        cache_root.mkdir(parents=True, exist_ok=True)
+        temporary_cache.write_text(result.model_dump_json(), encoding="utf-8")
+        temporary_cache.replace(cache_file)
+    except OSError:
+        # Sampling is useful even when a cache location is transient or read-only.
+        # A cache write must never turn successfully decoded frames into a job failure.
+        pass
+    finally:
+        temporary_cache.unlink(missing_ok=True)
     return result
 
 

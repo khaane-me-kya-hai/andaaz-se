@@ -1,0 +1,86 @@
+# Private cookbook API
+
+The HTTP routes are under `/api`. FastAPI serves the typed contract at `/openapi.json` and the explorer at `/docs`. `GET /api/health` is public. The media, jobs, and recipes routes require `Authorization: Bearer <opaque-token>`.
+
+## Identity and configuration
+
+Set `API_TOKEN_HASHES` to a JSON object mapping server-assigned identity IDs to lowercase SHA-256 digests of unique random bearer tokens. Generate each token with at least 32 random bytes, deliver it privately to the authorized person, and put only its hash in the server configuration. An empty registry denies authenticated access in every environment. Use HTTPS for network traffic. Keep credentials out of `NEXT_PUBLIC_*` variables, URLs, logs, and source control.
+
+The signed-in owner can access their uploads and jobs, read and manage their drafts, serve as the family expert, and approve and publish eligible revisions. To grant a collaborator expert and reviewer access to one recipe, configure `API_REVIEWER_GRANTS` as `{"expert-id":{"<recipe-id>":"owner-id"}}`. This enables reading the recipe and its private evidence, answering its questions, and reviewing answers. Applying edits and publication approval and publication remain owner operations. The grant does not expose the owner's job list or unrelated media. Reviewer grants and token rotations are managed in server configuration. The API never derives ownership from a request body, header claim, or S3 key supplied by the browser.
+
+Use the existing AWS settings from [PERSISTENCE.md](PERSISTENCE.md). For a browser client, use a same-origin proxy for FastAPI and allow the app's origin for S3 POST and GET in the existing bucket's CORS settings. Send the API bearer token only to FastAPI. The signature embedded in an S3 URL or POST is sufficient for S3.
+
+## Routes
+
+| Method and path under `/api` | Contract |
+|---|---|
+| `POST /videos/upload-url` | `201` for a private, size-limited multipart S3 POST and an owned upload intent. |
+| `POST /videos/{source_video_id}/confirm` | No body required. Verifies the issued S3 object, seals and registers the original, and returns the queued job. Repeats return the existing job. |
+| `GET /jobs?limit=50` | Up to 100 owner job summaries, without stage history or processing artifacts. Pass the last job ID as `after` for the next page. |
+| `POST /jobs/{job_id}/start` | `202` with the current job. Optional `{"retry":true}` retries an explicitly retryable failure. |
+| `GET /jobs/{job_id}` | Status, progress, attempt, ordered stage history, failure information, and draft and extraction availability. |
+| `GET /jobs/{job_id}/extraction` | Latest extraction checkpoint, including partial claims or an explicit extraction failure. Owner access only. |
+| `GET /recipes` | Owned and explicitly granted recipe summaries with current revision IDs and private published summaries when available. |
+| `GET /recipes/{recipe_id}/draft` | Extraction, graph, validation, and correction provenance for the current draft or `?revision_id=...`. |
+| `GET /recipes/{recipe_id}/validation` | Structured TacitVerify report for the current draft or `?revision_id=...`. |
+| `GET /recipes/{recipe_id}/clarifications` | Pending cases. Use `?pending_only=false` for answers, reviews, and historical cases. |
+| `POST /recipes/{recipe_id}/revisions/{revision_id}/clarifications/{case_id}/answer` | Submit a typed expert answer with a reason. |
+| `POST /recipes/{recipe_id}/revisions/{revision_id}/clarifications/{case_id}/review` | Explicitly approve or reject a submitted answer. Rejection opens another pending case. |
+| `POST /recipes/{recipe_id}/revisions/{revision_id}/corrections` | Apply approved cases and return a new draft revision with revalidation. |
+| `GET /recipes/{recipe_id}/published` | Current private published recipe summary. Its revision is independent of later draft edits. |
+| `GET /recipes/{recipe_id}/instructions` | Published actions with original timestamped claims, prerequisites, checkpoint IDs, parallel actions, and state transitions. |
+| `GET /recipes/{recipe_id}/graph` | CookGraph for the published revision by default. An explicit `?revision_id=...` can select an authorized draft revision. |
+| `GET /recipes/{recipe_id}/evidence` | Timestamped references and media availability for the published revision or an explicit authorized revision. |
+| `POST /media/download-url` | Short-lived private S3 GET for a registered original or authorized recipe evidence. |
+| `POST /recipes/{recipe_id}/revisions/{revision_id}/publication-approval` | Explicit approval for the current eligible revision and title. |
+| `POST /recipes/{recipe_id}/revisions/{revision_id}/publish` | Publish privately using the exact revision's explicit approval ID. Repeating the same publication returns the committed receipt. |
+| `GET /utensils` · `POST /utensils` | List the authenticated cook's calibrations or create a personal utensil. |
+| `GET /utensils/{utensil_id}` · `PUT /utensils/{utensil_id}` · `DELETE /utensils/{utensil_id}?version=1` | Read, replace, or remove one owned mapping. Replacement and deletion require its current version. |
+| `POST /recipes/{recipe_id}/adapt-measurements` | Adapt the exact published revision for its owner or a cook with an existing recipe grant. |
+| `POST /cooking-sessions` | Start a private CookSync session on the exact current published revision. |
+| `GET /cooking-sessions/{session_id}` | Retrieve the authenticated cook's session and replayed procedural state. |
+| `POST /cooking-sessions/{session_id}/observations` | Record a manual observation, correction, or lifecycle event. |
+
+## CookSync manual sessions
+
+Start with `{"session_id":"<uuid>","recipe_id":"<recipe-id>","revision_id":"<published-revision>","target":null}`. Supply `{"utensil_id":"<uuid>","version":1}` as the target to pin a confirmed personal calibration. The cook can retry the same start with the same ID and parameters. The response includes the exact publication and revision, adapted measurements, active and available actions, blockers, branch conditions, ingredient states, checkpoint guidance, and original video evidence. A saved session remains on its original published revision. Reads also check current recipe access.
+
+Submit `{"event_id":"<uuid>","version":1,"observation":{"source":"manual_confirmation","value":{"kind":"start_action","action_id":"stir"}}}`. The returned action run ID is the start event ID. Repeating an identical event ID returns current state without applying it again. Use the latest session version for each new event. Stale updates and invalid transitions return `409`. Session history uses server timestamps and keeps each observation's source.
+
+| Observation kind | Fields in `value` |
+| --- | --- |
+| `start_action` | `action_id` |
+| `checkpoint` | `action_id`, `run_id`, `checkpoint_id` |
+| `complete_action` | `action_id`, `run_id`, and `transition_ids` with one explicitly confirmed outcome per applicable ingredient |
+| `ingredient_state` | `state_id` for an initially unknown ingredient |
+| `condition` | `condition_id` and `value` of `met`, `not_met`, or `unknown` |
+| `pause`, `resume`, `complete`, `abandon` | Lifecycle commands without additional fields |
+| `correct` | `event_id` to retract and a `reason`. Use observation source `manual_correction`. |
+
+Manual confirmations can attach an optional `evidence_id` from the pinned graph. Corrections retain their target in history and replay later observations, returning reasons for invalidated progress. Record corrected progress as a new observation. Finish requires completed active and required actions. Unselected conditional branches stay optional, with unknown conditions still visible. Closed sessions reject new changes. The API sanitizes evidence references and uses the existing short-lived original media endpoint with the pinned revision.
+
+## Andaaz Translator
+
+Create a calibration with `{"name":"Mum's katori","aliases":["Mum's katoris"],"capacity":"180","unit":"ml","method":"Measured in a marked jug","confirmed":true}`. Capacities use decimal strings in `ml` or `l`. The server supplies the ID, version, and confirmation time. A PUT accepts the same fields plus the current `version`. A successful DELETE returns `204`. Missing or other owners' mappings return `404`. An obsolete version returns `409`. Only a confirmed mapping can participate in a conversion.
+
+The owner can attach a source calibration when approving an eligible revision with `{"title":"Family onions","source_utensils":[{"claim_id":"qty","utensil_id":"<uuid>","version":1}]}`. Each selection must match the complete unit wording of a confirmed quantity against the calibration's name or an explicit alias. Approval freezes the selected capacity and provenance. Publication carries that snapshot, so a later change or deletion of the personal utensil preserves earlier recipe confirmations.
+
+Post `{"revision_id":"<published-revision>","target":{"utensil_id":"<cook-owned-uuid>","version":1}}` to adapt to the signed-in cook's confirmed utensil. Pass `"target":null` for standard metric units. The response returns the original text, original numeric bounds where confirmed, standard amount, optional personal amount, precision and rounding flags, calibration provenance, and evidence. It returns a reason when it cannot translate an expression or use the requested volume measure. A stale published revision returns `409`.
+
+Recipe grants allow the adaptation and referenced evidence. Each user manages only their own utensil registry. Other cooks see the source calibration details explicitly saved with the recipe approval.
+
+## Frontend sequence and examples
+
+1. Initialize upload with `{"filename":"cooking.mp4","content_type":"video/mp4","file_size_bytes":123456}`. The response contains `source_video_id`, `object_key`, `url`, `fields`, and `expires_in_seconds`. Send every returned field and the `file` field in a multipart POST directly to S3. The optional `sha256` is a declaration bound to S3 metadata. Size, MIME type, and source metadata are verified at confirmation. FFmpeg subsequently probes the media contents.
+2. Confirm using the source ID. Treat the returned `id` as the job ID. This workflow uses the source ID for the job and recipe IDs as well. Start it and poll the job detail endpoint. For example, an accepted job reports `"status":"running"`, `"stage":"preprocessing"`, `"attempt":1`, and `"stages":["queued","preprocessing"]`.
+3. Open the draft when `draft_available` is true. Show the current revision's validation and pending questions. An example answer is `{"answer":{"kind":"quantity","text":"1 cup"},"reason":"Confirmed by the family cook"}`. A review uses `{"approved":true,"reason":"Checked with the cook"}`. The owner submits `{"case_ids":["<approved-case>"]}` and reads the new revision ID and validation from the response. Use the latest revision for subsequent decisions.
+4. For a passing revision, the owner separately submits `{"title":"Family onion recipe"}` to approve it and `{"approval_id":"<returned-id>"}` to publish it. Use the returned private recipe summary and published instructions to render Recipe Overview.
+5. For playback, submit `{"source_video_id":"<id>"}` for an owned original or `{"recipe_id":"<id>"}` for a recipe's original. Add `"evidence_id":"<id>"` to select an existing evidence media object such as an audio track or frame. With a recipe ID, the default is the published revision. Pass `revision_id` to select an authorized draft or historical revision. The response has `url` and `expires_in_seconds` (up to 300). Use the evidence's start and end seconds in the player. Human evidence has no media URL.
+
+## Job lifecycle and errors
+
+- `queued` follows upload confirmation. A transactional claim moves it to `running`, progressing through preprocessing, transcription, parallel vision, alignment, optional bounded retrieval, extraction, and validation. FFmpeg and the existing AWS services run after the HTTP response in FastAPI `BackgroundTasks`. The process has one worker slot by default. `API_PROCESSING_SLOTS` adjusts the per-process cap. DynamoDB prevents multiple active claims of the same job across processes.
+- `awaiting_clarification` records the job's original handoff to the expert workflow. Use the current draft's validation to follow later clarification and revalidation. `completed` means the job durably created a draft that passed TacitVerify. Publication is always explicit.
+- `failed` provides `error_code`, `error_message`, and `retryable`. A retryable job allows one explicit retry and reuses successful durable evidence and extraction checkpoints when available. Partial evidence and failures are retained. Terminal outcomes can expose a blocked draft for inspection. The known Bedrock permission error remains a failure and blocks publication.
+- Job state, artifacts, and revisions survive process restart. A process that stops after claiming a job or before starting its in-process task can leave it in `running`. There is no automatic takeover or replay. An operator must verify the previous worker stopped before reconciling that job. Upload confirmation is also safe to repeat if a sealed copy exists and the job write did not finish.
+- Errors return `{"detail":"<message>"}`. Invalid input can return a `detail` array of field locations, messages, and types. `401` means credentials are missing or invalid. `403` means an identified actor lacks permission for a visible resource. `404` covers private or absent resources. `409` covers missing upload completion, invalid workflow state, or stale writes. `413` covers configured upload limits. `422` covers invalid requests, media metadata, or corrections. `502` and `503` cover unavailable storage or capacity. Respect `Retry-After` on worker-capacity errors.

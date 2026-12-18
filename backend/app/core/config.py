@@ -4,6 +4,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     app_env: str = "development"
+    api_token_hashes: dict[str, str] = Field(default_factory=dict)
+    api_reviewer_grants: dict[str, dict[str, str]] = Field(default_factory=dict)
+    api_processing_slots: int = Field(default=1, ge=1, le=8)
     aws_region: str = "ap-southeast-2"
     aws_profile: str | None = None
     aws_s3_bucket: str | None = None

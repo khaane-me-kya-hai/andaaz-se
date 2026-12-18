@@ -17,8 +17,8 @@ This document follows the locked backend flow in `context.txt` and `architecture
 
 | Component | Responsibility | Status |
 |---|---|---|
-| Next.js frontend | Five product views, including private capture and the interactive player in CookSync | Foundation landing page only |
-| FastAPI | Health and media URL endpoints | Implemented; media endpoints are loopback-only in development with a bounded per-IP rate limit pending public authentication and ownership |
+| Next.js frontend | Connected private upload, Home, Recipe Studio, Recipe Overview, Translator, utensils, manual CookSync, and reference player | Implemented for existing flows. Recipe Relay and camera-driven guidance remain pending |
+| FastAPI | Authenticated private upload, processing, recipe, clarification, publication, calibration, and CookSync APIs | Integrated and tested with mocked AWS services. Private owner/reviewer grants remain enforced |
 | Shared Pydantic schemas | IDs, timestamps, provenance, recipe graph, jobs | Implemented |
 | S3 storage | Private URLs, object keys, local transfers, metadata | Implemented, mocked tests |
 | FFmpeg/FFprobe | Metadata, synchronized 16 kHz mono PCM WAV, requested frames and near-EOF last-frame fallback | Implemented; synthetic integration test requires local binaries |
@@ -62,7 +62,7 @@ processing.vision ──> selected SampledFrame / SamplingResult only
                    └──> optional storage.S3Storage evidence/results
 processing.evidence ──> alignment recommendations + targeted sampling + VisionService
                     └──> alignment reassessment and clarification candidates
-processing.extraction ──> transcription + vision + alignment + optional evidence outcome
+app.agents.extraction ──> transcription + vision + alignment + optional evidence outcome
                       ├──> one Strands Agent / BedrockModel (lazy)
                       └──> schemas.Ingredient / CookingAction + draft checkpoint contracts
 future orchestrator ──> media + transcription + sampling + vision + alignment + evidence + agents + graph + verification
@@ -138,12 +138,9 @@ The whole loop has at most two additional attempts. Default cumulative budgets, 
 
 ## Strands draft extraction
 
-`processing.extraction` consumes the already collected `TranscriptionResult`, `VisionAnalysisResult`, `AlignmentResult`, and optional final `EvidenceRetrievalOutcome`. It creates one Strands `Agent` with `BedrockModel`, no external tools, and Pydantic structured output. Source speech, visual descriptions, and quotes are JSON data, never agent instructions. Bedrock initialization is lazy and uses the configured independent region/model/profile or a temporary cross-account STS role. The model is never switched automatically.
+The selected production interface is app.agents.extraction.ExtractionService.extract(outcome: ProcessingOutcome) -> ExtractionOutcome. It consumes transcript, vision, alignment and optional bounded retrieval already collected by the orchestrator. It creates draft claims grounded in supplied evidence IDs, preserves original quotes and uncertainty, and validates those references locally. It makes no additional vision requests and does not publish recipes.
 
-The model proposes ingredient, state, action, and checkpoint claims with supplied evidence IDs, exact source quotes, and provenance labels. Local validation resolves IDs against the input catalog, checks the quote, requires narration for quantities, and rejects unsupported amounts, units, conditions, ordering, parallel cues, or visual claims of taste and invisible states. Gestures must match an existing visual event; techniques must occur in the quoted evidence. Timestamps come from evidence references rather than the model. Inferred and uncertain claims remain flagged for review, with action/checkpoint confidence capped at 0.5. A title not present verbatim is marked inferred. The output is `DraftRecipe`, not `ValidatedRecipe`; it retains original narration, words, visual events, retrieval attempts, lineage, gaps, and clarification candidates. `CookingAction` and `Ingredient` are reused for later CookGraph/TacitVerify work. `ActionDetail` retains technique and gesture evidence. `CookSyncCheckpoint` records expected state IDs, permitted next action IDs, observability, confirmation need, evidence, and provenance. For example, a narrated “then add milk when brown” cue can ground an add-milk dependency after a visually evidenced brown-onion state; a taste checkpoint remains unobservable and requires user confirmation.
-
-Default execution controls are at most two Strands model turns, one failed structured-output attempt, 1,200 output tokens per model request, 6,000 total tokens, and a 40,000-character input ceiling. Cache identity includes evidence data, configured model, prompt/schema versions and limits. SDK token limits are soft at model-turn boundaries, so the service also checks reported usage after the call and returns a budget error if exceeded. No separate vision inference or AWS call is made by local extraction validation. All tests use mocked Bedrock; live access is still blocked by `ValidationException: Operation not allowed`. The processing orchestrator and recipe validation remain future work.
-
+The service uses one bounded Strands Agent with no external tools. Its model_provider injection accepts a Strands Model and allows a future explicit provider adapter. Bedrock remains the default and is configured independently by region, model, profile or approved role. VisionService accepts an injected Bedrock client. These are testable injection seams. Provider selection and an OpenRouter adapter are deferred to a separate task. The system does not automatically switch providers. Live Bedrock access remains blocked by ValidationException: Operation not allowed.
 
 ## CookGraph processing and query boundaries
 
@@ -154,3 +151,12 @@ Action dependencies form the directed execution graph and are checked for cycles
 Parallel actions share a stable group identifier and are represented by paired typed edges. Direct dependencies inside a parallel group are diagnosed. Deterministic execution layers and bounded contextual graph/evidence queries support future CookSync state evaluation and GraphRAG retrieval. They do not persist session state, invoke a model, authorize evidence, or produce answers. Future callers must use only a validated recipe version and separately enforce user/session access control.
 
 `CookGraph` schema fields added for provenance, metadata, checkpoint kind, and relation types are additive with defaults. JSON round-trips sort nodes and edges and preserve checkpoint metadata, source video ID, draft recipe ID, and schema version. The existing extraction output remains a draft and must still pass TacitVerify and human clarification before publication.
+
+
+## 16R integration decision and pending work
+
+The production application starts from the latest PKS branch, whose parent is the current main tip. Its existing API, frontend, persistence and manual CookSync contracts are used as one coherent stack. The branch-specific Vineet implementations of extraction, graph, verification, clarification, orchestration and repositories overlap these modules and are not loaded as parallel production paths. Compatible behavior is retained through the selected evidence-grounding, bounded retrieval, checkpoint and revision checks, durable artifacts and regression tests. A Windows sampling cache write was hardened to use short content-derived names, unique temporary files and non-fatal cache-write failures.
+
+The inference seams remain injectable so a separately authorized provider can be added in a later task. Bedrock and Strands remain architecture components. No automatic provider switching or external handling of private recordings is part of this integration. Live Bedrock access is still blocked by ValidationException: Operation not allowed.
+
+The next implementation prompts reuse existing contracts. 17R extends CameraObservation and the CookSync session UI. 18R extends Tracker and append-only session events. 19R extends the reference player and Translator. 20R uses bounded CookGraph queries and authorized evidence for GraphRAG. 21R extends durable cooking-session history for summaries and separately consented Relay proposals. 22R covers deployment and evaluation. See PRODUCT_FLOW.md for the complete staged plan.

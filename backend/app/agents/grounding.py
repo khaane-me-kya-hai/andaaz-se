@@ -1,0 +1,218 @@
+"""Check model claims against the orchestrator's authoritative evidence."""
+
+import re
+from dataclasses import dataclass
+from decimal import Decimal
+
+from app.processing.orchestration import ProcessingOutcome
+from app.schemas import EvidenceReference, Quantity
+
+from .contracts import ClaimDraft, ExtractedClaim, ModelDraft
+
+
+@dataclass
+class SourceRecord:
+    id: str
+    kind: str
+    text: str
+    evidence: list[EvidenceReference]
+    uncertain: bool = False
+    gesture: str | None = None
+    include_in_prompt: bool = True
+
+    def model_data(self) -> dict:
+        return {
+            "id": self.id, "kind": self.kind, "text": self.text, "uncertain": self.uncertain,
+            "gesture": self.gesture,
+            "evidence": [[ref.id, ref.start_seconds, ref.end_seconds, ref.excerpt] for ref in self.evidence],
+        }
+
+    def supports(self, quote: re.Pattern, ids: set[str]) -> bool:
+        if not quote.search(self.text):
+            return False
+        if self.kind == "visual" or not any(ref.excerpt for ref in self.evidence):
+            return all(ref.id in ids for ref in self.evidence)
+        # A quote spanning several spoken words needs the contiguous cited words.
+        excerpts: list[str] = []
+        for ref in self.evidence:
+            if ref.id in ids and ref.excerpt:
+                excerpts.append(ref.excerpt)
+                if quote.search(" ".join(excerpts)):
+                    return True
+            else:
+                excerpts.clear()
+        return False
+
+
+def collect_evidence(outcome: ProcessingOutcome) -> tuple[dict[str, EvidenceReference], list[SourceRecord]]:
+    source_id = outcome.job.source_video_id
+    for result in (outcome.transcription, outcome.vision, outcome.alignment):
+        if result is not None and result.source_video_id != source_id:
+            raise ValueError("Processing results refer to different source videos")
+
+    refs: dict[str, EvidenceReference] = {}
+    records: list[SourceRecord] = []
+
+    def register(evidence: list[EvidenceReference]) -> None:
+        for ref in evidence:
+            if ref.source_id != source_id or refs.setdefault(ref.id, ref) != ref:
+                raise ValueError("Evidence has a different source video or conflicting IDs")
+
+    if outcome.transcription is not None:
+        segments = outcome.transcription.speech_events
+        covered = {
+            (ref.start_seconds, ref.end_seconds, ref.excerpt)
+            for event in segments for ref in event.evidence
+        }
+        for word_level, events in ((False, segments), (True, outcome.transcription.word_events)):
+            for event in events:
+                register(event.evidence)
+                if any(ref.source_kind != "speech" for ref in event.evidence):
+                    raise ValueError("Speech events require speech evidence")
+                if event.evidence and event.original_text.strip():
+                    include = not word_level or any(
+                        (ref.start_seconds, ref.end_seconds, ref.excerpt) not in covered for ref in event.evidence
+                    )
+                    records.append(SourceRecord(
+                        event.id, "speech", event.original_text, event.evidence, include_in_prompt=include,
+                    ))
+    if outcome.vision is not None:
+        uncertain_ids = {
+            frame_id for observation in outcome.vision.observations if observation.certainty == "uncertain"
+            for frame_id in observation.supporting_frame_ids
+        }
+        for event in outcome.vision.visual_events:
+            register(event.evidence)
+            if any(ref.source_kind != "visual" for ref in event.evidence):
+                raise ValueError("Visual events require visual evidence")
+            if event.evidence and event.description.strip():
+                uncertain = event.description.startswith("Uncertain observation:") or any(
+                    ref.id in uncertain_ids for ref in event.evidence
+                )
+                records.append(SourceRecord(
+                    event.id, "visual", event.description, event.evidence, uncertain, event.gesture,
+                ))
+    if outcome.alignment is not None:
+        for event in outcome.alignment.aligned_events:
+            register(event.evidence)
+    for candidate in outcome.unresolved:
+        register(candidate.evidence)
+    return refs, records
+
+
+_LINKS = {
+    "quantity": ("ingredient",),
+    "ingredient_state": ("ingredient",),
+    "state_transition": ("ingredient_state", "ingredient_state", "action"),
+    "utensil_use": ("utensil", "action"),
+    "checkpoint": ("action",),
+    "action_dependency": ("action", "action"),
+    "conditional": ("condition", "action"),
+    "precondition": ("condition", "action"),
+}
+_WORD_AMOUNTS = {
+    "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7",
+    "eight": "8", "nine": "9", "ten": "10", "half": "0.5", "quarter": "0.25",
+    "ek": "1", "do": "2", "teen": "3", "char": "4", "aadha": "0.5",
+    "एक": "1", "दो": "2", "तीन": "3", "चार": "4", "आधा": "0.5", "आधी": "0.5",
+}
+_APPROXIMATE = r"about|around|roughly|approximately|lagbhag|करीब|लगभग"
+_UNITS = (
+    r"grams?|g|kg|kilos?|millilit(?:er|re)s?|ml|lit(?:er|re)s?|l|cups?|tsp|tbsp|"
+    r"teaspoons?|tablespoons?|bowls?|katoris?|chammach|chutki|pinch(?:es)?|"
+    r"pieces?|cloves?|कटोरी|चम्मच|चुटकी|ग्राम|कप"
+)
+_MEASUREMENT = re.compile(
+    rf"(?:(?P<approx>{_APPROXIMATE})\s+)?"
+    rf"(?P<number>\d+(?:\.\d+)?|1/2|1/4|3/4|½|¼|¾|{'|'.join(_WORD_AMOUNTS)})"
+    rf"(?:(?:\s+a\s+|\s*)(?P<unit>{_UNITS}))?", re.IGNORECASE,
+)
+_FRACTIONS = {"1/2": "0.5", "1/4": "0.25", "3/4": "0.75", "½": "0.5", "¼": "0.25", "¾": "0.75"}
+
+
+def parse_quantity_expression(text: str) -> Quantity | None:
+    """Parse the same literal measurement syntax used by extraction, without inferring support."""
+    parsed = _MEASUREMENT.fullmatch(text)
+    if parsed is None:
+        return None
+    token = parsed["number"].casefold()
+    amount = Decimal(_WORD_AMOUNTS.get(token, _FRACTIONS.get(token, token)))
+    qualifier = "approximate" if parsed["approx"] else "exact"
+    return Quantity(amount=amount, unit=parsed["unit"], qualifier=qualifier, source_text=text)
+
+
+def _quantity(claim: ClaimDraft, ingredient: ClaimDraft, speech: list[SourceRecord]) -> Quantity:
+    unknown = Quantity(source_text=claim.source_text)
+    parsed = parse_quantity_expression(claim.source_text)
+    if claim.basis != "stated" or parsed is None:
+        return unknown
+
+    # A literal amount must be spoken next to the ingredient it measures.
+    phrase = re.escape(claim.source_text)
+    name = re.escape(ingredient.source_text)
+    binding = re.compile(rf"(?<![\w/])(?<!\d\.)(?:{phrase}\s*(?:of\s+)?{name}|{name}[,:]?\s+{phrase})(?!\w|[./]\d)")
+    prefixes = re.compile(
+        rf"(?:(?:\b(?:not|instead of|less than|more than|up to|at least|between|{_APPROXIMATE}))"
+        r"|\d\s*(?:[-–—]|to|or|and))\s*$", re.IGNORECASE,
+    )
+    alternatives = re.compile(r"^\s*(?:[-–—]|to|or)\s*\d", re.IGNORECASE)
+    if not any(
+        not prefixes.search(record.text[:match.start()]) and not alternatives.match(record.text[match.end():])
+        for record in speech for match in binding.finditer(record.text)
+    ):
+        return unknown
+    return parsed
+
+
+def ground_claims(
+    draft: ModelDraft, refs: dict[str, EvidenceReference], records: list[SourceRecord],
+) -> list[ExtractedClaim]:
+    by_id = {claim.id: claim for claim in draft.claims}
+    if len(by_id) != len(draft.claims):
+        raise ValueError("Claim IDs must be unique")
+
+    extracted = []
+    for claim in draft.claims:
+        if any(key not in refs for key in claim.evidence_ids):
+            raise ValueError("A claim cited an unknown evidence ID")
+        if any(key not in by_id for key in claim.related_claim_ids):
+            raise ValueError("A claim linked to an unknown claim ID")
+        targets = [by_id[key] for key in claim.related_claim_ids]
+        kinds = tuple(target.kind for target in targets)
+        if claim.kind in _LINKS and kinds != _LINKS[claim.kind]:
+            raise ValueError("A claim linked to the wrong number or kind of claims")
+        if claim.kind == "parallel" and (len(kinds) < 2 or any(kind != "action" for kind in kinds)):
+            raise ValueError("A parallel claim must link at least two actions")
+        if claim.kind == "state_transition" and targets[0].related_claim_ids != targets[1].related_claim_ids:
+            raise ValueError("A transition must connect states of the same ingredient")
+
+        ids = set(claim.evidence_ids)
+        source_records = [record for record in records if any(ref.id in ids for ref in record.evidence)]
+        if ids - {ref.id for record in source_records for ref in record.evidence}:
+            raise ValueError("A claim cited evidence without a speech or visual source")
+        quote = re.compile(rf"(?<!\w){re.escape(claim.source_text)}(?!\w)")
+        matching = [record for record in source_records if record.supports(quote, ids)]
+        speech = [record for record in matching if record.kind == "speech"]
+        visible = [record for record in matching if record.kind == "visual" and not record.uncertain]
+        if not matching or (claim.basis == "stated" and not speech) or (claim.basis == "observed" and not visible):
+            raise ValueError("A claim's quote or basis is unsupported by its cited source")
+        if claim.kind == "gesture" and claim.basis == "observed" and not any(record.gesture for record in visible):
+            raise ValueError("Observed gestures require a supported visual gesture event")
+        if claim.kind == "verbal_cue" and not speech:
+            raise ValueError("Verbal cues require a spoken quote")
+        if claim.kind == "visual_cue" and not any(record.kind == "visual" for record in matching):
+            raise ValueError("Visual cues require a visual quote")
+
+        evidence = [refs[key].model_copy(deep=True) for key in claim.evidence_ids]
+        fields = claim.model_dump()
+        quantity = _quantity(claim, targets[0], speech) if claim.kind == "quantity" else None
+        if quantity is not None and quantity.amount is None and _MEASUREMENT.fullmatch(claim.source_text):
+            fields["basis"] = "unresolved"
+        extracted.append(ExtractedClaim(
+            **fields, evidence=evidence,
+            source_event_ids=list(dict.fromkeys(record.id for record in source_records)),
+            start_seconds=min((ref.start_seconds for ref in evidence if ref.start_seconds is not None), default=None),
+            end_seconds=max((ref.end_seconds for ref in evidence if ref.end_seconds is not None), default=None),
+            quantity=quantity,
+        ))
+    return extracted

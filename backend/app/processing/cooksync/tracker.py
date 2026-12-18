@@ -1,0 +1,259 @@
+"""Replay explicit cooking observations against a pinned procedural CookGraph."""
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from uuid import UUID
+
+from app.processing.graph import CookGraphDocument, ProceduralCookGraph
+from app.processing.graph.contracts import ClaimNode, EvidenceNode, StateTransition
+from app.schemas import EvidenceReference
+
+from .contracts import (
+    ActionComplete, ActionStart, ActionState, CheckpointConfirmation, CheckpointCue, ConditionCue, ConditionObservation,
+    ConditionValue, Cue, IngredientCue, IngredientObservation, Lifecycle, ReferenceClip, SessionEvent, SessionStatus,
+)
+
+_UNCERTAIN = {"unobservable", "unresolved"}
+
+
+class InvalidProgress(ValueError):
+    """The requested observation conflicts with the current procedural state."""
+
+
+@dataclass
+class Run:
+    id: UUID
+    checkpoints: set[str] = field(default_factory=set)
+
+
+@dataclass
+class Progress:
+    status: SessionStatus = "cooking"
+    runs: dict[str, Run] = field(default_factory=dict)
+    completed: dict[str, int] = field(default_factory=dict)
+    completed_checkpoints: dict[str, set[str]] = field(default_factory=dict)
+    states: dict[str, str] = field(default_factory=dict)
+    conditions: dict[str, ConditionValue] = field(default_factory=dict)
+    invalidated: dict[UUID, str] = field(default_factory=dict)
+
+
+def select_reference(evidence: list[EvidenceReference]) -> ReferenceClip | None:
+    priority = {"video": 0, "speech": 1, "visual": 2}
+    candidates: list[tuple[int, ReferenceClip]] = []
+    speech: dict[tuple[str, str | None], list[EvidenceReference]] = defaultdict(list)
+    for ref in evidence:
+        if ref.start_seconds is None:
+            continue
+        if ref.source_kind == "speech":
+            speech[ref.source_id, ref.uri].append(ref)
+        elif ref.source_kind in priority:
+            candidates.append((priority[ref.source_kind], ReferenceClip(
+                start_seconds=ref.start_seconds, end_seconds=ref.end_seconds, evidence=[ref],
+            )))
+    for citations in speech.values():
+        # Adjacent cited words in one track form a playable phrase. Keep their exact source intervals.
+        current = None
+        for ref in sorted(citations, key=lambda item: (item.start_seconds, item.id)):
+            if current is None or ref.start_seconds > (current.end_seconds or current.start_seconds) + 0.25:
+                current = ReferenceClip(start_seconds=ref.start_seconds, end_seconds=ref.end_seconds, evidence=[ref])
+                candidates.append((priority["speech"], current))
+            else:
+                if ref.end_seconds is not None and (current.end_seconds is None or ref.end_seconds > current.end_seconds):
+                    current.end_seconds = ref.end_seconds
+                current.evidence.append(ref)
+    chosen = min(candidates, key=lambda item: (
+        item[0], -((item[1].end_seconds or item[1].start_seconds) - item[1].start_seconds),
+        item[1].start_seconds, item[1].evidence[0].id,
+    ), default=None)
+    return chosen[1] if chosen is not None else None
+
+
+class Tracker:
+    def __init__(self, document: CookGraphDocument, manual_checkpoints: set[str]) -> None:
+        graph = ProceduralCookGraph(document)
+        self.claims = {node.claim.id: node.claim for node in document.nodes if isinstance(node, ClaimNode)}
+        self.evidence_ids = {node.reference.id for node in document.nodes if isinstance(node, EvidenceNode)}
+        self.actions = sorted(key for key, claim in self.claims.items() if claim.kind == "action")
+        self.ingredients = sorted(key for key, claim in self.claims.items() if claim.kind == "ingredient")
+        self.unsafe = {key for issue in document.issues for key in issue.action_ids}
+        self.prerequisites = {key: graph.prerequisites(key) for key in self.actions}
+        self.checkpoints = {key: graph.checkpoints(key) for key in self.actions}
+        self.manual_checkpoints = manual_checkpoints
+        self.parallel = {key: [claim.id for claim in graph.parallel_actions(key)] for key in self.actions}
+        self.transitions = {key: graph.permitted_transitions(key) for key in self.actions}
+        self.ingredient_states = {key: graph.ingredient_states(key) for key in self.ingredients}
+        self.state_owner = {state.id: key for key, states in self.ingredient_states.items() for state in states}
+        self.action_ingredients = {key: set() for key in self.actions}
+        for edge in document.edges:
+            if edge.relation in {"uses_ingredient", "transforms_ingredient"}:
+                self.action_ingredients[edge.source.removeprefix("claim:")].add(edge.target.removeprefix("claim:"))
+        for key, prerequisites in self.prerequisites.items():
+            self.action_ingredients[key].update(prerequisites.input_state_groups)
+        self.condition_ids = sorted({key for req in self.prerequisites.values()
+                                     for key in (*req.precondition_ids, *req.conditional_ids)})
+        cue_ids = set(self.actions) | {cue.id for cues in self.checkpoints.values() for cue in cues}
+        self.evidence = {key: graph.evidence_for(key) for key in cue_ids}
+        self.references = {
+            key: select_reference(self.evidence[key]) or select_reference(graph.evidence_for(key, include_relationships=True))
+            for key in self.actions
+        }
+
+    def gates(self, key: str, progress: Progress) -> list[str]:
+        if key in self.unsafe or self.claims[key].basis in _UNCERTAIN:
+            return ["This action has unresolved recipe guidance."]
+        required = self.prerequisites[key]
+        return [
+            *[f"Complete {self.claims[item].source_text} first." for item in required.action_ids if item not in progress.completed],
+            *[f"Condition is {progress.conditions.get(item, 'unknown').replace('_', ' ')}: {self.claims[item].source_text}"
+              for item in sorted(set(required.precondition_ids + required.conditional_ids))
+              if progress.conditions.get(item) != "met"],
+            *self.input_blockers(key, progress),
+        ]
+
+    def input_blockers(self, key: str, progress: Progress) -> list[str]:
+        return ["Confirm an input state: " + " or ".join(self.claims[item].source_text for item in alternatives)
+                for owner, alternatives in self.prerequisites[key].input_state_groups.items()
+                if progress.states.get(owner) not in alternatives]
+
+    def transition_groups(self, key: str, progress: Progress) -> dict[str, list[StateTransition]]:
+        applicable: dict[str, list[StateTransition]] = {}
+        for transition in self.transitions[key]:
+            owner = self.state_owner.get(transition.prior_state_id)
+            if owner and progress.states.get(owner) == transition.prior_state_id:
+                applicable.setdefault(owner, []).append(transition)
+        return applicable
+
+    def pending_required(self, progress: Progress) -> list[str]:
+        # A branch is selected by a met condition. Its exclusive dependents stay optional until selected.
+        required = set(progress.completed)
+        for _ in self.actions:
+            before = len(required)
+            for key, req in self.prerequisites.items():
+                if (key not in required and set(req.action_ids) <= required
+                        and all(progress.conditions.get(condition) == "met" for condition in req.conditional_ids)):
+                    required.add(key)
+            if len(required) == before:
+                break
+        return sorted(required - progress.completed.keys())
+
+    def replay(self, events: list[SessionEvent]) -> Progress:
+        progress = Progress()
+        retracted = {event.observation.value.event_id for event in events
+                     if event.observation.source == "manual_correction"}
+        for event in events:
+            if event.id in retracted:
+                progress.invalidated[event.id] = "Retracted by a correction."
+            elif event.observation.source == "manual_confirmation":
+                try:
+                    self.apply(progress, event)
+                except InvalidProgress as exc:
+                    progress.invalidated[event.id] = str(exc)
+        return progress
+
+    def apply(self, progress: Progress, event: SessionEvent) -> None:
+        if event.observation.source != "manual_confirmation":
+            return
+        value = event.observation.value
+        if progress.status in {"completed", "abandoned"}:
+            raise InvalidProgress("This cooking session is closed.")
+        evidence = event.observation.evidence_id
+        if evidence is not None and evidence not in self.evidence_ids:
+            raise InvalidProgress("This evidence does not belong to the pinned recipe.")
+        if isinstance(value, Lifecycle):
+            self._lifecycle(progress, value)
+            return
+        if progress.status != "cooking":
+            raise InvalidProgress("Resume cooking before recording progress.")
+        if isinstance(value, ConditionObservation):
+            if value.condition_id not in self.condition_ids:
+                raise InvalidProgress("This condition is outside the recipe procedure.")
+            progress.conditions[value.condition_id] = value.value
+        elif isinstance(value, IngredientObservation):
+            owner = self.state_owner.get(value.state_id)
+            if owner is None or (owner in progress.states and progress.states[owner] != value.state_id):
+                raise InvalidProgress("Confirm an initial state or record a permitted transition from the current state.")
+            progress.states[owner] = value.state_id
+        else:
+            if value.action_id not in self.prerequisites:
+                raise InvalidProgress("This action is outside the recipe procedure.")
+            self._action(progress, event, value)
+
+    def _lifecycle(self, progress: Progress, value: Lifecycle) -> None:
+        if value.kind == "pause" and progress.status == "cooking":
+            progress.status = "paused"
+        elif value.kind == "resume" and progress.status == "paused":
+            progress.status = "cooking"
+        elif value.kind == "abandon":
+            progress.status = "abandoned"
+        elif value.kind == "complete" and progress.status == "cooking":
+            if progress.runs or self.pending_required(progress):
+                raise InvalidProgress("Finish active and required actions before completing the session.")
+            progress.status = "completed"
+        else:
+            raise InvalidProgress("That command is unavailable in the current session status.")
+
+    def _action(
+        self, progress: Progress, event: SessionEvent, value: ActionStart | ActionComplete | CheckpointConfirmation,
+    ) -> None:
+        key = value.action_id
+        run = progress.runs.get(key)
+        if isinstance(value, ActionStart):
+            if run is not None:
+                raise InvalidProgress("This action is already active.")
+            if blockers := self.gates(key, progress):
+                raise InvalidProgress(" ".join(blockers))
+            progress.runs[key] = Run(event.id)
+            return
+        if run is None or value.run_id != run.id:
+            raise InvalidProgress("That occurrence of the action is no longer active.")
+        checkpoints = {cue.id for cue in self.checkpoints[key]}
+        if isinstance(value, CheckpointConfirmation):
+            if value.checkpoint_id not in checkpoints & self.manual_checkpoints:
+                raise InvalidProgress("This checkpoint cannot be manually confirmed for the action.")
+            if value.checkpoint_id in run.checkpoints:
+                raise InvalidProgress("This checkpoint is already confirmed for the action.")
+            run.checkpoints.add(value.checkpoint_id)
+            return
+        if blockers := self.input_blockers(key, progress):
+            raise InvalidProgress(" ".join(blockers))
+        if (checkpoints & self.manual_checkpoints) - run.checkpoints:
+            raise InvalidProgress("Confirm this run's required checkpoints before finishing.")
+        groups = self.transition_groups(key, progress)
+        selected = set(value.transition_ids)
+        chosen = {owner: [item for item in options if item.claim_id in selected] for owner, options in groups.items()}
+        if (len(selected) != len(value.transition_ids) or len(selected) != len(chosen)
+                or any(len(items) != 1 for items in chosen.values())):
+            raise InvalidProgress("Select one permitted outcome for each ingredient transition.")
+        for owner, (transition,) in chosen.items():
+            progress.states[owner] = transition.resulting_state_id
+        progress.completed_checkpoints[key] = run.checkpoints.copy()
+        del progress.runs[key]
+        progress.completed[key] = progress.completed.get(key, 0) + 1
+
+    def action_view(self, key: str, progress: Progress) -> ActionState:
+        run = progress.runs.get(key)
+        count = progress.completed.get(key, 0)
+        blockers = self.input_blockers(key, progress) if run else self.gates(key, progress)
+        phase = "active" if run else "completed" if count else "blocked" if blockers else "available"
+        confirmed = run.checkpoints if run else progress.completed_checkpoints.get(key, set())
+        return ActionState(
+            id=key, text=self.claims[key].source_text, phase=phase, run_id=run.id if run else None,
+            completed_count=count, can_repeat=bool(count and not run and not blockers), blockers=blockers,
+            prerequisites=self.prerequisites[key], parallel_action_ids=self.parallel[key],
+            ingredient_ids=sorted(self.action_ingredients[key]),
+            checkpoints=[CheckpointCue(
+                id=cue.id, text=cue.source_text, evidence=self.evidence[cue.id],
+                required=cue.id in self.manual_checkpoints, confirmed=cue.id in confirmed,
+            ) for cue in self.checkpoints[key]],
+            transition_groups=self.transition_groups(key, progress), reference=self.references[key],
+            evidence=self.evidence[key],
+        )
+
+    def condition_view(self, progress: Progress) -> list[ConditionCue]:
+        return [ConditionCue(id=key, text=self.claims[key].source_text, value=progress.conditions.get(key, "unknown"))
+                for key in self.condition_ids]
+
+    def ingredient_view(self, progress: Progress) -> list[IngredientCue]:
+        return [IngredientCue(id=key, text=self.claims[key].source_text, confirmed_state_id=progress.states.get(key),
+                              states=[Cue(id=state.id, text=state.source_text) for state in self.ingredient_states[key]])
+                for key in self.ingredients]

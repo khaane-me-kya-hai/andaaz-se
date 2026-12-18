@@ -246,6 +246,25 @@ class S3Storage:
             metadata=response.get("Metadata") or {},
         )
 
+    def copy_uploaded_video(self, source_key: str, destination_key: str, *, etag: str) -> None:
+        """Seal an inspected upload without overwriting a previously sealed original."""
+        bucket = self._bucket()
+        try:
+            self._client().copy_object(
+                Bucket=bucket,
+                Key=validate_s3_key(destination_key),
+                CopySource={"Bucket": bucket, "Key": validate_s3_key(source_key)},
+                CopySourceIfMatch=etag,
+                IfNoneMatch="*",
+            )
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code")
+            if code in {"404", "409", "412", "NoSuchKey", "ConditionalRequestConflict", "PreconditionFailed"}:
+                raise InvalidVideoUpload("The upload changed during confirmation. Confirm the upload again.") from exc
+            raise self._aws_error("CopyObject", exc) from exc
+        except BotoCoreError as exc:
+            raise self._aws_error("CopyObject", exc) from exc
+
     def object_exists(self, key: str) -> bool:
         return self.head_object(key) is not None
 
@@ -293,6 +312,50 @@ class S3Storage:
             raise S3StorageError(f"S3 upload completed but the object is missing: {key}")
         return metadata
 
+    def put_immutable_json(self, key: str, payload: bytes) -> S3ObjectMetadata:
+        """Create an object or reuse an existing copy with the same digest and length."""
+        key = validate_s3_key(key)
+        digest = hashlib.sha256(payload).hexdigest()
+        bucket = self._bucket()
+        try:
+            self._client().put_object(
+                Bucket=bucket, Key=key, Body=payload, ContentType="application/json",
+                Metadata={"sha256": digest}, IfNoneMatch="*",
+            )
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code")
+            if code not in {"PreconditionFailed", "412"}:
+                raise self._aws_error("immutable PutObject", exc) from exc
+            existing = self.head_object(key)
+            if existing is None or existing.size_bytes != len(payload) or existing.metadata.get("sha256") != digest:
+                raise S3StorageError("The immutable S3 key already has different content") from exc
+            return existing
+        except BotoCoreError as exc:
+            raise self._aws_error("immutable PutObject", exc) from exc
+        return S3ObjectMetadata(
+            bucket=bucket, key=key, size_bytes=len(payload), content_type="application/json", metadata={"sha256": digest},
+        )
+
+    def read_verified_json(self, key: str, *, sha256: str, size_bytes: int) -> bytes:
+        """Read the expected version of a private JSON artifact and verify its content."""
+        key = validate_s3_key(key)
+        try:
+            response = self._client().get_object(Bucket=self._bucket(), Key=key)
+            body = response["Body"]
+            try:
+                payload = body.read(size_bytes + 1)
+            finally:
+                body.close()
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in {"404", "NoSuchKey", "NotFound"}:
+                raise S3ObjectNotFoundError("The committed S3 artifact is missing") from exc
+            raise self._aws_error("GetObject", exc) from exc
+        except BotoCoreError as exc:
+            raise self._aws_error("GetObject", exc) from exc
+        if len(payload) != size_bytes or hashlib.sha256(payload).hexdigest() != sha256:
+            raise S3StorageError("The S3 artifact does not match its committed digest or length")
+        return payload
+
     def download_file(
         self,
         key: str,
@@ -335,98 +398,6 @@ class S3Storage:
             raise self._aws_error("DownloadFile", exc) from exc
         finally:
             temporary_path.unlink(missing_ok=True)
-
-    def put_immutable_bytes(
-        self, key: str, payload: bytes, *, content_type: str = "application/json",
-    ) -> S3ObjectMetadata:
-        """Create a content-addressed object once and verify exact retries."""
-        key = validate_s3_key(key)
-        digest = hashlib.sha256(payload).hexdigest()
-        try:
-            self._client().put_object(
-                Bucket=self._bucket(), Key=key, Body=payload, ContentLength=len(payload),
-                ContentType=content_type, Metadata={"sha256": digest}, IfNoneMatch="*",
-            )
-        except ClientError as exc:
-            code = exc.response.get("Error", {}).get("Code", "")
-            if code not in {"PreconditionFailed", "ConditionalRequestConflict", "412", "409"}:
-                raise self._aws_error("immutable PutObject", exc) from exc
-            existing = self.head_object(key)
-            if (existing is None or existing.size_bytes != len(payload)
-                    or existing.metadata.get("sha256") != digest):
-                raise S3StorageError("An immutable S3 artifact key already contains different content") from exc
-            return existing
-        except (BotoCoreError, S3UploadFailedError) as exc:
-            raise self._aws_error("immutable PutObject", exc) from exc
-        metadata = self.head_object(key)
-        if metadata is None or metadata.size_bytes != len(payload) or metadata.metadata.get("sha256") != digest:
-            raise S3StorageError("S3 did not confirm the immutable artifact write")
-        return metadata
-
-    def put_immutable_file(self, key: str, local_path: str | Path) -> S3ObjectMetadata:
-        """Upload a file under a content-addressed key without allowing replacement."""
-        path = Path(local_path).expanduser()
-        if not path.is_file():
-            raise FileNotFoundError(f"Local artifact does not exist: {path}")
-        key = validate_s3_key(key)
-        try:
-            digest = _sha256_file(path)
-            size = path.stat().st_size
-            with path.open("rb") as source:
-                self._client().put_object(
-                    Bucket=self._bucket(), Key=key, Body=source, ContentLength=size,
-                    ContentType=mimetypes.guess_type(path.name)[0] or "application/octet-stream",
-                    Metadata={"sha256": digest}, IfNoneMatch="*",
-                )
-        except ClientError as exc:
-            code = exc.response.get("Error", {}).get("Code", "")
-            if code not in {"PreconditionFailed", "ConditionalRequestConflict", "412", "409"}:
-                raise self._aws_error("immutable file upload", exc) from exc
-            existing = self.head_object(key)
-            if existing is None or existing.size_bytes != size or existing.metadata.get("sha256") != digest:
-                raise S3StorageError("An immutable S3 artifact key already contains different content") from exc
-            return existing
-        except (OSError, BotoCoreError) as exc:
-            raise self._aws_error("immutable file upload", exc) from exc
-        metadata = self.head_object(key)
-        if metadata is None or metadata.size_bytes != size or metadata.metadata.get("sha256") != digest:
-            raise S3StorageError("S3 did not confirm the immutable file upload")
-        return metadata
-
-    def read_verified_bytes(self, key: str, *, sha256: str, size_bytes: int) -> bytes:
-        """Read a private object and verify the content hash and declared size."""
-        key = validate_s3_key(key)
-        if not re.fullmatch(r"[a-f0-9]{64}", sha256) or size_bytes < 0:
-            raise ValueError("A valid SHA-256 and nonnegative size are required")
-        try:
-            response = self._client().get_object(Bucket=self._bucket(), Key=key)
-            body = response["Body"].read()
-        except (ClientError, BotoCoreError, KeyError) as exc:
-            raise self._aws_error("verified GetObject", exc) from exc
-        if len(body) != size_bytes or hashlib.sha256(body).hexdigest() != sha256:
-            raise S3StorageError(f"S3 artifact checksum or size verification failed: {key}")
-        return body
-
-    def download_verified_file(
-        self, key: str, destination_path: str | Path, *, sha256: str, size_bytes: int,
-    ) -> Path:
-        """Download atomically and verify the artifact before exposing its destination."""
-        key = validate_s3_key(key)
-        destination = Path(destination_path).expanduser().resolve()
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            prefix=f"{destination.stem}-", suffix=destination.suffix,
-            dir=destination.parent, delete=False,
-        ) as handle:
-            temporary = Path(handle.name)
-        try:
-            self.download_file(key, temporary, skip_if_unchanged=False)
-            if temporary.stat().st_size != size_bytes or _sha256_file(temporary) != sha256:
-                raise S3StorageError(f"S3 artifact checksum or size verification failed: {key}")
-            temporary.replace(destination)
-            return destination
-        finally:
-            temporary.unlink(missing_ok=True)
 
 
 @lru_cache(maxsize=1)

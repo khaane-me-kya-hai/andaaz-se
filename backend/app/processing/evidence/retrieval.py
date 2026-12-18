@@ -187,6 +187,7 @@ def run_adaptive_retrieval(
     config: EvidenceRetrievalConfig | None = None,
     alignment_config: AlignmentConfig | None = None,
     sample_window: Callable[..., SamplingResult] = sample_timestamp_window,
+    persist_evidence: bool = False,
 ) -> EvidenceRetrievalOutcome:
     """Run at most two visual retrieval attempts and preserve partial results."""
     cfg = config or EvidenceRetrievalConfig()
@@ -279,7 +280,10 @@ def run_adaptive_retrieval(
             frame_ids.extend(frame.frame_id for frame in fresh)
             timestamps.extend(frame.actual_seconds for frame in fresh)
             try:
-                analyzed = vision_service.analyze_evidence_window(limited)
+                if persist_evidence:
+                    analyzed = vision_service.analyze_evidence_window(limited, persist_evidence=True)
+                else:
+                    analyzed = vision_service.analyze_evidence_window(limited)
             except VisionAccessBlockedError as exc:
                 reserved_on_failure += reserve
                 blocked_error = str(exc)

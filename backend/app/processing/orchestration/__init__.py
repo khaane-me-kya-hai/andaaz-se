@@ -1,18 +1,5 @@
-"""End-to-end video processing coordination."""
+"""Video-processing orchestration through the multimodal evidence handoff."""
 
-from .models import (
-    ProcessingArtifacts, ProcessingError, ProcessingRun, ProcessingStageEvent,
-    ProcessingUsage,
-)
-from .repository import InMemoryProcessingRepository, ProcessingRepository
-from .service import (
-    IdempotencyConflictError, OrchestrationConfig, ProcessingOrchestrator, ProcessingServiceError,
-    ProcessingWorkerBusyError,
-)
+from .service import ProcessingFailure, ProcessingOrchestrator, ProcessingOutcome
 
-__all__ = [
-    "IdempotencyConflictError", "InMemoryProcessingRepository", "OrchestrationConfig", "ProcessingArtifacts",
-    "ProcessingError", "ProcessingOrchestrator", "ProcessingRepository", "ProcessingRun",
-    "ProcessingServiceError", "ProcessingStageEvent", "ProcessingUsage",
-    "ProcessingWorkerBusyError",
-]
+__all__ = ["ProcessingFailure", "ProcessingOrchestrator", "ProcessingOutcome"]

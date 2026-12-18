@@ -1,0 +1,100 @@
+"""Opt-in loopback browser fixture. Reuses real FastAPI services with the API test fakes."""
+
+from argparse import ArgumentParser
+from email import policy
+from email.parser import BytesParser
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
+from uuid import uuid4
+
+import uvicorn
+from fastapi import HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response
+
+from test_pipeline_api import APIHarness
+from app.api.auth import get_api_settings
+from app.api.workflow import get_workflow
+from app.main import app
+
+ORIGIN = "http://127.0.0.1:8108"
+app.add_middleware(
+    CORSMiddleware, allow_origins=["http://127.0.0.1:3108"],
+    allow_methods=["GET", "POST"], allow_headers=["range"],
+)
+
+
+def run(root: Path, *, translator: bool):
+    harness = APIHarness(root)
+    harness.bedrock.responses = ["empty", "supported"]
+    harness.extra_quantity = translator
+    app.dependency_overrides[get_api_settings] = lambda: harness.config
+    app.dependency_overrides[get_workflow] = lambda: harness.pipeline
+    issue = harness.media.generate_presigned_post
+    intents = {}
+    signatures = {}
+
+    def presign_post(**kwargs):
+        result = issue(**kwargs)
+        intents[kwargs["Key"]] = result["fields"]
+        if translator:
+            source = result["fields"]["x-amz-meta-source-video-id"]
+            harness.config.api_reviewer_grants = {"expert": {source: "owner"}}
+        return {**result, "url": ORIGIN + "/fixture/upload"}
+
+    def presign_get(operation, *, Params, ExpiresIn):
+        key = Params["Key"]
+        signature = uuid4().hex
+        signatures[signature] = (key, monotonic() + ExpiresIn)
+        return ORIGIN + "/fixture/media/" + signature
+
+    harness.media.generate_presigned_post = presign_post
+    harness.media.generate_presigned_url = presign_get
+
+    @app.post("/fixture/upload")
+    async def upload(request: Request):
+        if "authorization" in request.headers or "cookie" in request.headers:
+            raise HTTPException(400, "Unexpected credential on direct fixture upload")
+        content_type = request.headers["content-type"].encode()
+        multipart = BytesParser(policy=policy.default).parsebytes(
+            b"Content-Type: " + content_type + b"\r\n\r\n" + await request.body()
+        )
+        parts = list(multipart.iter_parts())
+        fields = {part.get_param("name", header="content-disposition"): part.get_content() for part in parts[:-1]}
+        key = fields.get("key")
+        if key not in intents or fields != intents[key] or parts[-1].get_param(
+            "name", header="content-disposition"
+        ) != "file":
+            raise HTTPException(403, "Fixture upload fields did not match its signed intent")
+        harness.media.objects[key] = (
+            parts[-1].get_payload(decode=True),
+            {"source-video-id": fields["x-amz-meta-source-video-id"]},
+        )
+        harness.media.content_types[key] = fields["Content-Type"]
+        return Response(status_code=204)
+
+    @app.get("/fixture/media/{signature}")
+    async def media(signature: str):
+        if signature not in signatures or signatures[signature][1] <= monotonic():
+            raise HTTPException(403, "Fixture media link expired")
+        key, _ = signatures[signature]
+        path = root / signature
+        path.write_bytes(harness.media.objects[key][0])
+        return FileResponse(path, media_type=harness.media.content_types.get(key), headers={"Cache-Control": "no-store"})
+
+    @app.post("/fixture/expire/{signature}")
+    async def expire(signature: str):
+        signatures.pop(signature, None)
+        return Response(status_code=204)
+
+    print("Andaaz Se browser test fixture. Synthetic media and fake AWS clients only.", flush=True)
+    uvicorn.run(app, host="127.0.0.1", port=8108)
+
+
+if __name__ == "__main__":
+    parser = ArgumentParser()
+    parser.add_argument("--translator", action="store_true", help="Enable the two-measurement family translation journey")
+    args = parser.parse_args()
+    with TemporaryDirectory(prefix="andaaz-browser-") as directory:
+        run(Path(directory), translator=args.translator)

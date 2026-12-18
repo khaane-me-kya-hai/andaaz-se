@@ -9,14 +9,13 @@ from .clarification import (
 )
 from .events import AlignedEvent, GestureKind, SpeechEvent, VisualEvent
 from .evidence import EvidenceReference, EvidenceSourceKind
-from .jobs import ProcessingJob, ProcessingJobStatus, ProcessingStage, ProcessingStageEvent
+from .jobs import ProcessingJob, ProcessingJobStatus, ProcessingStage
 from .recipe import (
     CookGraph,
     CookGraphEdge,
     CookGraphNode,
     CookGraphNodeKind,
     CookGraphRelation,
-    ConfirmedUtensilCapacity,
     CookingAction,
     Ingredient,
     IngredientState,
@@ -49,7 +48,6 @@ __all__ = [
     "CookGraphNode",
     "CookGraphNodeKind",
     "CookGraphRelation",
-    "ConfirmedUtensilCapacity",
     "CookingAction",
     "EvidenceReference",
     "EvidenceRetrievalResult",
@@ -63,7 +61,6 @@ __all__ = [
     "ProcessingJob",
     "ProcessingJobStatus",
     "ProcessingStage",
-    "ProcessingStageEvent",
     "Quantity",
     "QuantityQualifier",
     "RecipeValidationStatus",

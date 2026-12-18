@@ -1,11 +1,7 @@
-# Frontend feature modules
+# Frontend components
 
-The interface is a minimal landing page at this stage. Planned feature components can be added here as they are implemented.
-
-- `recipe-player/` interactive recipe player
-- `voice-playback/` original voice playback
-- `visual-comparison/` visual cooking progress comparison
-- `graph-qa/` evidence-grounded graph Q&A
-- `utensil-calibration/` personal utensil calibration
-
-These features are not implemented by the project foundation.
+- [Session shell](session.tsx) handles bearer sign-in and cookbook navigation.
+- [Capture](capture.tsx) records a local cooking video with its original audio.
+- [Clarification](clarification.tsx) renders typed, revision-bound expert answers and review forms.
+- [Evidence](evidence.tsx) links claim timestamps to the original recording and refreshes authorized media URLs.
+- [Shared UI](ui.tsx) provides headings, state messages, and processing stage labels.

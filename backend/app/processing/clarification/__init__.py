@@ -1,34 +1,18 @@
-"""Evidence-linked expert clarification and reviewed draft revisions."""
+"""Revision-bound human clarification, approval, and deterministic revalidation."""
 
-from .models import (
-    ClarificationActorRole, ClarificationItem, ClarificationQuestion,
-    ClarificationSession, ClarificationSessionStatus, ClarificationTargetKind,
-    CookingActionCorrection, CookingMeasurementCorrection, CompletionConditionCorrection,
-    CorrectionProposal, CorrectionReviewStatus, ExpertAnswerRevision,
-    IngredientIdentityCorrection, IngredientQuantityCorrection,
-    IngredientStateCorrection, ObservableCheckpointCorrection,
-    ProceduralDependencyCorrection, RecipeRevision, StructuredCorrection,
-    TrustedIdentityContext, UtensilCapacityCorrection,
+from .contracts import (
+    ActionOrderAnswer, AnswerReview, AnswerSubmission, AppliedCorrection, ClaimChange, ClarificationCase,
+    ClarificationDraft, ClarificationLifecycle, ConditionRuleAnswer, DraftRevision, ExpertAnswer, IngredientStateAnswer,
+    QuantityAnswer, UnknownAnswer, UtensilUseAnswer, WordingAnswer,
 )
-from .service import (
-    ClarificationError, ClarificationService, CorrectionConflictError,
-    StaleRevisionError, apply_approved_corrections,
-    create_clarification_session, generate_targeted_questions,
-    list_pending_questions, review_correction, skip_question,
-    submit_expert_answer, unresolved_essential_gaps,
-)
+from .corrections import InvalidCorrection
+from .repository import ClarificationRepository, ConcurrentDraftUpdate, InMemoryClarificationRepository
+from .service import Authorization, ClarificationService, InvalidClarificationTransition, StaleDraftRevision
 
 __all__ = [
-    "ClarificationActorRole", "ClarificationError", "ClarificationItem",
-    "ClarificationQuestion", "ClarificationService", "ClarificationSession",
-    "ClarificationSessionStatus", "ClarificationTargetKind", "CookingActionCorrection",
-    "CookingMeasurementCorrection", "CompletionConditionCorrection",
-    "CorrectionConflictError", "CorrectionProposal", "CorrectionReviewStatus",
-    "ExpertAnswerRevision", "IngredientIdentityCorrection", "IngredientQuantityCorrection",
-    "IngredientStateCorrection", "ObservableCheckpointCorrection",
-    "ProceduralDependencyCorrection", "RecipeRevision", "StaleRevisionError",
-    "StructuredCorrection", "TrustedIdentityContext", "UtensilCapacityCorrection",
-    "apply_approved_corrections", "create_clarification_session",
-    "generate_targeted_questions", "list_pending_questions", "review_correction",
-    "skip_question", "submit_expert_answer", "unresolved_essential_gaps",
+    "ActionOrderAnswer", "AnswerReview", "AnswerSubmission", "AppliedCorrection", "Authorization", "ClaimChange",
+    "ClarificationCase", "ClarificationDraft", "ClarificationLifecycle", "ClarificationRepository", "ClarificationService",
+    "ConditionRuleAnswer", "ConcurrentDraftUpdate", "DraftRevision", "ExpertAnswer", "InMemoryClarificationRepository",
+    "IngredientStateAnswer", "InvalidClarificationTransition", "InvalidCorrection", "QuantityAnswer", "StaleDraftRevision",
+    "UnknownAnswer", "UtensilUseAnswer", "WordingAnswer",
 ]

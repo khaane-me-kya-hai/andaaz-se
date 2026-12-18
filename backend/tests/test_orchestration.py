@@ -1,379 +1,272 @@
-"""End-to-end orchestration with synthetic FFmpeg input and mocked cloud/model edges."""
+"""Exercise the real evidence pipeline with synthetic media and AWS client fakes."""
 
 from __future__ import annotations
 
 import json
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
+from threading import Barrier, Event
 
 import pytest
-from strands.models import BedrockModel
+from botocore.exceptions import ClientError
 
-from app.core.config import Settings
-from app.processing.clarification import (
-    ClarificationActorRole, ProceduralDependencyCorrection, TrustedIdentityContext,
-    review_correction, submit_expert_answer,
-)
-from app.processing.extraction import StrandsExtractionService
-from app.processing.orchestration import (
-    InMemoryProcessingRepository, OrchestrationConfig, ProcessingOrchestrator,
-)
-from app.processing.sampling import SamplingConfig
-from app.processing.transcription import TranscriptionResult, TranscriptionTimeoutError
-from app.processing.vision import VisionAccessBlockedError
-from app.processing.vision.models import VisionAnalysisResult
-from app.schemas import CookingAction, EvidenceReference, RecipeValidationStatus, SpeechEvent, VisualEvent
+from app.processing.orchestration import ProcessingOrchestrator, ProcessingOutcome
+from app.processing.transcription import TranscriptionService
+from app.processing.vision import VisionService
+from app.schemas import ProcessingJob, ProcessingJobStatus, ProcessingStage
+from app.storage.keys import generate_original_video_key
+from app.storage.s3 import S3Storage
 
 
-VIDEO_ID = "video-orch"
-OWNER = "owner-1"
-OWNER_CONTEXT = TrustedIdentityContext(actor_id=OWNER, role=ClarificationActorRole.OWNER)
+class FakeS3:
+    def __init__(self) -> None:
+        self.objects: dict[str, tuple[bytes, dict]] = {}
+
+    def head_object(self, *, Bucket, Key):
+        if Key not in self.objects:
+            raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
+        content, info = self.objects[Key]
+        return {"ContentLength": len(content), **info}
+
+    def download_file(self, bucket, key, destination):
+        Path(destination).write_bytes(self.objects[key][0])
+
+    def upload_file(self, source, bucket, key, *, ExtraArgs):
+        self.objects[key] = (Path(source).read_bytes(), ExtraArgs)
 
 
-def _make_video(path: Path) -> Path:
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        pytest.skip("FFmpeg is unavailable")
-    subprocess.run([
-        ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
-        "-f", "lavfi", "-i", "testsrc=size=96x64:rate=5:duration=2",
-        "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
-        "-shortest", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-c:a", "aac", "-y", str(path),
-    ], check=True, capture_output=True, timeout=30)
-    return path
-
-
-class LocalObjectStorage:
-    def __init__(self, source: Path):
-        self.source = source
-
-    def download_file(self, key: str, destination: Path) -> Path:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(self.source, destination)
-        return destination
-
-
-class FakeTranscriber:
-    def __init__(self, *, fail_once: bool = False):
+class FakeTranscribe:
+    def __init__(self, s3: FakeS3, *, fail: bool, barrier: Barrier | None) -> None:
+        self.s3 = s3
+        self.fail = fail
+        self.barrier = barrier
         self.calls = 0
-        self.fail_once = fail_once
 
-    def transcribe_audio(self, audio_path, source_video_id, *, language="auto"):
+    def start_transcription_job(self, **request):
         self.calls += 1
-        if self.fail_once and self.calls == 1:
-            raise TranscriptionTimeoutError("mock Transcribe timeout")
-        text = "The dish is onion bhaji. Add onion and stir until soft."
-        event = SpeechEvent(
-            id="speech-1", start_seconds=0.2, end_seconds=1.7, original_text=text, language="en-IN",
-            evidence=[EvidenceReference(
-                id="audio-1", source_kind="speech", source_id=source_video_id,
-                start_seconds=0.2, end_seconds=1.7, excerpt=text,
-            )],
-        )
-        return TranscriptionResult(
-            source_video_id=source_video_id, audio_sha256="synthetic-audio-hash", language="en-IN",
-            job_name="mock-job", audio_s3_key=f"audio/{source_video_id}/job/transcription.wav",
-            result_s3_key=f"transcriptions/{source_video_id}/result.json", cache_hit=self.calls > 1,
-            speech_events=[event], word_events=[],
-        )
+        if self.barrier is not None:
+            self.barrier.wait(timeout=15)
+        if self.fail:
+            return {"TranscriptionJob": {"TranscriptionJobStatus": "FAILED", "FailureReason": "test audio rejected"}}
+        items = [
+            {"type": "pronunciation", "start_time": start, "end_time": end,
+             "alternatives": [{"content": text, "confidence": "0.99"}]}
+            for text, start, end in [("Stir", "0.10", "0.25"), ("onion", "0.25", "0.50")]
+        ]
+        payload = {"results": {"language_code": "en-IN", "items": items}}
+        self.s3.objects[request["OutputKey"]] = (json.dumps(payload).encode(), {})
+        return {"TranscriptionJob": {"TranscriptionJobStatus": "COMPLETED"}}
 
 
-class MockPerception:
-    max_frames = 30
-    batch_size = 4
-    max_requests = 10
-    max_retries = 0
-
-    def __init__(self, *, blocked: bool = False):
-        self.blocked = blocked
-        self.calls = 0
-        self.frame_ids: list[str] = []
-
-    def _result(self, sampling, *, targeted: bool) -> VisionAnalysisResult:
-        if self.blocked:
-            raise VisionAccessBlockedError("ValidationException: Operation not allowed")
-        self.calls += 1
-        self.frame_ids = [frame.frame_id for frame in sampling.frames]
-        frame = sampling.frames[0]
-        description = "A hand stirs onion" if targeted else "A spoon rests beside a pan"
-        visual = VisualEvent(
-            id=f"visual-{self.calls}", start_seconds=frame.actual_seconds, end_seconds=frame.actual_seconds,
-            description=description, evidence=[EvidenceReference(
-                id=frame.frame_id, source_kind="visual", source_id=sampling.source_video_id,
-                start_seconds=frame.actual_seconds, end_seconds=frame.actual_seconds, uri=frame.frame_path,
-            )],
-        )
-        return VisionAnalysisResult(
-            source_video_id=sampling.source_video_id, visual_events=[visual], frames_analyzed=len(sampling.frames),
-            request_count=1, input_tokens=20, output_tokens=10, cache_key=f"vision-{self.calls}",
-        )
-
-    def analyze_sampling_result(self, sampling, *, persist_evidence=False):
-        return self._result(sampling, targeted=False)
-
-    def analyze_evidence_window(self, sampling):
-        return self._result(sampling, targeted=True)
-
-
-class FakeBedrockClient:
-    class Meta:
-        region_name = "ap-southeast-2"
-
-    meta = Meta()
-
-    def __init__(self, perception: MockPerception):
-        self.perception = perception
+class FakeBedrock:
+    def __init__(self, responses: list[str], barrier: Barrier | None) -> None:
+        self.responses = list(responses)
+        self.barrier = barrier
         self.calls = 0
 
     def converse(self, **request):
         self.calls += 1
-        frame_id = next(iter(self.perception.frame_ids))
-        payload = {
-            "name": "Onion bhaji", "name_evidence_ids": ["audio-1"],
-            "name_source_quote": "onion bhaji", "description": None,
-            "ingredients": [{
-                "id": "onion", "name": "onion", "quantity": {"qualifier": "unknown"},
-                "evidence_ids": ["audio-1"], "source_quote": "onion", "provenance": "uncertain",
-            }],
-            "states": [],
-            "actions": [{
-                "id": "stir", "instruction": "stir until soft", "ingredient_ids": ["onion"],
-                "confidence": 0.8, "evidence_ids": ["audio-1", frame_id],
-                "source_quote": "stir until soft", "provenance": "narrated",
-            }],
-            "checkpoints": [], "unresolved_gaps": [],
-        }
-        tool_name = request["toolConfig"]["tools"][0]["toolSpec"]["name"]
-        return {
-            "output": {"message": {"role": "assistant", "content": [
-                {"toolUse": {"toolUseId": "tool-1", "name": tool_name, "input": payload}},
-            ]}},
-            "stopReason": "tool_use", "usage": {"inputTokens": 120, "outputTokens": 80, "totalTokens": 200},
-            "metrics": {"latencyMs": 1},
-        }
+        if self.calls == 1 and self.barrier is not None:
+            self.barrier.wait(timeout=15)
+        response = self.responses.pop(0)
+        if response == "blocked":
+            raise ClientError({"Error": {"Code": "ValidationException", "Message": "Operation not allowed"}}, "Converse")
+        labels = [
+            part["text"].removeprefix("Frame ID: ").split(";")[0]
+            for part in request["messages"][0]["content"]
+            if part.get("text", "").startswith("Frame ID: ")
+        ]
+        assert labels
+        observations = [{
+            "kind": "other", "description": "Stir onion", "certainty": "visible",
+            "confidence": 0.95, "supporting_frame_ids": [labels[0]],
+        }] if response == "supported" else []
+        return {"output": {"message": {"content": [{"text": json.dumps({"observations": observations})}]}}}
 
 
-class FakeBedrockSession:
-    region_name = "ap-southeast-2"
+@pytest.fixture(scope="module")
+def video_bytes(tmp_path_factory) -> bytes:
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        pytest.skip("FFmpeg and FFprobe are required for synthetic orchestration tests")
+    source = tmp_path_factory.mktemp("synthetic") / "cooking.mp4"
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=10:duration=4",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+        "-pix_fmt", "yuv420p", "-y", str(source),
+    ], check=True, capture_output=True, timeout=30)
+    return source.read_bytes()
 
-    def __init__(self, client):
-        self.client_value = client
 
-    def client(self, service_name, **kwargs):
-        assert service_name == "bedrock-runtime"
-        return self.client_value
-
-
-class CycleExtractor:
-    """Use the real Strands result, then add a synthetic graph issue for review-path coverage."""
-
-    def __init__(self, wrapped):
-        self.wrapped = wrapped
-
-    def extract(self, *args, **kwargs):
-        result = self.wrapped.extract(*args, **kwargs)
-        draft = result.draft
-        first = draft.actions[0]
-        first = first.model_copy(update={"depends_on_action_ids": ["add-onion"]})
-        second = CookingAction(
-            id="add-onion", instruction="Add onion", ingredient_ids=[draft.ingredients[0].id],
-            depends_on_action_ids=[first.id], confidence=0.7, evidence=first.evidence,
+@pytest.fixture
+def pipeline(tmp_path, video_bytes):
+    def build(responses: list[str], *, fail_speech: bool = False, parallel: bool = False):
+        barrier = Barrier(2) if parallel else None
+        s3 = FakeS3()
+        transcribe = FakeTranscribe(s3, fail=fail_speech, barrier=barrier)
+        bedrock = FakeBedrock(responses, barrier)
+        storage = S3Storage(bucket_name="private-test", s3_client=s3)
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        source_key = generate_original_video_key("source-1", "cooking.mp4")
+        s3.objects[source_key] = (video_bytes, {})
+        moment = datetime.now(timezone.utc)
+        job = ProcessingJob(id="job-1", source_video_id="source-1", created_at=moment, updated_at=moment)
+        runner = ProcessingOrchestrator(
+            storage=storage,
+            transcription=TranscriptionService(storage=storage, transcribe_client=transcribe),
+            vision_factory=lambda: VisionService(
+                storage=storage, bedrock_client=bedrock, max_frames=30, max_requests=10,
+                batch_size=4, max_retries=2, cache_dir=tmp_path / "vision-cache",
+            ),
+            workspace_root=workspace,
         )
-        revised = draft.model_copy(update={"actions": [first, second]})
-        revised = type(draft).model_validate(revised.model_dump(mode="python"))
-        return result.model_copy(update={"draft": revised})
+        return runner, job, source_key, s3, transcribe, bedrock, workspace
+    return build
 
 
-def _system(tmp_path: Path, source: Path, *, blocked=False, fail_once=False):
-    storage = LocalObjectStorage(source)
-    repository = InMemoryProcessingRepository()
-    transcriber = FakeTranscriber(fail_once=fail_once)
-    perception = MockPerception(blocked=blocked)
-    bedrock = FakeBedrockClient(perception)
-    model = BedrockModel(
-        boto_session=FakeBedrockSession(bedrock), model_id="amazon.nova-lite-v1:0",
-        streaming=False, max_tokens=1200, temperature=0,
-    )
-    settings = Settings(aws_bedrock_model_id="amazon.nova-lite-v1:0", aws_bedrock_profile=None)
-    extractor = StrandsExtractionService(config=settings, model=model, cache_dir=tmp_path / "extract-cache")
-    config = OrchestrationConfig(
-        sampling=SamplingConfig(interval_seconds=0.5, frame_budget=8),
-    )
-    service = ProcessingOrchestrator(
-        storage, repository=repository, config=config,
-        transcriber_factory=lambda: transcriber,
-        vision_factory=lambda: perception,
-        extractor_factory=lambda: CycleExtractor(extractor),
-    )
-    return service, repository, transcriber, perception, bedrock
+def test_evidence_job_runs_real_media_and_parallel_aws_clients(pipeline):
+    runner, job, key, s3, transcribe, bedrock, workspace = pipeline(["supported"], parallel=True)
+
+    result = runner.run(job, key)
+
+    assert result.job.status == ProcessingJobStatus.COMPLETED, result.failures
+    assert result.job.progress_percent == 100
+    assert job.status == ProcessingJobStatus.QUEUED
+    assert result.stages == [
+        ProcessingStage.PREPROCESSING, ProcessingStage.TRANSCRIBING, ProcessingStage.ANALYZING_VISUALS,
+        ProcessingStage.ALIGNING, ProcessingStage.COMPLETED,
+    ]
+    assert result.retrieval is None
+    assert not result.unresolved
+    assert result.alignment is not None and result.alignment.matches
+    assert result.transcription is not None
+    assert [event.original_text for event in result.transcription.word_events] == ["Stir", "onion"]
+    assert result.transcription.word_events[0].start_seconds == 0.10
+    evidence = result.alignment.aligned_events[0].evidence
+    visual = next(ref for ref in evidence if ref.source_kind == "visual")
+    assert visual.uri in s3.objects
+    assert visual.start_seconds == 0.0
+    assert any(ref.uri and ref.uri.startswith("s3://private-test/audio/") for ref in evidence)
+    assert transcribe.calls == bedrock.calls == 1
+    assert not list(workspace.iterdir())
+    assert ProcessingOutcome.model_validate_json(result.model_dump_json()) == result
+
+    repeated = runner.run(job, key)
+    assert repeated.job.status == ProcessingJobStatus.COMPLETED
+    assert repeated.transcription is not None and repeated.transcription.cache_hit
+    assert repeated.vision is not None and repeated.vision.cache_hit
+    assert transcribe.calls == bedrock.calls == 1
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
-                    reason="synthetic orchestration test needs FFmpeg and FFprobe")
-def test_video_to_clarification_approved_revision_end_to_end(tmp_path):
-    source = _make_video(tmp_path / "onion.mp4")
-    service, repository, transcriber, perception, bedrock = _system(tmp_path, source)
-    job = service.create_processing_job(VIDEO_ID, f"videos/{VIDEO_ID}/upload/original.mp4", owner_id=OWNER)
-    assert service.create_processing_job(VIDEO_ID, f"videos/{VIDEO_ID}/upload/original.mp4", owner_id=OWNER) == job
-    awaiting = service.start_processing(job.id, identity=OWNER_CONTEXT)
-    assert awaiting.status.value == "awaiting_clarification", (awaiting.error_code, awaiting.error_message, transcriber.calls, perception.calls, bedrock.calls, service.get_processing_artifacts(job.id, owner_id=OWNER).artifacts.verification)
-    run = service.get_processing_artifacts(job.id, owner_id=OWNER)
-    assert run.artifacts.preprocessing.video_metadata.has_audio
-    assert run.artifacts.transcription.speech_events
-    assert run.artifacts.sampling.frames
-    assert run.artifacts.retrieval is not None
-    assert len(run.artifacts.retrieval.attempts) == 2
-    assert run.artifacts.extraction and run.artifacts.graph and run.artifacts.verification
-    assert run.artifacts.clarification and run.artifacts.clarification.pending_questions()
-    assert run.usage.total_frames <= service.config.retrieval.total_frame_budget
-    assert run.usage.visual_inference_requests <= service.config.retrieval.total_inference_request_budget
-    assert run.job.validation_status == "needs_clarification"
-    before = run.artifacts.extraction.draft
-    question = next(
-        question for question in run.artifacts.clarification.pending_questions()
-        if question.target_kind.value == "action" and question.request.related_entity_ids
-    )
-    expert = TrustedIdentityContext(actor_id="expert-1", role=ClarificationActorRole.EXPERT)
-    reviewed = TrustedIdentityContext(actor_id="reviewer-1", role=ClarificationActorRole.REVIEWER)
-    answered = submit_expert_answer(
-        run.artifacts.clarification, question.request.id, "We use one small onion.",
-        identity=expert, expected_session_version=1,
-        structured_correction=ProceduralDependencyCorrection(
-            target_id=question.request.related_entity_ids[0], depends_on_action_ids=[],
-        ),
-    )
-    answered_item = next(
-        item for item in answered.items
-        if item.question.request.id == question.request.id
-    )
-    proposal_id = answered_item.proposals[0].id
-    approved = review_correction(
-        answered, proposal_id, approve=True, identity=reviewed,
-        expected_session_version=answered.workflow_version,
-    )
-    completed = service.resume_after_clarification(
-        job.id, approved, identity=OWNER_CONTEXT, expected_session_version=approved.workflow_version,
-    )
-    assert completed.status.value == "completed"
-    assert completed.validation_status == "validated"
-    final = service.get_processing_artifacts(job.id, owner_id=OWNER)
-    assert final.artifacts.extraction.draft.id != before.id
-    assert before.ingredients[0].quantity.qualifier.value == "unknown"
-    assert final.artifacts.verification.status == RecipeValidationStatus.VALIDATED
-    assert final.artifacts.clarification.revisions[-1].draft.revision_number == 2
-    assert transcriber.calls == 1 and bedrock.calls == 1
-    assert final.usage.extraction_invocations == 1
-    assert final.stage_history[-1].stage.value == "completed"
-    stage_events = {event.stage.value: event for event in final.stage_history if event.stage.value in {"transcribing", "sampling"}}
-    assert stage_events["transcribing"].started_at <= stage_events["sampling"].completed_at
-    assert stage_events["sampling"].started_at <= stage_events["transcribing"].completed_at
-    assert json.loads(final.model_dump_json())["artifacts"]["verification"]["status"] == "validated"
-    service.start_processing(job.id, identity=OWNER_CONTEXT)
-    assert transcriber.calls == 1 and bedrock.calls == 1
-    with pytest.raises(PermissionError):
-        service.get_processing_artifacts(job.id, owner_id="other-owner")
+def test_adaptive_retrieval_resolves_evidence_with_durable_frame_reference(pipeline):
+    runner, job, key, s3, _, bedrock, workspace = pipeline(["empty", "supported"])
+
+    result = runner.run(job, key)
+
+    assert result.job.status == ProcessingJobStatus.COMPLETED, result.failures
+    assert result.stages[-3:] == [
+        ProcessingStage.ALIGNING, ProcessingStage.RETRIEVING_EVIDENCE, ProcessingStage.COMPLETED,
+    ]
+    assert result.retrieval is not None and result.retrieval.status == "sufficient"
+    attempt, = result.retrieval.attempts
+    assert result.alignment is not None and result.alignment.matches
+    ref = next(ref for event in result.alignment.aligned_events for ref in event.evidence if ref.source_kind == "visual")
+    assert ref.uri in s3.objects
+    assert ref.start_seconds in attempt.actual_timestamps_seconds
+    assert ref.start_seconds > 0
+    assert not result.unresolved
+    assert bedrock.calls == 2
+    assert not list(workspace.iterdir())
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
-                    reason="synthetic orchestration test needs FFmpeg and FFprobe")
-def test_bedrock_block_is_failed_and_keeps_local_partial_results(tmp_path):
-    source = _make_video(tmp_path / "blocked.mp4")
-    service, _, _, _, bedrock = _system(tmp_path, source, blocked=True)
-    job = service.create_processing_job(VIDEO_ID, f"videos/{VIDEO_ID}/upload/original.mp4", owner_id=OWNER)
-    failed = service.start_processing(job.id, identity=OWNER_CONTEXT)
-    run = service.get_processing_artifacts(job.id, owner_id=OWNER)
-    assert failed.status.value == "failed"
-    assert failed.error_code == "bedrock_blocked", failed.error_message
-    assert "ValidationException: Operation not allowed" in failed.error_message
-    assert run.artifacts.preprocessing is not None and run.artifacts.transcription is not None
-    assert run.artifacts.sampling is not None
-    assert run.artifacts.extraction is None and run.artifacts.verification is None
-    assert bedrock.calls == 0
+def test_two_retrieval_attempts_keep_unresolved_candidates(pipeline):
+    runner, job, key, _, _, bedrock, workspace = pipeline(["empty"] * 10)
+
+    result = runner.run(job, key)
+
+    assert result.job.status == ProcessingJobStatus.COMPLETED, result.failures
+    assert result.retrieval is not None and result.retrieval.status == "attempt_limit"
+    assert [attempt.number for attempt in result.retrieval.attempts] == [1, 2]
+    assert 3 <= bedrock.calls == result.retrieval.inference_requests_used <= 10
+    assert result.alignment is not None and not result.alignment.matches
+    assert result.unresolved == result.retrieval.clarification_candidates
+    assert len(result.unresolved) == 1
+    assert result.unresolved[0].reason == "missing visual evidence"
+    assert result.unresolved[0].evidence
+    assert not list(workspace.iterdir())
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
-                    reason="synthetic orchestration test needs FFmpeg and FFprobe")
-def test_bounded_retry_reuses_completed_transcription_and_sampling_checkpoint(tmp_path):
-    source = _make_video(tmp_path / "retry.mp4")
-    service, _, transcriber, _, _ = _system(tmp_path, source, fail_once=True)
-    job = service.create_processing_job(VIDEO_ID, f"videos/{VIDEO_ID}/upload/original.mp4", owner_id=OWNER)
-    failed = service.start_processing(job.id, identity=OWNER_CONTEXT)
-    assert failed.status.value == "failed" and failed.retryable, (failed.error_code, failed.error_message)
-    before = service.get_processing_artifacts(job.id, owner_id=OWNER)
-    assert before.artifacts.sampling is not None and before.artifacts.transcription is None, before.errors
-    retried = service.retry_failed_job(job.id, identity=OWNER_CONTEXT)
-    assert retried.status.value == "awaiting_clarification"
-    after = service.get_processing_artifacts(job.id, owner_id=OWNER)
-    assert transcriber.calls == 2
-    assert after.job.attempt == 2
-    assert after.artifacts.transcription and after.artifacts.retrieval
+@pytest.mark.parametrize(
+    ("responses", "fail_speech", "stage", "message"),
+    [
+        (["supported"], True, ProcessingStage.TRANSCRIBING, "test audio rejected"),
+        (["blocked"], False, ProcessingStage.ANALYZING_VISUALS, "Operation not allowed"),
+        (["empty", "blocked"], False, ProcessingStage.RETRIEVING_EVIDENCE, "Operation not allowed"),
+    ],
+)
+def test_analysis_failures_report_stage_and_preserve_partial_results(pipeline, responses, fail_speech, stage, message):
+    runner, job, key, _, _, bedrock, workspace = pipeline(responses, fail_speech=fail_speech)
+
+    result = runner.run(job, key)
+
+    assert result.job.status == ProcessingJobStatus.FAILED
+    assert result.job.error_message and message in result.job.error_message
+    assert result.stages[-1] == ProcessingStage.FAILED
+    assert ProcessingStage.COMPLETED not in result.stages
+    failure, = result.failures
+    assert failure.stage == stage
+    assert message in failure.message
+    assert not list(workspace.iterdir())
+    assert bedrock.calls == len(responses)
+    if stage == ProcessingStage.TRANSCRIBING:
+        assert result.transcription is None and result.vision is not None and result.vision.visual_events
+    elif stage == ProcessingStage.ANALYZING_VISUALS:
+        assert result.vision is None and result.transcription is not None and result.transcription.word_events
+    else:
+        assert result.retrieval is not None and result.retrieval.status == "bedrock_blocked"
+        assert result.alignment is not None and result.unresolved
+        assert result.transcription is not None
 
 
-def test_owner_scoped_idempotency_and_source_validation(tmp_path):
-    service, _, _, _, _ = _system(tmp_path, tmp_path / "placeholder.mp4")
-    job = service.create_processing_job(VIDEO_ID, f"videos/{VIDEO_ID}/upload/original.mp4", owner_id=OWNER)
-    same = service.create_processing_job(VIDEO_ID, f"videos/{VIDEO_ID}/upload/original.mp4", owner_id=OWNER)
-    other = service.create_processing_job(VIDEO_ID, f"videos/{VIDEO_ID}/upload/original.mp4", owner_id="other")
-    assert job.id == same.id and other.id != job.id
-    with pytest.raises(ValueError, match="private original"):
-        service.create_processing_job(VIDEO_ID, "videos/other/upload/original.mp4", owner_id=OWNER)
+def test_missing_original_reports_preprocessing_failure_and_cleans_up(pipeline):
+    runner, job, key, s3, transcribe, bedrock, workspace = pipeline([])
+    del s3.objects[key]
+
+    result = runner.run(job, key)
+
+    assert result.job.status == ProcessingJobStatus.FAILED
+    assert result.failures[0].stage == ProcessingStage.PREPROCESSING
+    assert result.failures[0].error_type == "S3ObjectNotFoundError"
+    assert not list(workspace.iterdir())
+    assert transcribe.calls == bedrock.calls == 0
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
-                    reason="synthetic orchestration test needs FFmpeg and FFprobe")
-def test_corrupt_source_fails_without_claiming_success(tmp_path):
-    corrupt = tmp_path / "corrupt.mp4"
-    corrupt.write_bytes(b"this is not media")
-    service, _, transcriber, perception, bedrock = _system(tmp_path, corrupt)
-    job = service.create_processing_job(VIDEO_ID, f"videos/{VIDEO_ID}/upload/original.mp4", owner_id=OWNER)
-    failed = service.start_processing(job.id, identity=OWNER_CONTEXT)
-    assert failed.status.value == "failed"
-    assert failed.error_code == "invalid_media"
-    assert failed.progress_percent < 100
-    assert transcriber.calls == perception.calls == bedrock.calls == 0
+def test_same_source_cannot_run_twice_at_once(pipeline, monkeypatch):
+    runner, job, key, s3, transcribe, bedrock, _ = pipeline(["supported"])
+    started, release = Event(), Event()
+    download = s3.download_file
 
+    def block_original(bucket, object_key, destination):
+        if object_key == key:
+            started.set()
+            assert release.wait(timeout=15)
+        download(bucket, object_key, destination)
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
-                    reason="synthetic orchestration test needs FFmpeg and FFprobe")
-def test_unresolved_essential_graph_gap_stays_awaiting_after_ineffective_review(tmp_path):
-    source = _make_video(tmp_path / "unresolved.mp4")
-    service, _, _, _, _ = _system(tmp_path, source)
-    job = service.create_processing_job(VIDEO_ID, f"videos/{VIDEO_ID}/upload/original.mp4", owner_id=OWNER)
-    awaiting = service.start_processing(job.id, identity=OWNER_CONTEXT)
-    assert awaiting.status.value == "awaiting_clarification"
-    run = service.get_processing_artifacts(job.id, owner_id=OWNER)
-    session = run.artifacts.clarification
-    question = next(
-        question for question in session.pending_questions()
-        if question.target_kind.value == "action" and question.request.related_entity_ids
-    )
-    target = question.request.related_entity_ids[0]
-    action = next(action for action in session.current_draft.actions if action.id == target)
-    expert = TrustedIdentityContext(actor_id="expert-2", role=ClarificationActorRole.EXPERT)
-    reviewer = TrustedIdentityContext(actor_id="reviewer-2", role=ClarificationActorRole.REVIEWER)
-    answered = submit_expert_answer(
-        session, question.request.id, "The existing order is correct.", identity=expert,
-        expected_session_version=session.workflow_version,
-        structured_correction=ProceduralDependencyCorrection(
-            target_id=target, depends_on_action_ids=action.depends_on_action_ids,
-        ),
-    )
-    answered_item = next(
-        item for item in answered.items
-        if item.question.request.id == question.request.id
-    )
-    approved = review_correction(
-        answered, answered_item.proposals[0].id, approve=True, identity=reviewer,
-        expected_session_version=answered.workflow_version,
-    )
-    still_waiting = service.resume_after_clarification(
-        job.id, approved, identity=OWNER_CONTEXT, expected_session_version=approved.workflow_version,
-    )
-    final = service.get_processing_artifacts(job.id, owner_id=OWNER)
-    assert still_waiting.status.value == "awaiting_clarification"
-    assert final.artifacts.verification.status == RecipeValidationStatus.NEEDS_CLARIFICATION
-    assert final.artifacts.clarification.pending_questions()
-    assert final.artifacts.retrieval == run.artifacts.retrieval
-    assert final.artifacts.transcription == run.artifacts.transcription
-    assert final.artifacts.vision == run.artifacts.vision
+    monkeypatch.setattr(s3, "download_file", block_original)
+    with pytest.raises(ValueError, match="original upload"):
+        runner.run(job, key.replace("source-1", "different-source"))
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        run = executor.submit(runner.run, job, key)
+        try:
+            assert started.wait(timeout=10)
+            with pytest.raises(ValueError, match="already has an evidence job in progress"):
+                runner.run(job, key)
+        finally:
+            release.set()
+        assert run.result(timeout=30).job.status == ProcessingJobStatus.COMPLETED
+    assert transcribe.calls == bedrock.calls == 1
