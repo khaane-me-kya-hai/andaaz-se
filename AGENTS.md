@@ -28,3 +28,43 @@ Before implementing a task:
 - Avoid unnecessary repository exploration.
 - Never make live AWS calls without explicit approval.
 - Use mock responses and cached results during development.
+
+## Permanent branch integration and stability rules
+
+These rules apply to every remaining development task until final submission. The repository is `khaane-me-kya-hai/andaaz-se`. Use `vineet` for development and integration, `main` as the stable release branch, and `pks` as a collaborator source branch. Treat the repository as one application.
+
+### Before every implementation
+
+- Fetch the latest remote `main`, `pks`, and `vineet` refs. Record exact commit hashes, inspect incoming changes and divergence, and identify overlapping implementations and compatibility risks before editing.
+- Reuse existing working functionality before adding code. Integrate relevant upstream changes into `vineet` safely and establish a passing baseline before implementing the next feature.
+- Recheck that working tree changes are understood and preserved. Do not assume any previously recorded branch hash remains current.
+
+### During implementation
+
+- Preserve public API contracts and frontend/backend compatibility. Prefer additive, backward-compatible schema changes. Add explicit schema versions when necessary.
+- Maintain one coherent production intelligence pipeline. Reuse compatible PKS work and do not create duplicate production modules.
+- Preserve existing DynamoDB keys and S3 evidence references. Never silently overwrite or migrate user data.
+- Preserve authentication, ownership, and privacy guarantees. Keep Bedrock support while permitting explicitly configured alternative providers. Use safe defaults or feature flags for unfinished behavior.
+- Preserve every required component of the locked product architecture.
+
+### After every implementation
+
+- Run the complete backend regression suite, FFmpeg integration tests, Python compilation, API contract tests, frontend TypeScript checks, frontend tests, available browser integration tests, frontend production build, and Git diff checks.
+- Fetch latest `main` and `pks` again before pushing. If either changed, inspect compatibility and rerun affected checks.
+- Perform a non-destructive trial merge of the latest `main` into an isolated temporary worktree or equivalent. Test the combined result, not only `vineet`.
+- If compatibility cannot be verified, report that limitation and do not claim merge readiness.
+
+### Continuous integration
+
+- Preserve existing CI and configure it to verify pushes to `vineet`, pull requests targeting `main`, and the actual proposed merged result.
+- Verify backend and frontend compatibility together, including existing security and regression tests. Never remove or weaken tests to obtain a passing build.
+- Keep routine CI free of live AWS requests and paid inference.
+
+### Git safety
+
+- Push implementation changes only to `vineet`. Do not modify `pks`, push to `main`, force-push, reset destructively, resolve conflicts blindly, or delete branches or collaborator code without authorization.
+- A final merge into `main` requires explicit approval after successful verification.
+
+### Required implementation report
+
+Every implementation report must include the latest inspected commit hashes for all three branches, upstream changes incorporated, existing code reused, compatibility issues resolved, remaining conflicts or runtime risks, regression results, isolated trial-merge results against `main`, hosted CI status, and final `vineet` commit hash.
