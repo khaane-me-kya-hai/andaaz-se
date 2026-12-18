@@ -201,3 +201,27 @@ run_adaptive_retrieval(
 `EvidenceRetrievalOutcome` contains the final `alignment` and aggregated `vision`, `attempts` with windows, actual frame times, frame/event IDs, request usage and any blocked-access error, `lineage` links between old and new aligned IDs, cumulative `frames_used` and `inference_requests_used`, unresolved IDs, `clarification_candidates` with reasons and evidence, and a status of `sufficient`, `attempt_limit`, `budget_exhausted`, `no_visual_recommendation`, or `bedrock_blocked`. `EvidenceSufficiencyResult.retrieval_results` records targeted attempt numbers and any newly supporting visual evidence. All contracts serialize through Pydantic JSON mode.
 
 Only `missing_evidence_type="visual"` recommendations produce windows. Missing speech and unobservable claims are passed through as unresolved clarification candidates. The module does not expose an HTTP endpoint or create AWS clients. `VisionAccessBlockedError` is caught and reported with partial results; other media, validation, and service errors remain explicit exceptions. Never substitute mock results during production processing.
+
+### `app.processing.extraction`
+
+```python
+StrandsExtractionService(
+    *, config: Settings | None = None,
+    limits: ExtractionConfig | None = None,
+    model: strands.models.Model | None = None,
+    cache_dir: str | Path = ".cache/extraction",
+)
+
+extract(
+    transcription: TranscriptionResult,
+    vision: VisionAnalysisResult,
+    alignment: AlignmentResult,
+    *, retrieval: EvidenceRetrievalOutcome | None = None,
+) -> ExtractionResult
+```
+
+If `retrieval` is supplied, its final vision and alignment replace the earlier arguments after source-video ID validation. The service lazily creates one Strands `Agent` with a `BedrockModel`, no external tools, no autonomous agents, and `ExtractionPayload` as its Pydantic structured-output schema. The model receives only existing event/evidence JSON. It may return ingredient, state, action, and checkpoint claims with evidence IDs, exact quotes, and `observed`/`narrated`/`inferred`/`uncertain` provenance. Local validation resolves IDs, rejects missing source quotes, derives action timestamps from supplied references, checks numeric quantities against narration, requires evidence for dependencies and parallel cues, and rejects visually inferred taste or safety checkpoints.
+
+`ExtractionResult.draft` is a `DraftRecipe`, never a `ValidatedRecipe`. It contains shared `Ingredient` and `CookingAction` models, `ActionDetail` technique/gesture evidence, `CookSyncCheckpoint` values, provenance annotations, original speech and word events, visual events, retrieval attempts/lineage, unresolved gaps and clarification candidates. A proposed title absent from the exact quote has `name_is_inferred=True` and an unresolved review note. A checkpoint records expected start/result state IDs, permitted next action IDs, observability and confirmation need. Example: “Stir onion then add milk when brown” can yield a stir action, a brown-onion state, and a conditional add-milk action if the quote and references are supplied. A taste condition is unobservable and requires user confirmation.
+
+`ExtractionConfig` defaults to `max_invocations=2`, `max_structured_output_failures=1`, `max_input_chars=40000`, `max_total_tokens=6000`, and `max_output_tokens=1200`. Strands enforces turn and structured-output limits and reports usage; SDK total-token limits are soft at a model-turn boundary, so reported overuse causes `ExtractionBudgetError`. Successful outputs are cached under evidence/model/prompt/schema/limits identity. `ExtractionResponseError` covers malformed, missing, conflicting or invented evidence and invalid references. `ExtractionAccessBlockedError` surfaces `ValidationException: Operation not allowed`; `ExtractionError` covers other service failures. All outputs support Pydantic JSON serialization. This module has no HTTP endpoint or live AWS verification.
