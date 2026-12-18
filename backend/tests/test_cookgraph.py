@@ -1,6 +1,7 @@
 """Procedural graph construction, queries, round trips, and extraction handoff."""
 
 import json
+from pathlib import Path
 from datetime import datetime, timezone
 from decimal import Decimal
 
@@ -15,6 +16,24 @@ from app.processing.graph import ProceduralCookGraph, build_cookgraph
 from app.processing.orchestration import ProcessingFailure, ProcessingOutcome
 from app.processing.transcription import TranscriptionResult
 from app.schemas import AlignedEvent, EvidenceReference, ProcessingJob, Quantity, SpeechEvent
+
+
+def test_production_imports_resolve_to_the_integrated_cookgraph_package():
+    import app.api.workflow as workflow
+    import app.processing.clarification.service as clarification
+    import app.processing.graph as graph
+    import app.processing.verification.service as verification
+    import app.storage.publication as publication
+
+    package_path = Path(graph.__file__).parent
+    assert graph.build_cookgraph.__module__ == "app.processing.graph.builder"
+    assert graph.CookGraphDocument.__module__ == "app.processing.graph.contracts"
+    assert graph.ProceduralCookGraph.__module__ == "app.processing.graph.queries"
+    assert not (package_path / "cookgraph.py").exists()
+    assert clarification.build_cookgraph is graph.build_cookgraph
+    assert publication.build_cookgraph is graph.build_cookgraph
+    assert verification.ProceduralCookGraph is graph.ProceduralCookGraph
+    assert workflow.ExtractionService is ExtractionService
 
 
 def _claim(key, kind, text=None, links=(), *, time=0.5, basis="stated", quantity=None, gap_kind=None):

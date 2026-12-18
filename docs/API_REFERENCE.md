@@ -179,165 +179,72 @@ The selected production interface is `ExtractionService.extract(outcome: Process
 
 ### `app.processing.graph`
 
-```python
-build_cookgraph(draft: DraftRecipe) -> CookGraphBuildResult
-validate_draft_recipe(draft: DraftRecipe) -> list[GraphDiagnostic]
-validate_cookgraph(graph: CookGraph) -> list[GraphDiagnostic]
-load_networkx(graph: CookGraph | str | bytes | dict) -> networkx.MultiDiGraph
-serialize_networkx(network: networkx.MultiDiGraph) -> CookGraph
-
-action_assessment(graph, action_id, completed_actions=(), *, confirmed_checkpoints=(), observed_checkpoints=(), satisfied_conditions=()) -> TransitionAssessment
-check_transition(
-    graph: CookGraph | networkx.MultiDiGraph,
-    action_id: str,
-    completed_actions: Iterable[str] = (),
-    *, confirmed_checkpoints: Iterable[str] = (),
-    observed_checkpoints: Iterable[str] = (),
-    satisfied_conditions: Iterable[str] = (),
-) -> TransitionAssessment
-
-available_actions(graph, completed_actions, *, confirmed_checkpoints=(), observed_checkpoints=(), satisfied_conditions=()) -> list[str]
-get_valid_next_actions(graph, completed_actions, *, confirmed_checkpoints=(), observed_checkpoints=(), satisfied_conditions=()) -> list[str]
-missing_prerequisites(graph, action_id, completed_actions, *, confirmed_checkpoints=(), observed_checkpoints=(), satisfied_conditions=()) -> list[str]
-action_prerequisites(graph, action_id) -> list[str]
-get_execution_layers(graph) -> list[list[str]]
-get_parallel_actions(graph, action_id: str | None = None) -> list[list[str]]
-expected_action_states(graph, action_id: str) -> dict[str, list[str]]
-get_checkpoints(graph, action_id: str | None = None) -> list[dict]
-get_ingredient_state_history(graph, ingredient_id: str) -> list[str]
-get_relevant_evidence(graph, entity_id: str, *, limit: int = 20) -> list[EvidenceReference]
-contextual_subgraph(graph, entity_ids, *, radius: int = 1, max_nodes: int = 100) -> CookGraph
-```
-
-### TacitVerify module
-
-`app.processing.verification` is a deterministic Python module. It makes no model or AWS calls. Public interfaces are:
+The authoritative package is `backend/app/processing/graph/` with `builder.py`, `contracts.py`, `queries.py`, and `__init__.py`. Do not import or recreate the removed `app.processing.graph.cookgraph` module. `build_cookgraph()` returns the selected `ProceduralCookGraph` wrapper around its versioned `CookGraphDocument`.
 
 ```python
-verify_draft(draft: DraftRecipe, graph: CookGraph | CookGraphBuildResult | None = None, *, video_duration_seconds: float | None = None) -> VerificationOutcome
-revalidate_draft(draft: DraftRecipe, graph: CookGraph | CookGraphBuildResult | None = None, *, video_duration_seconds: float | None = None) -> VerificationOutcome
-verify_evidence(draft: DraftRecipe, *, video_duration_seconds: float | None = None) -> list[ValidationIssue]
-validate_quantities(draft: DraftRecipe) -> tuple[list[ValidationIssue], list[ClaimVerification]]
-detect_contradictions(draft: DraftRecipe) -> tuple[list[ValidationIssue], list[ClaimVerification]]
-assess_graph_consistency(draft: DraftRecipe, graph: CookGraph | CookGraphBuildResult | None = None) -> list[ValidationIssue]
-assess_cooksync_readiness(draft: DraftRecipe, graph: CookGraph | None = None) -> list[CookSyncCheckpointReadiness]
-detect_knowledge_gaps(draft: DraftRecipe, issues: list[ValidationIssue] | None = None) -> list[VerificationClarificationCandidate]
+build_cookgraph(extraction: ExtractionOutcome) -> ProceduralCookGraph
+ProceduralCookGraph.document -> CookGraphDocument
+ProceduralCookGraph.to_json() -> str
+ProceduralCookGraph.from_json(payload: str | bytes) -> ProceduralCookGraph
+ProceduralCookGraph.to_networkx() -> networkx.MultiDiGraph
+ProceduralCookGraph.prerequisites(action_id: str) -> ActionPrerequisites
+ProceduralCookGraph.candidate_next_actions(*, completed_action_ids=(), satisfied_condition_ids=(), current_state_ids=(), active_action_ids=()) -> list[ExtractedClaim]
+ProceduralCookGraph.permitted_transitions(action_id: str, *, current_state_ids=None) -> list[StateTransition]
+ProceduralCookGraph.ingredient_states(ingredient_id: str) -> list[ExtractedClaim]
+ProceduralCookGraph.checkpoints(action_id: str, *, observable_only=False) -> list[ExtractedClaim]
+ProceduralCookGraph.pending_checkpoints(action_id: str, *, satisfied_checkpoint_ids=()) -> list[ExtractedClaim]
+ProceduralCookGraph.parallel_actions(action_id: str) -> list[ExtractedClaim]
+ProceduralCookGraph.unresolved_conditions(action_id: str | None = None) -> list[ExtractedClaim]
+ProceduralCookGraph.evidence_for(claim_id: str, *, include_relationships=False) -> list[EvidenceReference]
 ```
 
-`VerificationOutcome` serializes through Pydantic JSON methods and carries a stable validation ID, source/draft/graph IDs, status, structured issues, claim-level dispositions, unresolved issue IDs, nonessential uncertainties, clarification candidates, CookSync checkpoint readiness, and a separate empty-by-default proposed-corrections list. `REJECTED` is reserved for evidence-integrity failures such as cross-video or out-of-duration references. `NEEDS_CLARIFICATION` means deterministic checks found unresolved essential claims or graph errors. `VALIDATED` means no blocking findings under the implemented lexical and structural rules. Nonessential unknown quantities and CookSync readiness gaps are still surfaced as candidates and readiness items, while remaining outside the global publication status. It is not proof of semantic correctness, cooking safety, expert approval, publication consent, or taste. Confidence scores do not replace evidence. Qualitative phrases and unknown quantities stay intact. Revalidation reruns the same checks and never modifies the input draft.
+Graph nodes retain the source extraction claim or an evidence reference. Typed edges represent ingredient, quantity, state, action, dependency, precondition, conditional, parallel, checkpoint, and evidence-support relationships. Queries use only caller-supplied progress/confirmation sets. Missing actions, states, and conditions remain unsatisfied. CookSync must separately enforce user confirmation for unobservable checkpoints and persist session state. The graph is an unvalidated draft until TacitVerify and the expert workflow complete.
 
-The verifier is deliberately conservative. It checks direct cited phrases for numeric measures and identifies explicit overlapping negation only when a speech/visual pair shares a subject term. It does not translate units, infer ingredient identity from images, treat nearby unrelated actions as contradictions, or convert ambiguous phrases into measurements. Knowledge-gap classification is deterministic and heuristic, so an operator must review candidates.
-
-All graph queries accept either the shared Pydantic `CookGraph` or an already-loaded `networkx.MultiDiGraph`. `TransitionAssessment.status` is `supported`, `blocked`, or `unknown`; it also reports missing actions, unmet conditions, and required checkpoint IDs. `completed_actions`, `confirmed_checkpoints`, `observed_checkpoints`, and `satisfied_conditions` are explicit caller-supplied session facts. Absence from these sets never implies completion. Checkpoint IDs are stable IDs returned by `get_checkpoints()`. Every permitted next action is blocked until its checkpoint is explicitly recorded as observed or confirmed. An observable checkpoint accepts `observed_checkpoints` or `confirmed_checkpoints`. An unobservable checkpoint accepts only `confirmed_checkpoints`, which the future CookSync client must populate through user confirmation.
-
-`get_execution_layers()` honors action dependencies and returns parallel-ready actions together when no dependency orders them. `contextual_subgraph()` preserves the requested seed entities within its node limit and rejects a limit smaller than the resolved seed set. `get_parallel_actions()` reports declared parallel groups. `get_ingredient_state_history()` is a static state-transition ordering, not a live session state. `get_relevant_evidence()` and `contextual_subgraph()` are bounded, evidence-preserving retrieval primitives for future GraphRAG integration. They do not generate answers or perform authorization. `GraphValidationError` is raised when loading or serializing an invalid graph; `validate_*()` returns structured diagnostics for inspection. Unknown condition/state/action claims remain visible as diagnostics or an `unknown` assessment instead of being silently treated as true.
-
-## Expert clarification workflow
-
-`app.processing.clarification` uses Pydantic contracts and deterministic local functions. It has no AWS/LLM calls and no HTTP endpoint. The hosting API must supply `TrustedIdentityContext` from authenticated authorization data. A person-entered name alone is never trusted. Experts submit verbatim answers and optional discriminated typed correction values. An answer without a typed correction is retained and marked as requiring structured confirmation. Reviewer identities approve or reject each proposal. An owner/reviewer applies only approved proposals against an expected workflow version and draft revision.
-
-Public interfaces:
+### TacitVerify
 
 ```python
-generate_targeted_questions(draft: DraftRecipe, verification: VerificationOutcome) -> list[ClarificationQuestion]
-create_clarification_session(draft, verification, graph=None, *, identity: TrustedIdentityContext) -> ClarificationSession
-list_pending_questions(session: ClarificationSession) -> list[ClarificationQuestion]
-submit_expert_answer(session, question_id, original_answer, *, identity, expected_session_version, structured_correction=None) -> ClarificationSession
-skip_question(session, question_id, *, identity, expected_session_version, reason="Skipped by expert") -> ClarificationSession
-review_correction(session, correction_id, *, approve, identity, expected_session_version, note=None) -> ClarificationSession
-apply_approved_corrections(session, *, identity, expected_session_version, expected_revision_id, graph_builder=build_cookgraph, verifier=revalidate_draft) -> ClarificationSession
-unresolved_essential_gaps(session: ClarificationSession) -> list[str]
+validate_cookgraph(graph: ProceduralCookGraph) -> TacitVerifyResult
 ```
 
-`ClarificationService` is an injectable facade over the same operations. Structured corrections cover ingredient identity/quantity, utensil capacity, action, state, completion condition, observable checkpoint, dependencies, duration, and temperature. Corrections are immutable proposals. Rejected or conflicting proposals cannot modify a draft. To resolve a conflict, a reviewer may reject a not-yet-applied approval and leave the other reviewed proposal intact.
+`app.processing.verification` runs deterministic evidence, quantity, structural, procedural, contradiction, and checkpoint checks. It returns `TacitVerifyResult` with status, issues, checkpoints, clarification requests, unresolved candidates, and upstream failures. It does not invoke a model, edit the extraction, approve a recipe, or publish it. The selected `ClarificationService` calls `validate_cookgraph()` again after approved corrections.
 
-Applying corrections creates a new `DraftRecipe` with an incremented `revision_number`, deterministic `revision_id`, stable `source_draft_id`, human provenance annotations, and the original evidence plus answer-linked `EvidenceSourceKind.HUMAN` references. Those human references have no video timestamps. Their URI binds the answer, question, approval, revision, and target. Original speech, visual events, evidence IDs, and prior revision snapshots remain available. The service then calls `build_cookgraph()` and `revalidate_draft()`. A stale expected revision is rejected. Human answer and reviewer context are retained separately from the original video source.
+### Expert clarification
 
-Example: if a draft lists `250 ml` milk without direct source support, the service asks what the family records for milk and shows the cited recording. The cook answers `I add 250 ml of milk.` and submits a typed exact `Quantity(amount=250, unit="ml")`. A reviewer approves it. The immutable new draft contains an exact quantity annotation with human provenance, a source-answer reference and original video references. CookGraph is rebuilt and TacitVerify validates the revised evidence binding. A qualitative answer such as `a small katori` remains approximate with no amount or unit. Unknowns are never converted to invented measurements.
-
-The answer and approval workflow is separate from recipe publication, family access control, and sharing consent. DynamoDB persistence and authenticated FastAPI orchestration are pending. See [Testing](TESTING.md) and [Cost management](COST_MANAGEMENT.md).
-
-## Processing orchestration service
-
-`app.processing.orchestration.ProcessingOrchestrator` coordinates the existing local and AWS-backed intelligence modules. It is a synchronous service for a future authenticated worker/API integration. This implementation adds no HTTP routes and does not create an AWS client at module import. An injected `ProcessingRepository` stores serializable run checkpoints. The default `InMemoryProcessingRepository` is thread-safe for tests and local use but loses data when its process exits.
-
-Public service interfaces:
+The local workflow is implemented by `app.processing.clarification.ClarificationService`, which accepts a `ClarificationRepository` and an explicit authorization callback. The connected API supplies trusted actor IDs and uses `DynamoClarificationRepository` for durable owner-scoped revisions and answer history.
 
 ```python
-ProcessingOrchestrator(storage, *, repository=None, config=None,
-    transcriber_factory=None, vision_factory=None, extractor_factory=None,
-    preprocess=preprocess_video, sampler=sample_video,
-    workspace_root=None, worker_concurrency=2)
-
-create_processing_job(source_video_id: str, source_key: str, *, owner_id: str) -> ProcessingJob
-start_processing(job_id: str, *, identity: TrustedIdentityContext) -> ProcessingJob
-get_job_status(job_id: str, *, owner_id: str) -> ProcessingJob
-get_processing_artifacts(job_id: str, *, owner_id: str) -> ProcessingRun
-resume_after_clarification(job_id: str, session: ClarificationSession, *,
-    identity: TrustedIdentityContext, expected_session_version: int) -> ProcessingJob
-retry_failed_job(job_id: str, *, identity: TrustedIdentityContext) -> ProcessingJob
+ClarificationService(repository, *, authorize, clock=...)
+create_draft(draft_id: str, extraction: ExtractionOutcome, *, actor_id: str) -> ClarificationDraft
+get_draft(draft_id: str, *, actor_id: str) -> ClarificationDraft
+submit_answer(draft_id, revision_id, case_id, *, actor_id, answer: ExpertAnswer, reason: str) -> ClarificationCase
+review_answer(draft_id, revision_id, case_id, *, actor_id, approved: bool, reason: str) -> ClarificationCase
+supersede_answer(draft_id, revision_id, case_id, *, actor_id, reason: str) -> ClarificationCase
+apply_approved(draft_id, revision_id, case_ids, *, actor_id) -> DraftRevision
 ```
 
-`ProcessingRepository` is a protocol with `create(run) -> (run, created)`, owner-scoped `get(job_id)`, `get_by_idempotency_key(key)`, and optimistic `save(run, expected_updated_at=None)`. `InMemoryProcessingRepository` supports local tests. `DynamoProcessingRepository` is the durable owner-bound implementation. It writes content-addressed S3 snapshots before conditional DynamoDB metadata transactions. Current `ProcessingRun` fields include the `ProcessingJob`, repository version, owner scope, idempotency/config fingerprints, source key, serialized intermediate contracts, stage history, errors and usage. The result contracts cover FFmpeg metadata, `TranscriptionResult`, sampling, vision, alignment, `EvidenceRetrievalOutcome`, `ExtractionResult`, `CookGraphBuildResult`, `VerificationOutcome`, and `ClarificationSession`.
+Answers and reviews are revision-bound. Corrections are typed, require expert submission and review, create immutable revisions, rebuild CookGraph, and rerun TacitVerify. Unknown answers preserve uncertainty and do not modify recipe claims. HTTP request/response examples and the current routes are in [API.md](API.md).
 
-The job `status` is `queued`, `running`, `awaiting_clarification`, `completed`, or `failed`. `stage`, `progress_percent`, `created_at`, `updated_at`, `attempt`, `retryable`, `error_code`, `error_message`, `validation_status`, and timestamped `stage_history` remain distinct. A completed job has `validation_status="validated"` and is ready for owner review. It does not mean publication or sharing occurred. Essential issues pause the job with `awaiting_clarification`. `resume_after_clarification()` accepts the updated session only when it belongs to the job, applies only separately approved typed corrections, rebuilds CookGraph and reruns TacitVerify. It uses saved upstream artifacts and does not repeat Transcribe, vision, retrieval or extraction. If essential issues remain, the job stays awaiting clarification with newly generated questions. `retry_failed_job()` is explicit and limited by `OrchestrationConfig.max_job_attempts` (default two total attempts).
+### Processing and persistence
 
-Example status responses are Pydantic `ProcessingJob` JSON:
-
-```json
-{"id":"job-…","source_video_id":"video-1","status":"running","stage":"retrieving_evidence","progress_percent":70,"attempt":1,"retryable":false,"validation_status":null,"stage_history":[]}
-```
-
-```json
-{"id":"job-…","source_video_id":"video-1","status":"awaiting_clarification","stage":"awaiting_clarification","progress_percent":96,"attempt":1,"retryable":false,"validation_status":"needs_clarification","stage_history":[]}
-```
-
-```json
-{"id":"job-…","source_video_id":"video-1","status":"failed","stage":"failed","progress_percent":45,"attempt":1,"retryable":false,"error_code":"bedrock_blocked","error_message":"ValidationException: Operation not allowed","stage_history":[]}
-```
-
-The ellipsis stands for generated IDs. In actual responses, `stage_history` contains timestamped `ProcessingStageEvent` values and failure detail. `ProcessingUsage` reports configured bounds, selected/additional/total frames, visual request and token counts, extraction invocations and token counts, Transcribe duration limit and cache hits. Counts are actual module-reported values and never include a fabricated response.
-
-The methods check that `owner_id` matches the stored job scope. This is an ownership boundary inside the service, not authentication. The API must derive `owner_id` and `TrustedIdentityContext` from verified authorization data and enforce expert/reviewer membership before accepting clarification session changes. Do not expose private job data through unauthenticated endpoints. Original S3 source keys must match `videos/{source_video_id}/{upload-id}/original.<supported extension>`.
-
-The orchestrator and persistence adapters reuse compatible patterns inspected in `pks`, including owner partitions, conditional transactions, strong reads, and content-addressed artifacts. The branch's `app.agents.extraction.ExtractionService`/`ExtractionOutcome`, `TacitVerifyStatus`, `DynamoProcessingJobRepository`, and draft types do not match vineet's `StrandsExtractionService`/`ExtractionResult`, `VerificationOutcome`, `ClarificationSession`, `RecipeRevision`, or repository protocol. The persistence layer was adapted to vineet contracts. No alternate `pks` workflow or intelligence modules were merged. Authenticated routes remain pending.
-
-The workspace is temporary and removed at the end of each processing call. The durable repository stores needed local files as private, content-addressed S3 objects, replaces local paths in the persisted snapshot with stable S3 URIs, and restores files into the next workspace when processing resumes. Original media is referenced through its registered key and is never copied or removed. The current HTTP routes do not expose these artifacts. Authentication and repository wiring into a production worker/API remain pending.
-
-## Durable persistence and private publication interfaces
-
-These are Python service interfaces only. Prompt 15 adds no FastAPI route and performs no live AWS request.
+The connected production entry is `app.api.workflow.Workflow`. Authenticated FastAPI routes own request validation and actor identity. `Workflow.claim()` conditionally claims an owner-scoped job, records consent when Gemini is selected, and `run_claimed()` calls `ProcessingOrchestrator.run()` and the existing `ExtractionService`. The orchestrator is a synchronous pipeline service invoked by the API's background task. It does not define a second HTTP API or repository.
 
 ```python
+ProcessingOrchestrator.run(job: ProcessingJob, source_key: str, *, on_stage=None, external_ai_consent: bool = False) -> ProcessingOutcome
+ExtractionService.extract(outcome: ProcessingOutcome, *, external_ai_consent: bool = False) -> ExtractionOutcome
 DynamoTable(*, client=None, config=None, table_name=None)
-get_dynamo_table() -> DynamoTable
 OwnerStorage(owner_id: str, *, table: DynamoTable, s3: S3Storage)
-OwnerStorage.register_source(source_video_id: str, original_key: str) -> None
-OwnerStorage.original_key(source_video_id: str) -> str
-
-DynamoProcessingRepository(owner: OwnerStorage)
-create(run: ProcessingRun) -> tuple[ProcessingRun, bool]
-get(job_id: str, *, owner_id: str | None = None) -> ProcessingRun | None
-get_by_idempotency_key(key: str, *, owner_id: str | None = None) -> ProcessingRun | None
-save(run: ProcessingRun, *, expected_updated_at=None) -> ProcessingRun
-restore_for_workspace(run, workspace, *, original_video_path) -> ProcessingRun
-list_jobs(*, owner_id=None, limit=50, after=None) -> ProcessingCheckpointPage
-
-DynamoRecipeRepository(owner: OwnerStorage)
-save(session: ClarificationSession, *, expected_workflow_version=None) -> ClarificationSession
-get(recipe_id: str) -> ClarificationSession | None
-get_revision(recipe_id: str, revision_id: str) -> RecipeRevision | None
-list_revisions(recipe_id: str, *, limit=100) -> list[RecipeRevision]
-list_recipes(*, limit=50, after=None) -> RecipeHeadPage
-
-RecipePublicationService(recipes: DynamoRecipeRepository, *, clock=...)
-approve(recipe_id, revision_id, *, owner_id, actor_id) -> RecipePublicationApproval
-publish(recipe_id, revision_id, approval_id, *, owner_id, actor_id, title) -> PublishedRecipe
-get_published(recipe_id, *, owner_id, revision_id=None) -> PublishedRecipe | None
+DynamoProcessingJobRepository(owner: OwnerStorage)
+DynamoClarificationRepository(owner: OwnerStorage)
 ```
 
-`OwnerStorage` is an owner-scoped capability and validates source registration and evidence provenance. Durable job reads and writes are limited to its owner partition. `ProcessingRun.repository_version` is incremented after each successful conditional checkpoint. The S3 snapshot keeps full stage history and large contracts; DynamoDB stores a small typed status record and artifact pointer. Local audio, frame, and preprocessing paths are rewritten into permanent S3 URIs before persistence. `restore_for_workspace()` verifies and restores files after process restart. Checksum, size, owner-prefix, and source checks fail closed.
+`DynamoProcessingJobRepository` stores conditional job checkpoints and S3 artifact references while preserving the existing owner/source keys. `DynamoClarificationRepository` stores draft heads, immutable revision bodies/graphs/validation, and clarification cases. `OwnerStorage` validates source registration, owner scope, evidence source, bucket, size, and digest. No schema migration or existing-record rewrite is performed by this integration.
 
-`DynamoRecipeRepository` stores clarification questions, answer/edit histories, approval records, human evidence, and revision lineage in immutable S3 ledgers/revision artifacts. Its DynamoDB recipe head points to the current revision independently from historical revision rows. Each update requires the expected workflow version. `RecipePublicationService.approve()` is separate from `publish()`. Both require the trusted owner ID supplied by the future authenticated caller. Approval captures exact revision/graph/verification digests. Publication rechecks the current revision and deterministic validation, rejects unresolved essential issues, and sets visibility to private. It does not enable sharing.
+### Recipe publication and connected APIs
 
-Important persistence errors are `PersistenceError` for storage failures, `PersistenceConflict` for stale conditional writes, and `PublicationNotReady` when a recipe revision fails the publication boundary. S3/local paths never become public responses. A future API must apply authorization before calling these services. See [Persistence](PERSISTENCE.md) for table keys, IAM and recovery details.
+`app.storage.publication.RecipePublicationService` is the single private publication boundary. It requires authorization for the actor, current exact revision, passed TacitVerify result, and revision-bound approval before publication. Published visibility remains private. `app.api.routes.recipes` exposes draft, validation, clarification, approval, correction, and publication routes. `app.api.routes.cooksync` uses the same CookGraph contracts and persisted session repositories for the existing manual tracker. Upload, processing, playback, translator, utensil calibration, recipe, and CookSync routes are listed in [API.md](API.md).
+
+`GET /api/health` returns the selected provider and model without exposing credentials. `POST /api/jobs/{job_id}/start` accepts `external_ai_consent: true` only when the selected provider is Gemini. The consent is saved with provider/model/time provenance and rechecked by the worker. Bedrock remains the default. There is no automatic provider fallback.
+
+### Duplicate and compatibility boundary
+
+Use only `app.agents.extraction.ExtractionService` for the production Strands extraction path, `app.processing.graph` for CookGraph, `app.processing.verification` for TacitVerify, `app.processing.clarification` for revision-bound expertise, `app.processing.orchestration` for multimodal processing, and `app.storage` for persistence/publication. The integration commit `0b33748` selected the connected PKS contracts represented by commit `59491a5`. Superseded Vineet source implementations remain in Git history and are not production modules. Preserve useful behavior through compatible changes and regression tests within the selected modules. Do not duplicate module responsibilities under new package or class names.

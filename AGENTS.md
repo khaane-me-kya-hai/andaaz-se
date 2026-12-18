@@ -47,6 +47,15 @@ These rules apply to every remaining development task until final submission. Th
 - Preserve authentication, ownership, and privacy guarantees. Keep Bedrock support while permitting explicitly configured alternative providers. Use safe defaults or feature flags for unfinished behavior.
 - Preserve every required component of the locked product architecture.
 
+### Duplicate prevention and authoritative modules
+
+- Before creating a module, class, route, or frontend client, search the current source tree and production imports for an existing implementation and inspect its contracts and tests.
+- Treat integration commit `0b33748` and the connected PKS production stack as preserved. For CookGraph, the authoritative package is `backend/app/processing/graph/{builder.py,contracts.py,queries.py,__init__.py}`, selected from commit `59491a5`. Do not recreate the superseded `backend/app/processing/graph/cookgraph.py` implementation from commit `328a7b2`.
+- Keep one production path through `app.agents.extraction`, `app.processing.graph`, `app.processing.verification`, `app.processing.clarification`, `app.processing.orchestration`, and `app.storage`. Reuse `app.api.workflow.Workflow` and the existing authenticated routes. Retain the explicitly selected Bedrock/Gemini adapter in `app.processing.model_providers` and the existing VisionService/Strands contracts.
+- Audit API routes, frontend clients, DynamoDB/S3 repositories, publication, and CookSync together when a contract changes. Verify imports and end-to-end callers before removing code. Preserve unique supported behavior from either branch by porting it into the selected module with regression coverage.
+- Remove code only when the current production tree demonstrates it is unreachable or redundant. Historical commits and ignored bytecode are not production modules. Update stale documentation that references superseded module paths or contracts.
+- Add import/contract regression checks when reconciliation identifies a duplicate or compatibility risk. Never delete or weaken existing tests to conceal a mismatch.
+
 ### After every implementation
 
 - Run the complete backend regression suite, FFmpeg integration tests, Python compilation, API contract tests, frontend TypeScript checks, frontend tests, available browser integration tests, frontend production build, and Git diff checks.

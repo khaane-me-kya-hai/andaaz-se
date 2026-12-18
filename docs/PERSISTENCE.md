@@ -1,6 +1,6 @@
 # Durable processing and private recipe persistence
 
-Prompt 15 adds owner-scoped DynamoDB repositories and private, content-addressed S3 artifacts. It provisions no AWS resources and adds no public HTTP routes. A caller must build `OwnerStorage` from an authenticated owner identity. The existing development upload routes are loopback-only and do not yet register ownership. A future authenticated upload handler must call `OwnerStorage.register_source()` after validating the issued original-video key.
+The connected application uses owner-scoped DynamoDB repositories and private, content-addressed S3 artifacts. It provisions no AWS resources. Authenticated upload routes resolve trusted owner identity, verify the private staging object, seal the original under a generated key, and register the source with `OwnerStorage` before processing. `app.api.workflow.Workflow` binds storage repositories to the authenticated owner. Runtime APIs and schemas are documented in [API](API.md).
 
 ## Configuration and region
 
@@ -22,17 +22,15 @@ The table has only a partition key `PK` (String) and sort key `SK` (String). No 
 | PK | SK | Stored information |
 | --- | --- | --- |
 | `SOURCE#{sha256(source_video_id)}` | `OWNER` | Immutable owner hash, source ID, configured bucket, and original video key. This global binding prevents another owner from registering the same source ID. |
-| `OWNER#{owner_hash}` | `JOB#{sha256(job_id)}` | Bounded current processing status, stage, version, source ID, idempotency hash, timestamp, and S3 snapshot reference. Stage history and large contracts are kept in S3. |
+| `OWNER#{owner_hash}` | `JOB#{sha256(job_id)}` | Current stored job contract, status, stage history, optimistic write version, and artifact references. |
 | `OWNER#{owner_hash}` | `JOBHISTORY#{job_hash}#{version:020d}` | Immutable pointer to a processing checkpoint snapshot. |
-| `OWNER#{owner_hash}` | `IDEMP#{sha256(idempotency_key)}` | Owner-scoped mapping from an idempotency key to the durable job ID. |
-| `OWNER#{owner_hash}` | `RECIPE#{sha256(recipe_id)}` | Current recipe revision pointer, workflow and write versions, validation status, and current clarification-ledger reference. |
-| `OWNER#{owner_hash}` | `REV#{recipe_hash}#{sha256(revision_id)}` | Immutable revision metadata and S3 artifact pointer with draft, graph, and validation digests. |
-| `OWNER#{owner_hash}` | `CLARIFICATION#{recipe_hash}#{workflow_version:020d}` | Immutable pointer to a versioned question, answer, edit, and reviewer-decision ledger. |
-| `OWNER#{owner_hash}` | `APPROVAL#{recipe_hash}#{sha256(approval_id)}` | Explicit owner approval tied to one immutable draft, graph, validation result, and revision. |
-| `OWNER#{owner_hash}` | `PUBLICATION#{recipe_hash}#{sha256(revision_id)}` | Immutable private publication receipt for one revision. |
-| `OWNER#{owner_hash}` | `PUBLISHED#{sha256(recipe_id)}` | Current private cookbook publication pointer. It can advance while older receipts remain readable. |
+| `OWNER#{owner_hash}` | `RECIPE#{sha256(draft_id)}` | Owner-scoped current draft/revision pointer, write version, and revision-bound clarification case metadata. |
+| `OWNER#{owner_hash}` | `REV#{sha256(draft_id)}#{sha256(revision_id)}` | Immutable revision metadata and S3 artifact references for extraction, graph, and validation. |
+| `OWNER#{owner_hash}` | `APPROVAL#{sha256(draft_id)}#{sha256(approval_id)}` | Explicit owner approval tied to one immutable draft revision and validated graph. |
+| `OWNER#{owner_hash}` | `PUBLICATION#{sha256(draft_id)}#{sha256(revision_id)}` | Immutable private publication receipt for one revision. |
+| `OWNER#{owner_hash}` | `PUBLISHED#{sha256(draft_id)}` | Current private cookbook publication pointer. It can advance while older receipts remain readable. |
 
-Point reads are strongly consistent. Owner listings use paginated `Query` calls restricted to the owner's partition and a sort-key prefix. The DynamoDB head never contains a transcript, frame, graph, or full clarification ledger. Processing/job and recipe writes use conditional transactions with version checks. S3 objects are written and verified before DynamoDB metadata can reference them.
+Point reads are strongly consistent. Owner listings use paginated `Query` calls restricted to the owner partition and a sort-key prefix. DynamoDB stores bounded job/draft metadata and revision-bound clarification case summaries, while large outcomes, extraction, graph, validation, and revision artifacts remain in S3. Writes use conditional transactions and version checks. S3 objects are written and verified before DynamoDB metadata can reference them.
 
 ## S3 object layout and integrity
 
@@ -45,7 +43,7 @@ artifacts/v1/{owner_hash}/drafts/{recipe_hash}/clarification/{sha256}.json
 artifacts/v1/{owner_hash}/drafts/{recipe_hash}/revisions/{revision_hash}/{sha256}.json
 ```
 
-Processing snapshots contain `ProcessingRun`, `ProcessingArtifacts`, `ProcessingUsage`, job state, stage history, errors, visual observations, RecipeAlign/retrieval results, extraction, CookGraph, TacitVerify, and clarification results. Local audio and sampled-frame paths are replaced by permanent `s3://` references in the stored snapshot. File objects use content hashes and conditional create. When a resumed orchestration run needs local files, the repository verifies size and SHA-256, restores them into that run's temporary workspace, and rewrites its in-memory paths. Workspace copies are removed when processing ends. The original is referenced by its existing private object key and is never copied or deleted by persistence.
+Processing snapshots contain `ProcessingOutcome`, stage history, errors, visual observations, RecipeAlign/retrieval results, and provider usage. Extraction outcomes and immutable draft revision artifacts are stored through their dedicated repository flows. Local audio and sampled-frame paths are replaced by permanent `s3://` references in the stored snapshot. File objects use content hashes and conditional create. When a resumed orchestration run needs local files, the repository verifies size and SHA-256, restores them into that run's temporary workspace, and rewrites its in-memory paths. Workspace copies are removed when processing ends. The original is referenced by its existing private object key and is never copied or deleted by persistence.
 
 Clarification ledgers retain questions, original expert answers, edits, reviewer approvals/rejections, and human evidence provenance. Each `RecipeRevision` separately stores its draft, evidence, CookGraph, and TacitVerify result in an immutable, content-addressed S3 artifact. The current revision pointer changes only in a conditional DynamoDB transaction. Historical revisions remain readable. Publication receipts point to the selected immutable revision. They are private and do not grant Recipe Relay sharing consent.
 
@@ -55,34 +53,32 @@ Each S3 artifact reference carries the bucket, object key, byte count, and SHA-2
 
 ```python
 DynamoTable(*, client=None, config=None, table_name=None)
-get_dynamo_table() -> DynamoTable
 OwnerStorage(owner_id: str, *, table: DynamoTable, s3: S3Storage)
 OwnerStorage.register_source(source_video_id: str, original_key: str) -> None
 OwnerStorage.original_key(source_video_id: str) -> str
-DynamoProcessingRepository(owner: OwnerStorage)
-DynamoProcessingRepository.create(run: ProcessingRun) -> tuple[ProcessingRun, bool]
-DynamoProcessingRepository.get(job_id: str, *, owner_id: str | None = None) -> ProcessingRun | None
-DynamoProcessingRepository.get_by_idempotency_key(key: str, *, owner_id: str | None = None) -> ProcessingRun | None
-DynamoProcessingRepository.save(run: ProcessingRun, *, expected_updated_at=None) -> ProcessingRun
-DynamoProcessingRepository.restore_for_workspace(run, workspace, *, original_video_path) -> ProcessingRun
-DynamoProcessingRepository.list_jobs(*, owner_id=None, limit=50, after=None) -> ProcessingCheckpointPage
-DynamoRecipeRepository(owner: OwnerStorage)
-DynamoRecipeRepository.save(session: ClarificationSession, *, expected_workflow_version=None) -> ClarificationSession
-DynamoRecipeRepository.get(recipe_id: str) -> ClarificationSession | None
-DynamoRecipeRepository.get_revision(recipe_id: str, revision_id: str) -> RecipeRevision | None
-DynamoRecipeRepository.list_revisions(recipe_id: str, *, limit=100) -> list[RecipeRevision]
-DynamoRecipeRepository.list_recipes(*, limit=50, after=None) -> RecipeHeadPage
-RecipePublicationService(recipes: DynamoRecipeRepository, *, clock=...)
-RecipePublicationService.approve(recipe_id, revision_id, *, owner_id, actor_id) -> RecipePublicationApproval
-RecipePublicationService.publish(recipe_id, revision_id, approval_id, *, owner_id, actor_id, title) -> PublishedRecipe
-RecipePublicationService.get_published(recipe_id, *, owner_id, revision_id=None) -> PublishedRecipe | None
+DynamoProcessingJobRepository(owner: OwnerStorage)
+DynamoProcessingJobRepository.get(job_id: str, *, version: int | None = None) -> StoredProcessingJob | None
+DynamoProcessingJobRepository.list_jobs(*, limit: int, after: str | None = None) -> list[StoredProcessingJob]
+DynamoProcessingJobRepository.save(job: ProcessingJob, *, stages=(), expected_version=None) -> StoredProcessingJob
+DynamoProcessingJobRepository.save_outcome(outcome: ProcessingOutcome, *, expected_version=None) -> StoredProcessingJob
+DynamoProcessingJobRepository.record_evidence(outcome, checkpoint, *, expected_version) -> StoredProcessingJob
+DynamoProcessingJobRepository.save_extraction(job, extraction, *, expected_version) -> StoredProcessingJob
+DynamoClarificationRepository(owner: OwnerStorage)
+DynamoClarificationRepository.get_metadata(draft_id: str) -> RecipeDraftMetadata | None
+DynamoClarificationRepository.get_revision(draft_id: str, revision_id: str) -> DraftRevision | None
+DynamoClarificationRepository.load(draft_id: str) -> ClarificationDraft | None
+DynamoClarificationRepository.save(draft: ClarificationDraft, *, expected_version: int | None) -> None
+RecipePublicationService(drafts: DynamoClarificationRepository, *, authorize, clock=...)
+RecipePublicationService.approve(draft_id, revision_id, *, actor_id, reason) -> RecipePublicationApproval
+RecipePublicationService.publish(draft_id, revision_id, approval_id, *, actor_id, title) -> PublishedRecipe
+RecipePublicationService.get_published(draft_id, *, actor_id, revision_id=None) -> PublishedRecipe | None
 ```
 
-The durable processing repository is bound to one `OwnerStorage` capability. A repository per authenticated owner is required. Passing an explicit different `owner_id` is rejected. The orchestration service still enforces ownership, while the durable repository independently scopes its table partition, source binding, idempotency mapping, S3 prefix, and artifact reads. These internal checks are not a replacement for API authentication. No route exposes this data yet.
+Each repository is bound to an `OwnerStorage` capability created from authenticated owner identity. Routes resolve owner/reviewer access before reading data. The durable repositories also scope their table partition, source binding, S3 prefix, and artifact reads. These storage checks complement API authentication and do not replace it.
 
-`create()` is idempotent across repository instances. `save()` uses a repository write version and conditional transaction. If a caller has stale state, it receives `PersistenceConflict` and must reload rather than overwrite a newer checkpoint. DynamoDB lost responses are checked against committed owner-scoped metadata. The S3-before-DynamoDB order can create harmless orphaned content-addressed objects on failure. No automatic cleanup job has been added.
+`save()` uses an expected repository write version and conditional transaction. If a caller has stale state, it receives `PersistenceConflict` and must reload rather than overwrite a newer checkpoint. Owner-scoped heads and immutable checkpoint records are used when resolving persisted versions. The S3-before-DynamoDB order can create harmless orphaned content-addressed objects on failure. No automatic cleanup job has been added.
 
-`DynamoRecipeRepository.save()` persists each answer, edit, review, and newly applied recipe revision as its own checkpoint. Updates require the expected clarification workflow version and an unchanged current revision. Prior draft/graph/validation snapshots remain immutable. `RecipePublicationService.approve()` requires current deterministic validation to be `validated` and rechecks the graph and validation. `publish()` is a separate owner-authorized operation bound to the same draft, graph, validation, and revision digests. Essential unresolved issues block both actions. Published visibility is always `private`; sharing remains a separate future consent workflow.
+`DynamoClarificationRepository.save()` persists clarification lifecycle changes with revision-bound metadata and immutable revision artifacts. Updates require the expected clarification workflow version and an unchanged current revision. Prior draft/graph/validation snapshots remain immutable. `RecipePublicationService.approve()` requires current deterministic validation to be `validated` and rechecks the graph and validation. `publish()` is a separate owner-authorized operation bound to the same draft, graph, validation, and revision digests. Essential unresolved issues block both actions. Published visibility is always `private`; sharing remains a separate future consent workflow.
 
 ## AWS Console setup
 
@@ -183,10 +179,10 @@ Only an operator should select **Actions → Optional AWS persistence smoke → 
 - S3 artifacts are checksum- and size-verified. A corrupted artifact fails closed.
 - S3 upload failure prevents the DynamoDB pointer from committing. A later retry may reuse exact immutable content.
 - DynamoDB conditional failure is reported as `PersistenceConflict`. Reload before retrying a stale checkpoint.
-- A lost transaction response is resolved by strongly consistent reads of the owner's idempotency/head record.
+- A lost transaction response is reconciled through strongly consistent reads of the owner-scoped job or draft head and checkpoint records.
 - An S3 object staged before a failed transaction may be unreferenced. There is no cleanup/garbage-collection worker.
 - Original recordings are never overwritten or deleted by this persistence layer.
-- No public recipe/media/authentication API has been added. Current upload URLs are not a user identity binding, so they cannot by themselves authorize durable processing.
+- Authenticated recipe, media, job, clarification, publication, playback, Translator, utensil, and CookSync APIs are connected. Presigned upload URLs are still only short-lived object capabilities, so they do not replace authenticated owner identity or source registration.
 - Bedrock live access remains blocked by `ValidationException: Operation not allowed`. Persistence tests and this smoke test do not invoke models. Live AWS access was not tested.
 
 Run the local fake-client persistence tests with:

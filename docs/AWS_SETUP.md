@@ -126,7 +126,7 @@ $FormArgs += @("-F", "file=@$($Video.FullName);type=video/mp4", $Upload.url)
 & curl.exe @FormArgs
 ```
 
-Expected API response has `source_video_id`, `object_key`, `url`, `fields`, and `expires_in_seconds`. A successful form upload returns HTTP `204`. This endpoint is a development workflow. A future authenticated orchestrator must independently verify object existence, actual length, MIME/container, and FFprobe readability before processing.
+Expected upload-intent response has `source_video_id`, `object_key`, `url`, `fields`, and `expires_in_seconds`. A successful form upload returns HTTP `204`. An authenticated confirmation request then verifies the staged object, seals it under the original-media key, registers it to the verified owner, and creates the processing job before the worker runs.
 
 ## 6. Amazon Transcribe configuration
 
@@ -267,7 +267,7 @@ aws dynamodb describe-table --table-name andaaz-se --region ap-southeast-2 --pro
 
 Expected output includes `TableStatus` set to `ACTIVE` and string key definitions for `PK` and `SK`. `ResourceNotFoundException` means the table is absent or the selected account/region is wrong. `AccessDeniedException` means the permission set lacks `dynamodb:DescribeTable` for this optional diagnostic or the table permissions. The runtime repository itself does not require `DescribeTable`.
 
-The workflow persists each large snapshot, frame, audio artifact, clarification ledger, and recipe revision in S3 before atomically updating small DynamoDB pointers. Check [Persistence](PERSISTENCE.md) for exact keys, bounded transaction behavior, checksum checks, recovery, and owner isolation. The current development media API is not authenticated and does not establish an owner binding. Do not connect the durable repository to a public request until trusted authentication and `register_source()` are wired in.
+The authenticated workflow persists large processing snapshots, frames, audio artifacts, and recipe revisions in private S3 before updating bounded DynamoDB metadata. It verifies source ownership and registers the sealed original before processing. Check [Persistence](PERSISTENCE.md) for current keys, conditional writes, checksum checks, recovery, and owner isolation.
 
 ### Optional storage-only GitHub OIDC smoke test
 
