@@ -281,3 +281,28 @@ The verifier is deliberately conservative. It checks direct cited phrases for nu
 All graph queries accept either the shared Pydantic `CookGraph` or an already-loaded `networkx.MultiDiGraph`. `TransitionAssessment.status` is `supported`, `blocked`, or `unknown`; it also reports missing actions, unmet conditions, and required checkpoint IDs. `completed_actions`, `confirmed_checkpoints`, `observed_checkpoints`, and `satisfied_conditions` are explicit caller-supplied session facts. Absence from these sets never implies completion. Checkpoint IDs are stable IDs returned by `get_checkpoints()`. Every permitted next action is blocked until its checkpoint is explicitly recorded as observed or confirmed. An observable checkpoint accepts `observed_checkpoints` or `confirmed_checkpoints`. An unobservable checkpoint accepts only `confirmed_checkpoints`, which the future CookSync client must populate through user confirmation.
 
 `get_execution_layers()` honors action dependencies and returns parallel-ready actions together when no dependency orders them. `contextual_subgraph()` preserves the requested seed entities within its node limit and rejects a limit smaller than the resolved seed set. `get_parallel_actions()` reports declared parallel groups. `get_ingredient_state_history()` is a static state-transition ordering, not a live session state. `get_relevant_evidence()` and `contextual_subgraph()` are bounded, evidence-preserving retrieval primitives for future GraphRAG integration. They do not generate answers or perform authorization. `GraphValidationError` is raised when loading or serializing an invalid graph; `validate_*()` returns structured diagnostics for inspection. Unknown condition/state/action claims remain visible as diagnostics or an `unknown` assessment instead of being silently treated as true.
+
+## Expert clarification workflow
+
+`app.processing.clarification` uses Pydantic contracts and deterministic local functions. It has no AWS/LLM calls and no HTTP endpoint. The hosting API must supply `TrustedIdentityContext` from authenticated authorization data. A person-entered name alone is never trusted. Experts submit verbatim answers and optional discriminated typed correction values. An answer without a typed correction is retained and marked as requiring structured confirmation. Reviewer identities approve or reject each proposal. An owner/reviewer applies only approved proposals against an expected workflow version and draft revision.
+
+Public interfaces:
+
+```python
+generate_targeted_questions(draft: DraftRecipe, verification: VerificationOutcome) -> list[ClarificationQuestion]
+create_clarification_session(draft, verification, graph=None, *, identity: TrustedIdentityContext) -> ClarificationSession
+list_pending_questions(session: ClarificationSession) -> list[ClarificationQuestion]
+submit_expert_answer(session, question_id, original_answer, *, identity, expected_session_version, structured_correction=None) -> ClarificationSession
+skip_question(session, question_id, *, identity, expected_session_version, reason="Skipped by expert") -> ClarificationSession
+review_correction(session, correction_id, *, approve, identity, expected_session_version, note=None) -> ClarificationSession
+apply_approved_corrections(session, *, identity, expected_session_version, expected_revision_id, graph_builder=build_cookgraph, verifier=revalidate_draft) -> ClarificationSession
+unresolved_essential_gaps(session: ClarificationSession) -> list[str]
+```
+
+`ClarificationService` is an injectable facade over the same operations. Structured corrections cover ingredient identity/quantity, utensil capacity, action, state, completion condition, observable checkpoint, dependencies, duration, and temperature. Corrections are immutable proposals. Rejected or conflicting proposals cannot modify a draft. To resolve a conflict, a reviewer may reject a not-yet-applied approval and leave the other reviewed proposal intact.
+
+Applying corrections creates a new `DraftRecipe` with an incremented `revision_number`, deterministic `revision_id`, stable `source_draft_id`, human provenance annotations, and the original evidence plus answer-linked `EvidenceSourceKind.HUMAN` references. Those human references have no video timestamps. Their URI binds the answer, question, approval, revision, and target. Original speech, visual events, evidence IDs, and prior revision snapshots remain available. The service then calls `build_cookgraph()` and `revalidate_draft()`. A stale expected revision is rejected. Human answer and reviewer context are retained separately from the original video source.
+
+Example: if a draft lists `250 ml` milk without direct source support, the service asks what the family records for milk and shows the cited recording. The cook answers `I add 250 ml of milk.` and submits a typed exact `Quantity(amount=250, unit="ml")`. A reviewer approves it. The immutable new draft contains an exact quantity annotation with human provenance, a source-answer reference and original video references. CookGraph is rebuilt and TacitVerify validates the revised evidence binding. A qualitative answer such as `a small katori` remains approximate with no amount or unit. Unknowns are never converted to invented measurements.
+
+The answer and approval workflow is separate from recipe publication, family access control, and sharing consent. DynamoDB persistence and authenticated FastAPI orchestration are pending. See [Testing](TESTING.md) and [Cost management](COST_MANAGEMENT.md).

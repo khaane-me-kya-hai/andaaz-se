@@ -78,3 +78,7 @@ The extraction stage sends only collected speech/vision/alignment evidence to on
 ## CookGraph local processing
 
 CookGraph construction, cycle checks, transition assessment, evidence lookup, and bounded context extraction run locally through the existing Python and NetworkX dependencies. They make no AWS calls and incur no inference cost. The graph queries are not a permission system, online session database, or GraphRAG answer generator. Future hosted GraphRAG/vision stages must enforce per-session model and evidence budgets and authorize recipe/evidence access before retrieval. No cost or performance claim for those pending services is established by CookGraph tests.
+
+## Expert clarification and revisions
+
+Question generation, answer-history updates, structured correction validation, reviewer approvals, revision copying, CookGraph rebuild, and TacitVerify revalidation are local deterministic operations. They make no AWS, Strands, or model calls. Costs are local CPU and memory. A session retains complete draft/graph/verification snapshots for each revision, so local or future hosted storage grows with revision count. Future DynamoDB/S3/API deployment may incur charges, authorization work, retention costs, and access auditing. No persistence resource was provisioned for this workflow.

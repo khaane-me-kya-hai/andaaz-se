@@ -72,6 +72,9 @@ def _all_refs(draft: DraftRecipe) -> Iterable[tuple[str, EvidenceReference]]:
     for item in draft.claim_annotations:
         for ref in item.evidence:
             yield item.entity_id, ref
+    for item in draft.utensil_capacities:
+        for ref in item.evidence:
+            yield item.id, ref
     for item in draft.original_speech_events + draft.original_word_events + draft.visual_events:
         for ref in item.evidence:
             yield item.id, ref
@@ -137,6 +140,73 @@ def verify_evidence(draft: DraftRecipe, *, video_duration_seconds: float | None 
         elif catalog[ref.id] != ref:
             issues.append(_issue(ValidationIssueKind.MISSING_EVIDENCE, ValidationSeverity.ERROR,
                                  "Evidence ID is reused with conflicting provenance or content", [owner, ref.id], [ref], clarification=True))
+    for annotation in draft.claim_annotations:
+        human_refs = [ref for ref in annotation.evidence if ref.source_kind == EvidenceSourceKind.HUMAN]
+        if annotation.provenance == "human_confirmed":
+            expected_uri = (
+                f"human-answer://{annotation.human_answer_id}/{annotation.human_question_id}/"
+                f"{annotation.human_approval_id}/{annotation.revision_id}/{annotation.entity_id}"
+            )
+            bound = bool(annotation.human_answer_id and annotation.human_question_id and
+                         annotation.human_approval_id and annotation.revision_id and
+                         len(human_refs) == 1 and human_refs[0].uri == expected_uri and
+                         human_refs[0].excerpt == annotation.source_quote and
+                         human_refs[0].source_id == draft.source_video_id)
+            if not bound:
+                issues.append(_issue(ValidationIssueKind.MISSING_EVIDENCE, ValidationSeverity.ERROR,
+                                     "Human clarification evidence is not bound to an approved answer and corrected claim",
+                                     [annotation.entity_id, *([ref.id for ref in human_refs])], human_refs, clarification=True))
+        elif human_refs:
+            issues.append(_issue(ValidationIssueKind.MISSING_EVIDENCE, ValidationSeverity.ERROR,
+                                 "Human evidence requires an approved human-confirmed claim annotation",
+                                 [annotation.entity_id, *[ref.id for ref in human_refs]], human_refs, clarification=True))
+    for checkpoint in draft.checkpoints:
+        human_refs = [ref for ref in checkpoint.evidence if ref.source_kind == EvidenceSourceKind.HUMAN]
+        if checkpoint.provenance == "human_confirmed":
+            answer_id = checkpoint.human_answer_id
+            question_id = checkpoint.human_question_id
+            approval_id = checkpoint.human_approval_id
+            revision_id = checkpoint.revision_id
+            target_id = checkpoint.action_id
+            expected_uri = f"human-answer://{answer_id}/{question_id}/{approval_id}/{revision_id}/{target_id}"
+            bound = bool(answer_id and question_id and approval_id and revision_id and len(human_refs) == 1 and
+                         human_refs[0].uri == expected_uri and human_refs[0].excerpt == checkpoint.source_quote and
+                         human_refs[0].source_id == draft.source_video_id)
+            if not bound:
+                issues.append(_issue(ValidationIssueKind.MISSING_EVIDENCE, ValidationSeverity.ERROR,
+                                     "Human checkpoint evidence is not bound to an approved answer and revision",
+                                     [checkpoint.action_id, *[ref.id for ref in human_refs]], human_refs, clarification=True))
+            meaningful = {word for word in re.findall(r"[\w]+", checkpoint.description.casefold())
+                          if word not in {"a", "an", "and", "are", "be", "before", "is", "the", "to", "when"}}
+            answer_words = set(re.findall(r"[\w]+", checkpoint.source_quote.casefold()))
+            if not meaningful <= answer_words:
+                issues.append(_issue(ValidationIssueKind.MISSING_EVIDENCE, ValidationSeverity.ERROR,
+                                     "Approved human answer does not contain the corrected checkpoint description",
+                                     [checkpoint.action_id], human_refs, clarification=True))
+        elif human_refs:
+            issues.append(_issue(ValidationIssueKind.MISSING_EVIDENCE, ValidationSeverity.ERROR,
+                                 "Human checkpoint evidence requires an approved human-confirmed checkpoint",
+                                 [checkpoint.action_id, *[ref.id for ref in human_refs]], human_refs, clarification=True))
+    for capacity in draft.utensil_capacities:
+        expected_uri = (f"human-answer://{capacity.answer_id}/{capacity.question_id}/"
+                        f"{capacity.approval_id}/{capacity.revision_id}/{capacity.target_id}")
+        bound = (len(capacity.evidence) == 1 and capacity.evidence[0].source_kind == EvidenceSourceKind.HUMAN
+                 and capacity.evidence[0].uri == expected_uri
+                 and capacity.evidence[0].source_id == draft.source_video_id)
+        capacity_text = capacity.evidence[0].excerpt or "" if capacity.evidence else ""
+        amount = capacity.capacity.amount
+        amount_supported = amount is None or bool(re.search(
+            r"(?<!\d)" + re.escape(str(amount.normalize())) + r"(?!\d)", capacity_text.casefold()))
+        unit_supported = capacity.capacity.unit is None or capacity.capacity.unit.casefold() in capacity_text.casefold()
+        utensil_supported = capacity.utensil_name.casefold() in capacity_text.casefold()
+        if not bound:
+            issues.append(_issue(ValidationIssueKind.MISSING_EVIDENCE, ValidationSeverity.ERROR,
+                                 "Human evidence for utensil capacity is not bound to an approved answer and revision",
+                                 [capacity.id, capacity.target_id], capacity.evidence, clarification=True))
+        elif not amount_supported or not unit_supported or not utensil_supported:
+            issues.append(_issue(ValidationIssueKind.UNSUPPORTED_QUANTITY, ValidationSeverity.ERROR,
+                                 "Utensil capacity answer does not directly support the confirmed utensil and capacity",
+                                 [capacity.id, capacity.target_id], capacity.evidence, clarification=True))
     return _deduplicate(issues)
 
 
@@ -174,6 +244,8 @@ def validate_quantities(draft: DraftRecipe) -> tuple[list[ValidationIssue], list
         unit_supported = not qty.unit or qty.unit.casefold() in source.casefold()
         supported = (not numeric_claim or bool(amount_text and amount_text.casefold() in direct_source)
                      or (qty.amount is not None and numeric_supported and unit_supported))
+        if any(ref.source_kind == EvidenceSourceKind.HUMAN for ref in refs) and provenance != "human_confirmed":
+            supported = False
         # A direct source string is required. A nearby but unrelated number is insufficient.
         if numeric_claim and not supported:
             message = f"Numeric quantity for {ingredient.name} is not directly supported by its cited source phrase"
@@ -206,6 +278,17 @@ def validate_quantities(draft: DraftRecipe) -> tuple[list[ValidationIssue], list
                                             status=ClaimVerificationStatus.SUPPORTED,
                                             evidence_ids=[ref.id for ref in refs],
                                             rationale="Numeric instruction measurement occurs in its direct source phrase"))
+        values = []
+        if action.duration_seconds is not None:
+            values.append((str(action.duration_seconds).removesuffix(".0"), "duration"))
+        if action.temperature_value is not None:
+            values.append((str(action.temperature_value.normalize()), "temperature"))
+            values.append((str(action.temperature_unit or ""), "temperature unit"))
+        for value, label in values:
+            if value and value.casefold() not in quoted.casefold():
+                issues.append(_issue(ValidationIssueKind.UNSUPPORTED_QUANTITY, ValidationSeverity.ERROR,
+                                     f"Confirmed cooking {label} is not present in its directly cited answer phrase",
+                                     [action.id], refs, clarification=True, confidence=action.confidence))
     return _deduplicate(issues), claims
 
 
@@ -321,7 +404,8 @@ def _knowledge_gaps(draft: DraftRecipe, issues: list[ValidationIssue]) -> tuple[
     entities = [(item.id, item.name, item.quantity.source_text or "", item.evidence) for item in draft.ingredients]
     entities += [(item.id, item.instruction, item.condition or "", item.evidence) for item in draft.actions]
     for entity_id, label, qualifier, refs in entities:
-        related = issue_by_entity.get(entity_id, [])
+        related = [issue for issue in issue_by_entity.get(entity_id, [])
+                   if issue.severity != ValidationSeverity.WARNING]
         unknown_quantity = any(ingredient.id == entity_id and ingredient.quantity.qualifier == QuantityQualifier.UNKNOWN for ingredient in draft.ingredients)
         uncertain_provenance = annotations.get(entity_id) is not None and annotations[entity_id].provenance in {"uncertain", "inferred"}
         ambiguous_condition = bool(qualifier and _APPROXIMATE.search(qualifier)) or bool(_APPROXIMATE.search(label))
@@ -426,7 +510,11 @@ def verify_draft(draft: DraftRecipe, graph: CookGraph | CookGraphBuildResult | N
     candidates, nonessential = _knowledge_gaps(draft, all_issues)
     readiness = assess_cooksync_readiness(draft, graph_value)
     fatal = any("source video" in issue.message.casefold() or "timestamp exceeds" in issue.message.casefold()
-                or "conflicting provenance" in issue.message.casefold() for issue in evidence_issues)
+                or "conflicting provenance" in issue.message.casefold()
+                or "human clarification evidence" in issue.message.casefold()
+                or "human evidence requires" in issue.message.casefold()
+                or ("human evidence" in issue.message.casefold() and "not bound" in issue.message.casefold())
+                for issue in evidence_issues)
     blockers = {issue.id for issue in all_issues if issue.severity == ValidationSeverity.ERROR and _is_essential_issue(issue, draft)}
     unresolved_essential = sorted(blockers)
     status = RecipeValidationStatus.REJECTED if fatal else (

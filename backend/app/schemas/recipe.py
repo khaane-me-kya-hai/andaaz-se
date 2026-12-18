@@ -43,6 +43,20 @@ class Quantity(ContractModel):
         return self
 
 
+class ConfirmedUtensilCapacity(ContractModel):
+    """Human-confirmed utensil capacity retained with its answer provenance."""
+
+    id: ContractId
+    utensil_name: str
+    capacity: Quantity
+    answer_id: ContractId
+    question_id: ContractId
+    approval_id: ContractId
+    revision_id: ContractId
+    target_id: ContractId
+    evidence: list[EvidenceReference]
+
+
 class IngredientState(ContractModel):
     id: ContractId
     ingredient_id: ContractId
@@ -85,6 +99,9 @@ class CookingAction(ContractModel):
     depends_on_action_ids: list[ContractId] = Field(default_factory=list)
     condition: str | None = None
     parallel_group_id: ContractId | None = None
+    duration_seconds: MediaSeconds | None = None
+    temperature_value: Decimal | None = Field(default=None, ge=0)
+    temperature_unit: str | None = None
     confidence: Confidence
     evidence: list[EvidenceReference] = Field(default_factory=list)
 

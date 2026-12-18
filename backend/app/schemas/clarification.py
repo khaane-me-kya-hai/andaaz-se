@@ -12,6 +12,7 @@ class ClarificationStatus(StrEnum):
     PENDING = "pending"
     ANSWERED = "answered"
     SKIPPED = "skipped"
+    SUPERSEDED = "superseded"
 
 
 class ClarificationRequest(ContractModel):

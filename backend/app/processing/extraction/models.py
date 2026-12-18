@@ -8,11 +8,11 @@ from pydantic import Field, model_validator
 
 from app.processing.evidence import ClarificationCandidate, EvidenceAttempt, EventLineage
 from app.schemas import (
-    Confidence, ContractId, ContractModel, CookingAction, EvidenceReference,
-    GestureKind, Ingredient, Quantity, SpeechEvent, VisualEvent,
+    Confidence, ContractId, ContractModel, CookingAction, ConfirmedUtensilCapacity,
+    EvidenceReference, GestureKind, Ingredient, Quantity, SpeechEvent, VisualEvent,
 )
 
-ProvenanceKind = Literal["observed", "narrated", "inferred", "uncertain"]
+ProvenanceKind = Literal["observed", "narrated", "inferred", "uncertain", "human_confirmed"]
 
 
 class IngredientClaim(ContractModel):
@@ -90,6 +90,10 @@ class CookSyncCheckpoint(ContractModel):
     evidence: list[EvidenceReference]
     source_quote: str
     provenance: ProvenanceKind
+    human_answer_id: ContractId | None = None
+    human_question_id: ContractId | None = None
+    human_approval_id: ContractId | None = None
+    revision_id: ContractId | None = None
 
 
 class ClaimAnnotation(ContractModel):
@@ -97,6 +101,10 @@ class ClaimAnnotation(ContractModel):
     provenance: ProvenanceKind
     source_quote: str
     evidence: list[EvidenceReference]
+    human_answer_id: ContractId | None = None
+    human_question_id: ContractId | None = None
+    human_approval_id: ContractId | None = None
+    revision_id: ContractId | None = None
 
 
 class ActionDetail(ContractModel):
@@ -127,6 +135,11 @@ class DraftRecipe(ContractModel):
     visual_events: list[VisualEvent]
     retrieval_attempts: list[EvidenceAttempt]
     aligned_event_lineage: list[EventLineage]
+    revision_id: ContractId | None = None
+    source_draft_id: ContractId | None = None
+    revision_number: int = Field(default=1, ge=1)
+    resolved_clarification_ids: list[ContractId] = Field(default_factory=list)
+    utensil_capacities: list[ConfirmedUtensilCapacity] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def references_resolve(self) -> "DraftRecipe":

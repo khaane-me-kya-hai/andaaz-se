@@ -136,3 +136,7 @@ Run `python -m pytest backend/tests/test_extraction.py -q` for the focused suite
 ## Prompt 11 CookGraph verification
 
 `python -m pytest backend/tests/test_cookgraph.py -q` exercises stable graph construction from the existing extraction result, schema-compatible draft consumption, ingredient-state transitions and premature-state blocking, dependency cycles, condition handling, observable/unobservable checkpoint gating, parallel actions, evidence/provenance retention, bounded CookSync/GraphRAG query context, and deterministic JSON round-tripping with checkpoint metadata. The complete backend suite includes the existing synthetic FFmpeg media integrations. Run it with `python -m pytest backend/tests -q` after confirming both `ffmpeg -version` and `ffprobe -version` succeed. CookGraph tests use local models and synthetic/mocked evidence only. They make no AWS calls.
+
+## Expert clarification verification
+
+The clarification suite uses synthetic evidence and caller-supplied identity fixtures. It does not connect to an authentication provider or database. It verifies output serialization and the full recipe correction path locally. `ClarificationService` calls `build_cookgraph()` followed by `revalidate_draft()` using injectable functions. No model, AWS, or publication calls occur. Prompt 13 verification passed 16 focused tests and 173 backend tests with FFmpeg/FFprobe available and no skips. Python compilation, `git diff --check`, and the frontend production build passed. Hosted CI status is recorded in `DEVELOPMENT_LOG.md` after the branch push.
