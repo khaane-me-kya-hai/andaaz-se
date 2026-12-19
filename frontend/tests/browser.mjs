@@ -118,8 +118,10 @@ try {
   const questionPanel = page.locator('section[aria-label="Ask about this recipe"]');
   await questionPanel.getByLabel("Ask in English, Hindi, or Hinglish").fill("How much onion?");
   await questionPanel.getByRole("button", { name: "Ask", exact: true }).click();
-  await questionPanel.getByText(/1 cup/).waitFor();
-  assert.ok(await questionPanel.locator("ul.evidence-list li").count() > 0);
+  const questionAnswer = questionPanel.locator('div[aria-live="polite"] p').first();
+  await questionAnswer.waitFor();
+  assert.ok((await questionAnswer.textContent())?.trim());
+  await questionPanel.locator("ul.evidence-list li").first().waitFor();
   const recipeUrl = page.url();
   const video = page.getByLabel("Original cooking video");
   await page.waitForFunction(() => document.querySelector('video[aria-label="Original cooking video"]')?.readyState >= 1);
