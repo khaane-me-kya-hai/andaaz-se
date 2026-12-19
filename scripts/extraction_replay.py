@@ -8,6 +8,7 @@ from pathlib import Path
 
 from app.agents import ExtractionConfig, ExtractionOutcome, ExtractionService
 from app.agents.grounding import collect_evidence
+from app.agents.procedure_recovery import supplement_actions
 from app.core.config import Settings
 from app.processing.graph import build_cookgraph
 from app.processing.orchestration import ProcessingOutcome
@@ -23,7 +24,15 @@ def main():
                         help="Use the source-selector version after an earlier incomplete run.")
     parser.add_argument("--recover-once", action="store_true",
                         help="Allow one extra extraction call only when the first draft fails validation.")
+    parser.add_argument("--action-donor", type=Path,
+                        help="Offline reuse of grounded actions from a prior saved extraction.")
+    parser.add_argument("--retry-procedure", action="store_true",
+                        help="One new versioned replay when an existing draft lacks actions.")
     args = parser.parse_args()
+    if args.retry_procedure and args.action_donor:
+        parser.error("Choose offline action reuse or a new procedure replay.")
+    if args.action_donor and args.allow_external_ai:
+        parser.error("Prior-action recovery is offline.")
     if args.recover_once and not args.allow_external_ai:
         parser.error("Recovery requires external extraction consent.")
     if args.allow_external_ai != args.confirm_free_tier:
@@ -51,6 +60,30 @@ def main():
             saved = folder / "extraction.json"
         elif (folder / "attempt.lock").exists():
             parser.error("A previous attempt is interrupted; inspect its folder first.")
+    if args.retry_procedure:
+        if not saved.is_file():
+            parser.error("Expected a saved actionless draft.")
+        prior = ExtractionOutcome.model_validate_json(saved.read_bytes())
+        if prior.status != "draft" or any(c.kind == "action" for c in prior.claims):
+            parser.error("This replay is only for an existing actionless draft.")
+        folder = folder.with_name(folder.name + "-action-retry")
+        saved = folder / "extraction.json"
+    if args.action_donor:
+        if not saved.is_file():
+            parser.error("Expected a saved actionless extraction; use --retry-incomplete if needed.")
+        original = ExtractionOutcome.model_validate_json(saved.read_bytes())
+        donor = ExtractionOutcome.model_validate_json(args.action_donor.read_bytes())
+        folder = folder.with_name(folder.name + "-procedure")
+        saved = folder / "extraction.json"
+        if not saved.exists():
+            try:
+                recovered = supplement_actions(outcome, original, donor)
+            except ValueError:
+                parser.error("Prior actions could not be grounded against this saved evidence.")
+            folder.mkdir(exist_ok=True)
+            with saved.open("x", encoding="utf-8") as file:
+                file.write(recovered.model_dump_json(indent=2))
+            print("Reused prior grounded actions offline.")
     print("Video:", outcome.job.source_video_id, "Evidence:", len(refs),
           "Groups:", len(outcome.alignment.aligned_events), "Unresolved:", len(outcome.unresolved))
     print("Model:", model, "Output:", folder)
@@ -69,7 +102,7 @@ def main():
             parser.error("Check Gemini provider, model and key.")
         folder.mkdir(exist_ok=True)
         settings = Settings(ai_provider="gemini", gemini_model=model, gemini_api_key=os.environ["GEMINI_API_KEY"])
-        service = ExtractionService(aws_config=settings, config=ExtractionConfig(max_recovery_attempts=int(args.recover_once)))
+        service = ExtractionService(aws_config=settings, config=ExtractionConfig(max_recovery_attempts=int(args.recover_once), require_actions=True))
         with (folder / "attempt.lock").open("x") as lock:
             lock.write("Bounded live replay started. Inspect results before intentionally retrying.")
         result = service.extract(outcome, external_ai_consent=True)

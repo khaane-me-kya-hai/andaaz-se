@@ -10,6 +10,7 @@ from uuid import uuid4
 from fastapi import Depends
 
 from app.agents.extraction import ExtractionService
+from app.agents.contracts import ExtractionConfig
 from app.core.config import Settings, settings
 from app.processing.clarification import ClarificationService
 from app.processing.orchestration import ProcessingOrchestrator, ProcessingOutcome
@@ -293,7 +294,7 @@ class Workflow:
 @lru_cache
 def get_workflow() -> Workflow:
     storage = get_s3_storage()
-    return Workflow(storage, DynamoTable(), ProcessingOrchestrator(storage=storage, config=settings), ExtractionService(),
+    return Workflow(storage, DynamoTable(), ProcessingOrchestrator(storage=storage, config=settings), ExtractionService(config=ExtractionConfig(require_actions=True)),
                     slots=settings.api_processing_slots, config=settings)
 
 

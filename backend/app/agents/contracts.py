@@ -56,6 +56,7 @@ class ExtractedClaim(ClaimDraft):
 
 
 class ExtractionConfig(ContractModel):
+    require_actions: bool = False
     max_recovery_attempts: int = Field(default=1, ge=0, le=2)
     max_input_bytes: int = Field(default=128 * 1024, ge=1024, le=256 * 1024)
     max_output_tokens: int = Field(default=4096, ge=256, le=8192)

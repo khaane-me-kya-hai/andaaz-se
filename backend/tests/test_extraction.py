@@ -673,3 +673,96 @@ def test_replay_retry_incomplete_preserves_existing_partial_and_reuses_new_resul
     assert (folder / "extraction.json").read_bytes() == previous
     newer = folder.with_name(folder.name + "-source-selectors")
     assert (newer / "extraction.json").exists() and (newer / "validation.json").exists()
+
+
+def test_offline_action_supplement_from_prior_grounded_groups(source):
+    from app.agents.procedure_recovery import supplement_actions
+    from app.processing.graph import build_cookgraph
+    from app.processing.verification import validate_cookgraph
+
+    settings = Settings(ai_provider="gemini", gemini_api_key="test-key")
+    base = ExtractionService(aws_config=settings, agent_factory=FakeAgentFactory(
+        {"claims": [_cumin(), claim("amount", "quantity", "2 tsp", ["s1-1", "s1-2"], related=["cumin"])]}
+    )).extract(source, external_ai_consent=True)
+    donor = ExtractionService(aws_config=settings, config=ExtractionConfig(max_recovery_attempts=0),
+        agent_factory=FakeAgentFactory({"claims": [
+            claim("different-id", "ingredient", "cumin", ["s1-3"]),
+            claim("amount", "action", "Add", ["s1-0"], related=["different-id"]),
+            claim("bad", "ingredient", "fake", ["missing"]),
+        ]})).extract(source, external_ai_consent=True)
+    assert donor.status == "partial" and len(donor.claims) == 2
+    result = supplement_actions(source, base, donor)
+    actions = [claim for claim in result.claims if claim.kind == "action"]
+    assert len(actions) == 1 and actions[0].source_text == "Add"
+    assert actions[0].id != "amount" and actions[0].related_claim_ids == ["cumin"]
+    assert len(result.claims) == 3 and result.status == "draft"
+    assert len(base.claims) == 2 and len(donor.claims) == 2
+    verification = validate_cookgraph(build_cookgraph(result))
+    assert "procedure.no_actions" not in {issue.rule_id for issue in verification.issues}
+    assert result.unresolved_candidates == base.unresolved_candidates
+    changed = donor.model_copy(update={"source_video_id": "different"})
+    with pytest.raises(ValueError):
+        supplement_actions(source, base, changed)
+    changed = donor.model_copy(deep=True)
+    changed.claims[-1].source_text = "unrecorded action"
+    with pytest.raises(ValueError):
+        supplement_actions(source, base, changed)
+
+
+def test_procedure_required_recovers_actionless_gemini_response(source):
+    factory = FakeAgentFactory({"claims": [_cumin()]}, {"claims": [
+        _cumin(), claim("add", "action", "Add", ["record:1"], related=["cumin"])
+    ]})
+    result = ExtractionService(
+        config=ExtractionConfig(require_actions=True),
+        agent_factory=factory, aws_config=Settings(ai_provider="gemini", gemini_api_key="test")
+    ).extract(source, external_ai_consent=True)
+    assert result.status == "draft" and result.attempts == 2
+    assert [c.kind for c in result.claims] == ["ingredient", "action"]
+    assert factory.calls[1][0]["validation_failure"] == "missing_actions"
+
+
+def test_procedure_required_preserves_grounded_draft_on_provider_failure(source):
+    factory = FakeAgentFactory({"claims": [_cumin()]}, RuntimeError("provider"))
+    result = ExtractionService(
+        config=ExtractionConfig(require_actions=True),
+        agent_factory=factory, aws_config=Settings(ai_provider="gemini", gemini_api_key="test")
+    ).extract(source, external_ai_consent=True)
+    assert result.status == "draft" and result.attempts == 2
+    assert len(result.claims) == 1 and "No supported cooking actions" in result.issue
+
+
+def test_replay_offline_prior_actions_needs_no_provider_call(source, monkeypatch, tmp_path):
+    import runpy
+    import sys
+    from hashlib import sha256
+    from pathlib import Path
+
+    main = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/extraction_replay.py"))["main"]
+    model = "test-gemini"
+    source.vision = source.vision.model_copy(update={"model_provider": "gemini", "model_id": model})
+    path = tmp_path / "processing-outcome.json"
+    path.write_text(source.model_dump_json(), encoding="utf-8")
+    settings = Settings(ai_provider="gemini", gemini_api_key="test-key", gemini_model=model)
+    base = ExtractionService(aws_config=settings, agent_factory=FakeAgentFactory(
+        {"claims": [_cumin()]})).extract(source, external_ai_consent=True)
+    donor = ExtractionService(aws_config=settings, agent_factory=FakeAgentFactory(
+        {"claims": [claim("add", "action", "Add", ["s1-0"])]})).extract(source, external_ai_consent=True)
+    folder = tmp_path / ("replay-" + sha256(path.read_bytes()).hexdigest()[:16])
+    folder.mkdir()
+    (folder / "extraction.json").write_text(base.model_dump_json(), encoding="utf-8")
+    donor_path = tmp_path / "prior.json"
+    donor_path.write_text(donor.model_dump_json(), encoding="utf-8")
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Offline replay called extraction")
+    monkeypatch.setattr(ExtractionService, "extract", unexpected)
+    monkeypatch.setattr(sys, "argv", ["replay", "--input", str(path), "--action-donor", str(donor_path)])
+    main()
+    newer = folder.with_name(folder.name + "-procedure")
+    assert (newer / "cookgraph.json").is_file()
+    assert (newer / "validation.json").is_file()
+    assert not (newer / "attempt.lock").exists()
+    result = ExtractionOutcome.model_validate_json((newer / "extraction.json").read_bytes())
+    assert [c.kind for c in result.claims] == ["ingredient", "action"]
+    main()

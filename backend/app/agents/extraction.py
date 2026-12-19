@@ -68,7 +68,8 @@ _GEMINI_PROMPT = _SYSTEM_PROMPT.replace(
 ).replace(" For vision, cite the observation's\nsupporting frames.", "").replace(
     "retry_invalid_output flag asks for corrected formatting only.",
     "retry_invalid_output and validation_failure are server feedback. Re-extract the supported "
-    "claims from the supplied records and check all citations and links."
+    "claims from the supplied records and check all citations and links. If the failure is missing_actions, "
+    "prioritize directly supported cooking actions. Preserve supported ingredients and quantities."
 )
 
 
@@ -257,6 +258,7 @@ class ExtractionService:
 
         if draft is None:
             best_partial = None
+            actionless = None
             reason = None
             for attempt in range(1 + self._config.max_recovery_attempts):
                 request = json.dumps(
@@ -265,7 +267,10 @@ class ExtractionService:
                     ensure_ascii=False, separators=(",", ":"),
                 )
                 try:
-                    agent = self._agent_factory(_GEMINI_PROMPT if gemini else _SYSTEM_PROMPT)
+                    prompt = _GEMINI_PROMPT if gemini else _SYSTEM_PROMPT
+                    if gemini and self._config.require_actions:
+                        prompt += "\nExtract supported cooking actions first, then their ingredients, quantities and relationships. Do not invent actions when the records contain none."
+                    agent = self._agent_factory(prompt)
                     result.attempts += 1
                     with inference_slot(self._aws_config):
                         response = agent(request, limits={"turns": 1})
@@ -283,6 +288,10 @@ class ExtractionService:
                         result.claims, issue = best_partial
                         result.issue = issue + " Recovery stopped: " + result.issue
                         result.status = "partial"
+                    elif actionless:
+                        result.claims = actionless
+                        result.issue = "No supported cooking actions. Recovery stopped: " + result.issue
+                        result.status = "draft" if outcome.job.status == ProcessingJobStatus.COMPLETED and not outcome.failures else "partial"
                     return result
 
                 # Strands completes structured output via its internal schema tool.
@@ -341,9 +350,25 @@ class ExtractionService:
                 if not result.claims and best_partial is not None:
                     reason = "empty_recovery"
                     continue
+                if gemini and self._config.require_actions and not any(
+                    claim.kind == "action" and claim.basis in {"stated", "observed"}
+                    for claim in result.claims
+                ):
+                    reason = "missing_actions"
+                    # Keep the grounded ingredient draft for review if the
+                    # recording or the next response cannot establish a procedure.
+                    actionless = result.claims
+                    if attempt < self._config.max_recovery_attempts:
+                        continue
+                    break
                 self._remember(cache_key, draft)
                 break
             else:
+                if actionless:
+                    result.claims = actionless
+                    result.issue = "No supported cooking actions after bounded recovery."
+                    result.status = "draft" if outcome.job.status == ProcessingJobStatus.COMPLETED and not outcome.failures else "partial"
+                    return result
                 if best_partial is not None:
                     result.claims, result.issue = best_partial
                     result.status = "partial"

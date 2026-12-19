@@ -346,3 +346,13 @@ Gemini now receives short request-local source-record selectors, record text and
 A configured validation recovery attempt receives a sanitized failure category and can produce a complete corrected draft. If recovery fails, the best grounded subset stays partial, with no complete-draft cache entry or publication eligibility. The replay script supports --retry-incomplete to use the new source-selectors directory without deleting a previous partial or failure. --recover-once permits one additional call only on invalid output; existing saved complete results are reused. Neither command reruns any media service.
 
 Local regression coverage includes real Strands structured tool completion with mocked stream, source-selector resolution, Hindi word spans, rejected ambiguous or unsupported citations, bounded recovery, and preserved prior results. No live inference or AWS calls were made.
+
+## Recover grounded cooking actions without repeating inference
+
+The latest real source-selector replay extracted six grounded claims but no action, so TacitVerify returned procedure.no_actions. An earlier replay retained ten grounded claims including two actions. The actual saved files remain on the operator's machine.
+
+The local replay supports --action-donor along with --retry-incomplete. It checks identical original processing evidence, rebuilds both sets of claims against the authoritative records, and adds stated or observed actions plus their dependency closure to the current grounded actionless draft. Only exact leaf identities are shared; donor links are remapped without collisions. The previous partial draft is never promoted by itself. No excluded claims are restored. The combined draft is saved separately under -procedure and runs the original graph and validator. If quantities, coverage or procedure still fail validation, publication remains blocked.
+
+Publication-bound Gemini extraction prioritizes actions, reports missing_actions as recovery feedback, and uses the existing bounded attempts. A grounded ingredient-only draft remains available for review if recovery fails, and is not cached as a complete procedure. For a saved actionless draft that cannot use a prior donor, --retry-procedure uses a separate -action-retry directory. It requires the usual consent and quota switches for any live call. No pipeline or infrastructure changes, no AWS or live Gemini calls during development.
+
+Regression tests cover exact evidence and link preservation, collision-safe claim IDs, unsupported and foreign donor rejection, actionless recovery, provider failure preservation, and an offline replay with no provider call.
