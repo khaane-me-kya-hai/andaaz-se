@@ -216,3 +216,64 @@ def ground_claims(
             quantity=quantity,
         ))
     return extracted
+
+
+def recover_independent_claims(
+    draft: ModelDraft, refs: dict[str, EvidenceReference], records: list[SourceRecord],
+) -> list[ExtractedClaim]:
+    """Quarantine whole linked groups. Never remove a link to make a claim pass."""
+    claims = {item.id: item for item in draft.claims}
+    if len(claims) != len(draft.claims):
+        return []
+    neighbors = {key: set() for key in claims}
+    for item in draft.claims:
+        for target in item.related_claim_ids:
+            if target in claims:
+                neighbors[item.id].add(target)
+                neighbors[target].add(item.id)
+
+    remaining = set(claims)
+    accepted = set()
+    while remaining:
+        pending = [remaining.pop()]
+        group = set()
+        while pending:
+            key = pending.pop()
+            group.add(key)
+            unseen = neighbors[key] & remaining
+            remaining.difference_update(unseen)
+            pending.extend(unseen)
+        subset = ModelDraft(claims=[item for item in draft.claims if item.id in group])
+        try:
+            ground_claims(subset, refs, records)
+        except ValueError:
+            continue
+        accepted.update(group)
+    if not accepted or len(accepted) == len(claims):
+        return []
+    retained = ModelDraft(claims=[item for item in draft.claims if item.id in accepted])
+    return ground_claims(retained, refs, records)
+
+
+def restore_source_spelling(draft: ModelDraft, records: list[SourceRecord]) -> ModelDraft:
+    """Restore unique source casing and spacing only within explicitly cited records."""
+    restored = []
+    for claim in draft.claims:
+        ids = set(claim.evidence_ids)
+        words = claim.source_text.split()
+        if not words or claim.kind == "quantity" or any(c.isdigit() for c in claim.source_text):
+            restored.append(claim)
+            continue
+        pattern = re.compile(r"(?<!\w)" + r"\s+".join(map(re.escape, words)) + r"(?!\w)", re.I)
+        literals = {
+            match.group() for record in records
+            if any(ref.id in ids for ref in record.evidence)
+            for match in pattern.finditer(record.text)
+            if " ".join(match.group().split()).casefold() == " ".join(words).casefold()
+        }
+        if len(literals) == 1:
+            literal = next(iter(literals))
+            if len(literal) <= 600:
+                claim = claim.model_copy(update={"source_text": literal})
+        restored.append(claim)
+    return ModelDraft(claims=restored)

@@ -326,3 +326,13 @@ Reproduced invalid_output offline through the real Strands event loop with a sim
 Run python scripts/extraction_replay.py --input PATH_TO_PROCESSING_OUTCOME for an offline check. After reviewing consent and quota, add --allow-external-ai --confirm-free-tier for one extraction attempt using AI_PROVIDER=gemini, GEMINI_MODEL matching the saved vision report and GEMINI_API_KEY. This transmits evidence text. It does not reprocess media or publish a recipe. Results stay beside the input under a content-derived replay directory. Keep them private. The attempt.lock file prevents accidental repeat calls following interruptions or failure. Inspect failure.json before any deliberate retry. A saved extraction takes precedence and can be inspected offline with the same command.
 
 Offline tests cover the structured finish, tool rejection, truncation, unsupported citations, fenced JSON and repeated replay through CookGraph and TacitVerify. No new infrastructure or live provider requests.
+
+## Gemini evidence mismatch and replay recovery
+
+The latest live replay returned unsupported_quote_or_basis after a prior generic provider failure. Neither report contains the failed draft or the earlier exception. The earlier transport or invocation cause remains unconfirmed. Provider failures now include sanitized HTTP, timeout, structured validation or invocation categories where available.
+
+Gemini extraction restores unique literal casing and whitespace from cited records before the original grounding checks. Numeric and quantity claims are excluded from spelling repair. Mixed drafts retain only independently grounded connected groups. An unsupported group and all linked claims are excluded together. Duplicate IDs or wholly unsupported drafts still fail. A recovered subset remains partial and is never cached as complete. TacitVerify still blocks incomplete extraction. No publication or CookSync state is created by a local replay.
+
+Use the original processing-outcome.json with scripts/extraction_replay.py. A previously failed replay gets a single separate -grounding-v2 directory. Successful saved drafts continue to take precedence. Offline preflight requires no switches. After checking quota and consent use --allow-external-ai --confirm-free-tier once. No media processing is repeated.
+
+Regression coverage includes a mixed grounded and unsupported graph, unchanged evidence and cache behavior, source casing, sanitized provider errors and preservation of old locks. No live AI or AWS calls during development.

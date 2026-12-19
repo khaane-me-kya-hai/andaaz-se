@@ -31,6 +31,10 @@ def main():
     if outcome.vision.model_provider != "gemini":
         parser.error("Expected Gemini vision evidence.")
     folder = args.input.parent / ("replay-" + sha256(data).hexdigest()[:16])
+    # Respect all old locks and successful drafts. Allow one new versioned
+    # attempt only after a recorded failure from the previous implementation.
+    if (folder / "failure.json").is_file() and not (folder / "extraction.json").exists():
+        folder = folder.with_name(folder.name + "-grounding-v2")
     saved = folder / "extraction.json"
     print("Video:", outcome.job.source_video_id, "Evidence:", len(refs),
           "Groups:", len(outcome.alignment.aligned_events), "Unresolved:", len(outcome.unresolved))
@@ -63,6 +67,8 @@ def main():
             file.write(result.model_dump_json(indent=2))
     if not result.claims or result.status not in {"draft", "partial"}:
         parser.error("No usable draft.")
+    if result.issue:
+        print("Review:", result.issue)
     print("Claims:", len(result.claims), dict(Counter(c.kind for c in result.claims)))
     graph = build_cookgraph(result)
     doc = graph.document

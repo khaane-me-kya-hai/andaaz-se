@@ -511,10 +511,61 @@ def test_saved_replay_does_not_repeat_extraction(source, monkeypatch, tmp_path):
     monkeypatch.setattr(ExtractionService, "_new_agent", lambda self, prompt: factory(prompt))
     monkeypatch.setattr(sys, "argv", ["replay", "--input", str(path)])
     assert main() == 0 and not factory.calls
+    from hashlib import sha256
+    old = tmp_path / ("replay-" + sha256(path.read_bytes()).hexdigest()[:16])
+    old.mkdir()
+    (old / "attempt.lock").write_text("previous")
+    (old / "failure.json").write_text("{}")
     sys.argv.extend(["--allow-external-ai", "--confirm-free-tier"])
     main()
     main()
     assert len(factory.calls) == 1
-    folder, = tmp_path.glob("replay-*")
+    assert (old / "attempt.lock").read_text() == "previous"
+    folder, = tmp_path.glob("replay-*-grounding-v2")
     for name in ("extraction", "cookgraph", "validation"):
         assert (folder / (name + ".json")).is_file()
+
+
+def test_gemini_quarantines_entire_unsupported_group_before_graph(source):
+    from app.processing.graph import build_cookgraph
+    from app.processing.verification import validate_cookgraph
+
+    claims = [
+        _cumin(),
+        claim("salt", "ingredient", "salt", ["s2-1"]),
+        claim("wrong", "quantity", "fake amount", ["s2-2"], related=["salt"]),
+        claim("dependent", "action", "Add", ["s2-0"], related=["salt"]),
+    ]
+    factory = FakeAgentFactory({"claims": claims}, {"claims": [_cumin()]})
+    service = ExtractionService(agent_factory=factory, aws_config=Settings(ai_provider="gemini", gemini_api_key="test"))
+    result = service.extract(source, external_ai_consent=True)
+    assert result.status == "partial" and result.attempts == 1
+    assert "unsupported_quote_or_basis" in result.issue and "Excluded 3" in result.issue
+    assert [c.id for c in result.claims] == ["cumin"]
+    assert result.unresolved_candidates == source.unresolved
+    graph = build_cookgraph(result)
+    assert graph.document.extraction_status == "partial"
+    assert validate_cookgraph(graph).graph_id == graph.document.id
+    assert service.extract(source, external_ai_consent=True).status == "draft"
+    assert len(factory.calls) == 2
+
+
+def test_gemini_http_failure_is_sanitized(source):
+    error = RuntimeError("private transcript")
+    error.code = 403
+    result = ExtractionService(
+        agent_factory=FakeAgentFactory(error), aws_config=Settings(ai_provider="gemini", gemini_api_key="test")
+    ).extract(source, external_ai_consent=True)
+    assert result.status == "model_unavailable" and "http_403" in result.issue
+    assert "private" not in result.issue
+
+
+def test_gemini_restores_only_cited_literal_spelling(source):
+    factory = FakeAgentFactory({"claims": [
+        claim("check", "visual_cue", "SOFT   Onion", ["frame-v2"], basis="observed"),
+    ]})
+    result = ExtractionService(
+        agent_factory=factory, aws_config=Settings(ai_provider="gemini", gemini_api_key="test")
+    ).extract(source, external_ai_consent=True)
+    assert result.status == "draft" and result.claims[0].source_text == "soft onion"
+    assert result.claims[0].evidence_ids == ["frame-v2"]
