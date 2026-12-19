@@ -33,7 +33,7 @@ Implemented on `vineet`. CookSync now focuses the original recording on the acti
 
 The session read accepts `quantity_scale=1..4`. Backend translation scales only values already classified as confirmed numeric measurements. Original wording, human/speech evidence provenance, and unconfirmed or qualitative claims remain unchanged. The CookSync selector shows the scale and reloads the same owner-authorized, revision-pinned session view. The scale does not modify recipe data or cooking progress.
 
-Targeted tests and hosted CI verification are pending.
+Hosted verification passed for implementation commit `60b7b57` in [GitHub Actions run #36](https://github.com/khaane-me-kya-hai/andaaz-se/actions/runs/50465502116). The complete backend suite passed with 310 tests, Python compilation passed, all 13 frontend tests passed, TypeScript checking and the production build passed, and both browser regression scenarios passed using synthetic media and mocked services. No live AWS calls or paid inference were run.
 
 ## Component readiness
 
