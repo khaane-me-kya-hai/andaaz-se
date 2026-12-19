@@ -6,6 +6,22 @@ The production processing path already connects private S3 upload/sealing, FFmpe
 
 This repository does not identify a deployed frontend/API URL or a configured production owner identity. Therefore a complete real-video run is **not ready to dispatch from GitHub Actions**. The manual Gemini workflow validates one synthetic image only. The manual Transcribe workflow validates one existing S3 video and AWS transcription only. Neither is an end-to-end production run, and neither claims the downstream stages succeeded. Do not upload private family footage to a GitHub runner as a workaround.
 
+## Enable the existing manual workflows safely
+
+The repository default branch is `main`. GitHub requires a `workflow_dispatch` definition to exist on the default branch before the manual **Run workflow** button and dispatch are available. The existing manual workflows are currently only on `vineet`, so they cannot yet be dispatched through the Actions UI. See [GitHub's `workflow_dispatch` requirements](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch).
+
+The smallest promotion is a reviewed workflow-only pull request into `main` containing these existing files copied unchanged from the reviewed `vineet` revision:
+
+- `.github/workflows/gemini-free-smoke.yml`
+- `.github/workflows/transcribe-smoke.yml`
+- `.github/workflows/aws-persistence-smoke.yml`
+
+Do not include application code, secrets, environment files, media, or unrelated docs. Do not merge without explicit approval. The permanent branch rule keeps implementation writes on `vineet`, so this task does not create or push a separate PR branch. A repository maintainer can prepare the PR using GitHub's web editor or another approved review mechanism. Before merging, confirm the PR diff contains only those three workflow files, inspect their authorization guards and permissions, and confirm every live workflow defaults approvals to false. No smoke workflow should trigger on push or pull request.
+
+After that workflow-only PR is explicitly approved and merged, open **Actions** on the repository, select the relevant workflow, select `vineet` as the run ref, and review all inputs before dispatch. The workflow job checks the ref and repository and checks out the selected ref, so it runs the `vineet` implementation. A default-branch copy alone does not authorize or execute any cloud request. Do not run the Transcribe or persistence workflows under the current zero-inference-budget instruction unless the owner separately confirms any AWS charges and authorizes the operation. Gemini additionally requires external-inference consent and verified account free quota.
+
+The current PR is not created or merged, and `main` remains unchanged. Until a maintainer promotes these three files through the approved review process, use the existing mocked CI only. There is no secure way to dispatch these manual workflows from the current default branch state.
+
 ## Secure no-checkout procedure after a private app is deployed
 
 An authorized operator can use the deployed browser app and repository Actions UI. The user does not need a local repository checkout.
