@@ -301,7 +301,11 @@ def answer_question(
             ref.source_id == document.source_video_id
             or getattr(ref.source_kind, "value", ref.source_kind) in {"human", "expert", "expert_clarification"}
         )]
-        refs.sort(key=lambda ref: (getattr(ref.source_kind, "value", ref.source_kind) == "external", ref.start_seconds is None, ref.start_seconds or 0, ref.id))
+        refs.sort(key=lambda ref: (
+            getattr(ref.source_kind, "value", ref.source_kind) != "human",
+            getattr(ref.source_kind, "value", ref.source_kind) == "external",
+            ref.start_seconds is None, ref.start_seconds or 0, ref.id,
+        ))
         for ref in refs[:2]:
             source_kind = getattr(ref.source_kind, "value", ref.source_kind)
             if source_kind in {"human", "expert", "expert_clarification"}:

@@ -90,7 +90,7 @@ def benchmark_cases():
             (f"What should {english} look like?", "checkpoint", "answered", "en", f"{english} looks ready"),
             (f"What state is {english} in?", "checkpoint", "answered", "en", f"{english} is ready"),
             (f"Show me where she added {english}.", "source", "answered", "en", f"Add {english}"),
-            (f"How much {english} for double quantity?", "quantity", "answered", "en", None),
+            (f"How much {english} for double quantity?", "quantity", "answered", "en", amount),
         ]
         for question, intent, status, language, expected in lang_questions:
             scale = 2 if "double quantity" in question else 1
