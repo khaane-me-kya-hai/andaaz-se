@@ -184,3 +184,10 @@ Vineet improvements remain represented where compatible in the selected stack, i
 Implemented views and APIs include Home, Recipe Studio, Recipe Overview, authenticated upload and processing, private publication, Translator, utensils, manual CookSync, opt-in unconfirmed camera perception, reference playback, and durable sessions. Recipe Relay is not yet implemented as an opt-in sharing and proposal workflow. Automatic deviations, adaptive playback, contextual GraphRAG, and reproduction summaries remain pending. The exact extension points and 18R–22R scope are in PRODUCT_FLOW.md.
 
 Local checks for this integration passed: 281 backend tests, Python compilation, 11 frontend tests, TypeScript typecheck, and Next.js production build. FFmpeg and FFprobe were available. Browser automation was not run because Playwright is not installed in this execution environment, despite Chrome and Edge being present. All AWS behavior was mocked. No live AWS calls or paid inference were run.
+
+
+## Prompt 20R
+
+Implemented a deterministic recipe question endpoint and shared Recipe Overview/CookSync question panel. The route requires an authorized published revision with a passing validation record and validates optional owner session pinning. It reuses existing CookGraph support edges, session storage and read-only tracker replay. Responses are private/no-store, bounded and omit raw media URIs. No new dependency, database, provider, AWS request or persistent chat state is introduced.
+
+The offline synthetic intent benchmark contains 32 English, Hindi and Hinglish examples and currently checks intent classification only. This is a narrow regression benchmark, not an end-to-end answer-quality or real-world language evaluation. Real-world recognition, multilingual coverage and live services remain unverified.

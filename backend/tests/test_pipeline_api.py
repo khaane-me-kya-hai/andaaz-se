@@ -311,6 +311,20 @@ def test_complete_upload_clarification_and_private_publication(api, video_bytes)
     assert published["visibility"] == "private" and published["revision_id"] == corrected["id"]
     assert api.request("POST", final + "/publish", json=publish).json() == published
     assert api.request("GET", recipe + "/published").json() == published
+    question = api.request("POST", recipe + "/ask", json={
+        "question": "How much onion?", "revision_id": corrected["id"],
+    })
+    assert question.status_code == 200, question.text
+    assert question.headers["cache-control"] == "no-store"
+    assert question.json()["status"] == "insufficient_evidence"
+    assert question.json()["citations"] == []
+    assert api.request("POST", recipe + "/ask", actor="outsider",
+                       json={"question": "How much onion?"}).status_code == 404
+    assert api.request("POST", recipe + "/ask", json={
+        "question": "How much onion?", "revision_id": version,
+    }).status_code == 404
+    assert api.extraction_calls == 1
+
     assert api.request("GET", "/recipes").json()[0]["published"] == published
     assert api.request("GET", recipe + "/published", actor="outsider").status_code == 404
     assert api.request("GET", recipe + "/graph").json()["id"] == corrected["graph"]["id"]

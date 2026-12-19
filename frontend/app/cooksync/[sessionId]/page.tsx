@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { CookAction } from "../../../components/cook-action";
 import { CookSyncCamera } from "../../../components/cooksync-camera";
 import { EvidenceList, OriginalVideo, type SeekRequest } from "../../../components/evidence";
+import { RecipeQuestion } from "../../../components/recipe-question";
 import { useApi } from "../../../components/session";
 import { Empty, Notice, PageHeading } from "../../../components/ui";
 import { ApiError, errorMessage } from "../../../lib/api";
@@ -152,8 +153,10 @@ function Session({ sessionId }: { sessionId: string }) {
   return <div className="page-stack cook">
     <Link href={"/recipes/" + encodeURIComponent(session.recipe_id)}>← Recipe Overview</Link>
     <PageHeading eyebrow="CookSync · Manual cooking mode" title={session.title}>
+      <p>Questions use this session’s pinned recipe and recorded confirmations.</p>
       <p>Progress comes from your confirmations. The recording provides reference guidance.</p>
     </PageHeading>
+    <RecipeQuestion recipeId={session.recipe_id} revisionId={session.revision_id} sessionId={sessionId} onSeek={seekTo} />
     <div className="panel stack">
       <h2 aria-live="polite">{statuses[session.status]}</h2>
       {open && <div className="button-row">

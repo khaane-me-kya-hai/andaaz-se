@@ -95,3 +95,20 @@ Recipe grants allow the adaptation and referenced evidence. Each user manages on
 - `failed` provides `error_code`, `error_message`, and `retryable`. A retryable job allows one explicit retry and reuses successful durable evidence and extraction checkpoints when available. Partial evidence and failures are retained. Terminal outcomes can expose a blocked draft for inspection. The known Bedrock permission error remains a failure and blocks publication.
 - Job state, artifacts, and revisions survive process restart. A process that stops after claiming a job or before starting its in-process task can leave it in `running`. There is no automatic takeover or replay. An operator must verify the previous worker stopped before reconciling that job. Upload confirmation is also safe to repeat if a sealed copy exists and the job write did not finish.
 - Errors return `{"detail":"<message>"}`. Invalid input can return a `detail` array of field locations, messages, and types. `401` means credentials are missing or invalid. `403` means an identified actor lacks permission for a visible resource. `404` covers private or absent resources. `409` covers missing upload completion, invalid workflow state, or stale writes. `413` covers configured upload limits. `422` covers invalid requests, media metadata, or corrections. `502` and `503` cover unavailable storage or capacity. Respect `Retry-After` on worker-capacity errors.
+
+
+## Evidence-grounded recipe questions
+
+Authenticated clients may submit `POST /api/recipes/{recipe_id}/ask`. Requests are no-store and are evaluated against the actor-authorized published revision. Optional session context is owner-scoped and must match the same recipe, publication revision and graph.
+
+```json
+{"question":"How much salt did she add?","revision_id":"published-revision-id","session_id":null,"language":"en"}
+```
+
+The optional `language` accepts `en`, `hi`, or `hinglish`. The answer path is deterministic and makes no model/provider calls. Responses contain `status` (`answered`, `insufficient_evidence`, or `clarification_required`), intent, bounded answer, revision, related claim IDs, uncertainty notes and citations. Citation evidence preserves source kind, source ID, excerpt and timestamps. Raw media URIs are removed by the private response projection.
+
+```json
+{"status":"insufficient_evidence","intent":"quantity","answer":"The published evidence does not establish this detail.","recipe_id":"recipe-id","revision_id":"published-revision-id","session_id":null,"citations":[],"related_claim_ids":[],"uncertainties":["No supported answer was established from authorized evidence."]}
+```
+
+Clients can seek the existing original video player using a citation timestamp. Camera observations are not treated as confirmations. A session answer describes recorded confirmations and unconfirmed work without claiming that unrecorded work was physically missed. Questions are limited to 500 characters and are not persisted.

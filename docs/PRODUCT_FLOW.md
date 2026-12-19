@@ -67,3 +67,8 @@ The CookSync view includes optional local camera preview and sparse, consented c
 | 22R | Existing .github/workflows/ci.yml, current private storage/auth boundaries and deployment documentation | Final deployment and evaluation. Check cost, privacy, access control, recovery, and the full 12-stage journey. |
 
 All future work must reuse existing contracts and tests before adding modules. Provider selection must be explicit and configurable. Keep Bedrock and Strands in the architecture, do not switch providers automatically, and do not send private family media to any external provider without explicit authorization. The AI_PROVIDER setting selects one provider for vision and extraction. Gemini account free-tier eligibility is not guaranteed and no paid fallback is allowed. Do not provision AWS resources or execute inference as routine verification.
+
+
+## Prompt 20R recipe questions
+
+From Recipe Overview and an active CookSync session, the user can ask a bounded natural-language question. The API binds the question to an authorized published graph revision. Session context is optional and owner-scoped, and must pin the same revision. Answers use supported claim text and cite graph-linked source evidence. Original video timestamps use the existing seek interaction. If evidence is missing, uncertain, or ambiguous, the answer abstains or asks which detail the user means. Camera suggestions never establish cooking progress. Questions do not mutate sessions or persist as chat history.

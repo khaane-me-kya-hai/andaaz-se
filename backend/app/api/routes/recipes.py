@@ -1,6 +1,6 @@
 """Private cookbook, Recipe Studio, and reviewed publication endpoints."""
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from app.api.auth import Authenticated
 from app.api.contracts import (
@@ -16,6 +16,9 @@ from app.processing.graph import CookGraphDocument, ProceduralCookGraph
 from app.processing.graph.contracts import ClaimNode, EvidenceNode
 from app.processing.verification import TacitVerifyResult
 from app.storage.drafts import DynamoClarificationRepository
+from app.storage.cooking_sessions import CookingSessions
+from app.processing.cooksync.tracker import Tracker
+from app.processing.graphrag import RecipeQuestion, RecipeAnswer, answer_question
 
 router = APIRouter(prefix="/recipes", tags=["recipes"], route_class=PrivateRoute, responses=PRIVATE_ERRORS)
 
@@ -154,3 +157,31 @@ def publish_recipe(
 ):
     service = recipe_access(pipeline, actor, recipe_id).publication()
     return PublishedSummary.from_record(service.publish(recipe_id, revision_id, request.approval_id, actor_id=actor.id))
+
+@router.post("/{recipe_id}/ask", response_model=RecipeAnswer)
+def ask_recipe(recipe_id: ApiId, request: RecipeQuestion, actor: Authenticated, pipeline: Pipeline):
+    """Answer against the exact authorized published revision with no model/provider call."""
+    access = recipe_access(pipeline, actor, recipe_id)
+    publication = access.published(request.revision_id)
+    revision_id = publication.revision_id
+    graph = access.drafts.get_graph(recipe_id, revision_id)
+    validation = access.drafts.get_validation(recipe_id, revision_id)
+    if (graph is None or graph.id != publication.graph_id or validation is None
+            or validation.status != "passed" or validation.graph_id != graph.id):
+        raise HTTPException(409, "The published recipe evidence is unavailable.")
+    session = None
+    tracker = None
+    if request.session_id is not None:
+        try:
+            session = CookingSessions(pipeline.owner(actor.id)).get(request.session_id)
+        except KeyError:
+            raise HTTPException(404, "Cooking session not found.") from None
+        if session.recipe_id != recipe_id or session.revision_id != revision_id or session.graph_id != graph.id:
+            raise HTTPException(409, "The cooking session is pinned to a different recipe revision.")
+        checkpoints = {item.claim_id for item in validation.checkpoints
+                       if item.classification in {"visually_observable", "user_confirmation"}}
+        visual = {item.claim_id for item in validation.checkpoints if item.classification == "visually_observable"}
+        tracker = Tracker(graph, checkpoints, camera_observable_checkpoints=visual)
+    return private_response(answer_question(
+        request.question, recipe_id, revision_id, graph, session=session, tracker=tracker,
+    ))

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useRef, useState } from "react";
 import { EvidenceList, OriginalVideo, type SeekRequest } from "../../../components/evidence";
+import { RecipeQuestion } from "../../../components/recipe-question";
 import { useApi } from "../../../components/session";
 import { RecipeMeasurements } from "../../../components/translator";
 import { Empty, Notice, PageHeading, dateLabel, label } from "../../../components/ui";
@@ -67,6 +68,7 @@ export default function RecipeOverview() {
         <RecipeMeasurements key={recipe.recipe_id + recipe.revision_id} recipe={recipe}
           ingredients={ingredients.map((claim) => ({ claim, quantities: quantities(claim.id) }))}
           utensils={utensils} onSeek={selectEvidence} onReloadRecipe={reload} />
+        <RecipeQuestion recipeId={recipeId} revisionId={recipe.revision_id} onSeek={selectEvidence} />
         <section className="stack">
           <h2>Cooking instructions</h2>
           {instructions.actions.length ? <ol className="steps">{instructions.actions.map(({ claim, checkpoint_ids, prerequisites, parallel_action_ids }, index) => {
