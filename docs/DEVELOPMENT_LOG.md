@@ -259,3 +259,7 @@ and GraphRAG citation playback. Local fixtures only. Live AWS remains pending.
 A live synthetic request finished with STOP but failed validation at observations[0].kind. Gemini now receives the JSON schema derived from the existing vision contract, including the allowed kinds. The Gemini cache version changes independently of Bedrock. Unknown kinds still fail validation and the smoke script reports invalid_observation_kind without provider content. The single-request, 128-token and consent limits remain unchanged.
 
 All 34 focused vision and smoke tests passed offline, including SDK serialization, an empty result and a simulated invalid kind. Live verification remains pending. After confirming free-tier quota and setting the existing consent variables, run `& $py scripts/gemini_smoke.py --allow-external-ai --confirm-free-tier` in PowerShell. Expect exit code 0, one request and one frame. Zero observations are valid for the synthetic shape.
+
+## Vision test environment isolation — 2026-12-19
+
+Reproduced 23 offline failures with Gemini selected and a dummy key in the shell. Mock vision settings now pin the provider, model and absent key unless explicitly overridden, and skip dotenv loading. No application settings or consent checks changed. All 35 focused tests passed both with Gemini environment variables and with clean defaults. In PowerShell check `git rev-parse --short HEAD` after pulling, then run `& $py -m pytest -q backend/tests/test_gemini_smoke_script.py backend/tests/test_vision.py` before the separately authorized live test.

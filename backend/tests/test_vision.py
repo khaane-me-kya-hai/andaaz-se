@@ -107,14 +107,29 @@ def _gemini_response(observations: list[dict[str, Any]]) -> Any:
 
 
 def _config(**kwargs: Any) -> Settings:
+    # Mock provider selection and credentials must never come from the operator's shell.
     values = {
+        "ai_provider": "bedrock",
+        "gemini_api_key": None,
+        "gemini_model": "gemini-3.5-flash-lite",
         "aws_region": "ap-southeast-2",
         "aws_profile": None,
         "aws_s3_bucket": None,
         "aws_bedrock_model_id": "amazon.nova-lite-v1:0",
     }
     values.update(kwargs)
-    return Settings(**values)
+    return Settings(_env_file=None, **values)
+
+
+def test_mock_provider_settings_ignore_operator_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AI_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-operator-key")
+    monkeypatch.setenv("GEMINI_MODEL", "operator-model")
+    assert _config().ai_provider == "bedrock"
+    gemini = _config(ai_provider="gemini")
+    assert gemini.ai_provider == "gemini"
+    assert gemini.gemini_api_key is None
+    assert gemini.gemini_model == "gemini-3.5-flash-lite"
 
 
 def _observation(frame_ids: list[str] | None = None, **updates: Any) -> dict[str, Any]:
