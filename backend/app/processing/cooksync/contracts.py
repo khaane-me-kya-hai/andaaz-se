@@ -126,6 +126,25 @@ class CameraUsage(ContractModel):
     lease_expires_at: AwareDatetime | None = None
 
 
+class CameraAssessment(ContractModel):
+    """Locally derived proposal tied to a recorded camera event and pinned graph."""
+
+    status: Literal["checkpoint_met", "checkpoint_not_yet_met", "possible_deviation", "uncertain",
+                    "not_observable", "irrelevant_observation"]
+    source_event_id: UUID
+    frame_id: str
+    action_id: str | None = None
+    checkpoint_id: str | None = None
+    related_action_ids: list[str] = Field(default_factory=list, max_length=8)
+    related_checkpoint_ids: list[str] = Field(default_factory=list, max_length=8)
+    expected_state: str | None = None
+    observed_state: str | None = None
+    reason: Annotated[str, Field(min_length=1, max_length=240)]
+    uncertainty: Annotated[str, Field(min_length=1, max_length=240)] | None = None
+    original_evidence: list[EvidenceReference] = Field(default_factory=list, max_length=8)
+    requires_user_confirmation: bool = True
+
+
 class SessionEvent(ContractModel):
     id: UUID
     session_id: UUID
@@ -216,3 +235,5 @@ class SessionView(ContractModel):
     camera_max_width: int = Field(default=1280, ge=160, le=1920)
     camera_max_height: int = Field(default=720, ge=90, le=1080)
     camera_interval_seconds: float = Field(default=5.0, ge=2, le=30)
+    camera_assessments: list[CameraAssessment] = Field(default_factory=list, max_length=40)
+    confirmed_progress_version: int = Field(default=0, ge=0)

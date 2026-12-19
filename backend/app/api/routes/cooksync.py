@@ -107,7 +107,9 @@ def _context(access: RecipeAccess, publication: PublishedRecipeMetadata) -> tupl
         raise PersistenceError("The pinned published procedure is unavailable")
     checkpoints = {item.claim_id for item in validation.checkpoints
                    if item.classification in {"visually_observable", "user_confirmation"}}
-    return Tracker(graph, checkpoints), graph
+    visual_checkpoints = {item.claim_id for item in validation.checkpoints
+                          if item.classification == "visually_observable"}
+    return Tracker(graph, checkpoints, camera_observable_checkpoints=visual_checkpoints), graph
 
 
 def _pinned(actor: Actor, pipeline: Workflow, record: SessionRecord) -> tuple[PublishedRecipeMetadata, Tracker, CookGraphDocument]:

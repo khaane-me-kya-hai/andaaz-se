@@ -136,5 +136,6 @@ def session_view(
         camera_usage=record.camera_usage, camera_max_frames=max_frames,
         camera_max_requests=max_requests, camera_max_tokens=max_tokens,
         camera_max_image_bytes=max_image_bytes, camera_max_width=max_width, camera_max_height=max_height,
-        camera_interval_seconds=interval_seconds,
+        camera_interval_seconds=interval_seconds, camera_assessments=tracker.assess_camera_events(record.events),
+        confirmed_progress_version=sum(event.observation.source != "camera" for event in record.events),
     )

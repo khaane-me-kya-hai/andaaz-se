@@ -23,6 +23,13 @@ export interface CameraPerception {
   provider: string; model_id: string; processed_at: string; request_count: number; input_tokens: number | null;
   output_tokens: number | null; cache_hit: boolean; uncertainty: string | null;
 }
+export interface CameraAssessment {
+  status: "checkpoint_met" | "checkpoint_not_yet_met" | "possible_deviation" | "uncertain" | "not_observable" | "irrelevant_observation";
+  source_event_id: string; frame_id: string; action_id: string | null; checkpoint_id: string | null;
+  related_action_ids: string[]; related_checkpoint_ids: string[];
+  expected_state: string | null; observed_state: string | null; reason: string; uncertainty: string | null;
+  original_evidence: Evidence[]; requires_user_confirmation: boolean;
+}
 export interface CameraRequest {
   request_id: string; version: number; image_base64: string; content_type: "image/jpeg";
   camera_processing_consent: true; provider_consent: true;
@@ -84,6 +91,8 @@ export interface CookingSession {
   camera_usage: { frames_used: number; requests_used: number; output_tokens_reserved: number };
   camera_max_frames: number; camera_max_requests: number; camera_max_tokens: number;
   camera_max_image_bytes: number; camera_max_width: number; camera_max_height: number; camera_interval_seconds: number;
+  camera_assessments: CameraAssessment[];
+  confirmed_progress_version: number;
 }
 
 export function eventDescription(event: SessionEvent, names: Map<string, string>) {

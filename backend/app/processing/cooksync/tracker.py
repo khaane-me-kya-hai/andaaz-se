@@ -9,7 +9,7 @@ from app.processing.graph.contracts import ClaimNode, EvidenceNode, StateTransit
 from app.schemas import EvidenceReference
 
 from .contracts import (
-    ActionComplete, ActionStart, ActionState, CheckpointConfirmation, CheckpointCue, ConditionCue, ConditionObservation,
+    ActionComplete, ActionStart, ActionState, CameraAssessment, CameraPerception, CheckpointConfirmation, CheckpointCue, ConditionCue, ConditionObservation,
     ConditionValue, Cue, IngredientCue, IngredientObservation, Lifecycle, ReferenceClip, SessionEvent, SessionStatus,
 )
 
@@ -69,7 +69,10 @@ def select_reference(evidence: list[EvidenceReference]) -> ReferenceClip | None:
 
 
 class Tracker:
-    def __init__(self, document: CookGraphDocument, manual_checkpoints: set[str]) -> None:
+    def __init__(
+        self, document: CookGraphDocument, manual_checkpoints: set[str],
+        camera_observable_checkpoints: set[str] | None = None,
+    ) -> None:
         graph = ProceduralCookGraph(document)
         self.claims = {node.claim.id: node.claim for node in document.nodes if isinstance(node, ClaimNode)}
         self.evidence_ids = {node.reference.id for node in document.nodes if isinstance(node, EvidenceNode)}
@@ -79,6 +82,9 @@ class Tracker:
         self.prerequisites = {key: graph.prerequisites(key) for key in self.actions}
         self.checkpoints = {key: graph.checkpoints(key) for key in self.actions}
         self.manual_checkpoints = manual_checkpoints
+        self.camera_observable_checkpoints = (
+            set(manual_checkpoints) if camera_observable_checkpoints is None else set(camera_observable_checkpoints)
+        )
         self.parallel = {key: [claim.id for claim in graph.parallel_actions(key)] for key in self.actions}
         self.transitions = {key: graph.permitted_transitions(key) for key in self.actions}
         self.ingredient_states = {key: graph.ingredient_states(key) for key in self.ingredients}
@@ -257,3 +263,107 @@ class Tracker:
         return [IngredientCue(id=key, text=self.claims[key].source_text, confirmed_state_id=progress.states.get(key),
                               states=[Cue(id=state.id, text=state.source_text) for state in self.ingredient_states[key]])
                 for key in self.ingredients]
+
+    def assess_camera_events(self, events: list[SessionEvent]) -> list[CameraAssessment]:
+        """Derive conservative proposals from saved findings without mutating progress."""
+        assessments: list[CameraAssessment] = []
+        retracted = {event.observation.value.event_id for event in events
+                     if event.observation.source == "manual_correction"}
+        for index, event in enumerate(events):
+            observation = event.observation
+            if observation.source != "camera" or not isinstance(observation.value, CameraPerception):
+                continue
+            perception = observation.value
+            # A later correction retracts the original progress event and its dependent replay,
+            # including any camera proposal made while that progress was active.
+            progress = self.replay([item for item in events[:index] if item.id not in retracted])
+            for finding in perception.findings:
+                observed_tokens = _meaningful_tokens(finding.description)
+                if (finding.kind == "ingredient" and finding.certainty == "visible"
+                        and finding.confidence >= 0.75 and "added" in observed_tokens):
+                    ingredient_ids = [key for key in self.ingredients
+                                      if _meaningful_tokens(self.claims[key].source_text).issubset(observed_tokens)]
+                    blocked_uses = [(action_id, self.gates(action_id, progress)) for action_id in self.actions
+                                    if action_id not in progress.runs and any(
+                                        ingredient in self.action_ingredients[action_id] for ingredient in ingredient_ids
+                                    ) and self.gates(action_id, progress)]
+                    if blocked_uses:
+                        related_actions = sorted({action_id for action_id, _ in blocked_uses})
+                        action_id, blockers = blocked_uses[0] if len(related_actions) == 1 else (None, [])
+                        expected = "; ".join(sorted({blocker for _, messages in blocked_uses for blocker in messages}))
+                        assessments.append(CameraAssessment(
+                            status="possible_deviation", source_event_id=event.id, frame_id=finding.frame_id,
+                            action_id=action_id, related_action_ids=related_actions[:8],
+                            expected_state=(expected or ". ".join(blockers))[:240],
+                            observed_state=finding.description,
+                            reason="An ingredient-addition cue may be out of sequence. Check the procedure and confirm what happened.",
+                            uncertainty=finding.uncertainty or "A visible ingredient does not establish when or why it was added."
+                            if len(related_actions) == 1 else
+                            (finding.uncertainty or "Several gated actions use this ingredient, so the specific step is uncertain."),
+                            original_evidence=[ref for key in related_actions for ref in
+                                               (self.references.get(key).evidence if self.references.get(key) else [])][:8],
+                        ))
+                        continue
+                if finding.kind == "action" and finding.certainty == "visible" and finding.confidence >= 0.75:
+                    premature = []
+                    for action_id in self.actions:
+                        action_tokens = _meaningful_tokens(self.claims[action_id].source_text)
+                        blockers = self.gates(action_id, progress)
+                        if (action_id not in progress.runs and blockers and action_tokens
+                                and action_tokens.issubset(observed_tokens)):
+                            premature.append((action_id, blockers))
+                    if len(premature) == 1:
+                        action_id, blockers = premature[0]
+                        assessments.append(CameraAssessment(
+                            status="possible_deviation", source_event_id=event.id, frame_id=finding.frame_id,
+                            action_id=action_id, expected_state="; ".join(blockers)[:240],
+                            observed_state=finding.description,
+                            reason="A visible action cue may precede a required procedural prerequisite. Recheck before changing progress.",
+                            uncertainty=finding.uncertainty or "This is a possible sequence mismatch and needs the cook's review.",
+                            original_evidence=self.references.get(action_id).evidence[:8]
+                            if self.references.get(action_id) else [],
+                        ))
+                        continue
+                matched = []
+                for action_id in sorted(progress.runs):
+                    for checkpoint in self.checkpoints[action_id]:
+                        if checkpoint.id not in finding.candidate_checkpoint_ids:
+                            continue
+                        expected = _meaningful_tokens(checkpoint.source_text)
+                        overlap = expected & _meaningful_tokens(finding.description)
+                        if overlap and (len(expected) < 3 or len(overlap) >= 2):
+                            matched.append((action_id, checkpoint))
+                if not matched:
+                    assessments.append(CameraAssessment(
+                        status="irrelevant_observation", source_event_id=event.id, frame_id=finding.frame_id,
+                        reason="No active, graph-owned checkpoint has enough wording in common with this finding.",
+                        uncertainty=finding.uncertainty or "The observation could not be linked to a current checkpoint.",
+                    ))
+                    continue
+                action_id, checkpoint = sorted(matched, key=lambda item: (item[0], item[1].id))[0]
+                refs = self.evidence.get(checkpoint.id, [])
+                if checkpoint.id not in self.camera_observable_checkpoints or checkpoint.basis in _UNCERTAIN:
+                    status = "not_observable"
+                    reason = "The pinned validation does not classify this checkpoint as visually observable."
+                elif finding.certainty != "visible" or finding.confidence < 0.75:
+                    status = "uncertain"
+                    reason = "The frame does not provide a sufficiently certain visible cue for confirmation."
+                elif "not yet" in finding.description.lower() or "still" in finding.description.lower():
+                    status = "checkpoint_not_yet_met"
+                    reason = "The finding describes the expected checkpoint as not yet reached. Recheck with the cook."
+                else:
+                    status = "checkpoint_met"
+                    reason = "The visible finding matches checkpoint wording. CookSync still requires cook confirmation."
+                assessments.append(CameraAssessment(
+                    status=status, source_event_id=event.id, frame_id=finding.frame_id,
+                    action_id=action_id, checkpoint_id=checkpoint.id, expected_state=checkpoint.source_text,
+                    observed_state=finding.description, reason=reason, uncertainty=finding.uncertainty,
+                    original_evidence=refs[:8], requires_user_confirmation=True,
+                ))
+        return assessments[-40:]
+
+
+def _meaningful_tokens(value: str) -> set[str]:
+    ignored = {"the", "and", "with", "from", "into", "until", "when", "then", "this", "that", "are", "is", "has", "have"}
+    return {token for token in "".join(char.lower() if char.isalnum() else " " for char in value).split()
+            if len(token) > 2 and token not in ignored}

@@ -179,7 +179,7 @@ function Session({ sessionId }: { sessionId: string }) {
       <div className="stack editor-aside" ref={referencePanel}>
         <div className="camera-reference-grid">
           <div className="stack"><h2>Family reference</h2><OriginalVideo recipeId={session.recipe_id} revision={session.revision_id} seek={seek} /></div>
-          <CookSyncCamera api={api} session={session} onUpdate={setUpdated} />
+          <CookSyncCamera api={api} session={session} onUpdate={setUpdated} onShowReference={seekTo} />
         </div>
         {reference?.start_seconds != null && <div className="panel stack">
           <p>Action reference · {evidenceTime(reference.start_seconds)}</p>

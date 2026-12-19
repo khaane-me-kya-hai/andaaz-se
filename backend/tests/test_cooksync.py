@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.processing.cooksync.contracts import CameraObservation, CameraPerception, ManualCorrection, ManualObservation, SessionEvent, SessionRecord
+from app.processing.cooksync.contracts import CameraFinding, CameraObservation, CameraPerception, ManualCorrection, ManualObservation, SessionEvent, SessionRecord
 from app.processing.cooksync.service import append_camera_observation, append_observation, reserve_camera_usage, settle_camera_usage
 from app.processing.cooksync.tracker import InvalidProgress, Tracker, select_reference
 from app.processing.graph import build_cookgraph
@@ -91,6 +91,130 @@ def test_parallel_actions_dependencies_and_timestamped_reference(procedure):
     assert cooking.state.status == "completed"
 
 
+def test_camera_checkpoint_assessment_is_graph_grounded_and_never_advances(procedure):
+    cooking = Cooking(procedure)
+    cooking.finish("prep", cooking.start("prep"))
+    cooking.add("ingredient_state", state_id="raw")
+    run_id = cooking.start("stir-first")
+    request_id = uuid4()
+    finding = CameraFinding(
+        kind="ingredient_state", description="edges are translucent", confidence=0.99,
+        certainty="visible", frame_id="cam-frame", candidate_checkpoint_ids=["visible"],
+    )
+    perception = CameraPerception(
+        request_id=request_id, session_id=cooking.record.id, recipe_revision_id=cooking.record.revision_id,
+        frame_id="cam-frame", frame_sha256="a" * 64, findings=[finding], provider="mock", model_id="mock-vision",
+        processed_at=datetime.now(timezone.utc), request_count=0,
+    )
+    camera = SessionEvent(id=request_id, session_id=cooking.record.id, observed_at=datetime.now(timezone.utc),
+                          observation=CameraObservation(source="camera", value=perception))
+    assessments = procedure.assess_camera_events([*cooking.record.events, camera])
+    assert len(assessments) == 1
+    assessment, = assessments
+    assert assessment.status == "checkpoint_met"
+    assert assessment.action_id == "stir-first" and assessment.checkpoint_id == "visible"
+    assert assessment.original_evidence[0].start_seconds == 6.75
+    assert assessment.requires_user_confirmation
+    procedure.camera_observable_checkpoints.clear()
+    non_visual, = procedure.assess_camera_events([*cooking.record.events, camera])
+    assert non_visual.status == "not_observable"
+    replayed = procedure.replay([*cooking.record.events, camera])
+    assert replayed.runs["stir-first"].id == run_id
+    assert not replayed.runs["stir-first"].checkpoints
+
+
+def test_camera_assessment_rejects_unlinked_candidates_and_low_certainty(procedure):
+    cooking = Cooking(procedure)
+    cooking.finish("prep", cooking.start("prep"))
+    cooking.add("ingredient_state", state_id="raw")
+    cooking.start("stir-first")
+    now = datetime.now(timezone.utc)
+
+    def camera_finding(candidate, description, confidence=1.0, certainty="uncertain"):
+        request_id = uuid4()
+        perception = CameraPerception(
+            request_id=request_id, session_id=cooking.record.id, recipe_revision_id=cooking.record.revision_id,
+            frame_id="cam-frame", frame_sha256="b" * 64,
+            findings=[CameraFinding(kind="other", description=description, confidence=confidence, certainty=certainty,
+                                    frame_id="cam-frame", candidate_checkpoint_ids=[candidate])],
+            provider="mock", model_id="mock-vision", processed_at=now, request_count=0,
+        )
+        return SessionEvent(id=request_id, session_id=cooking.record.id, observed_at=now,
+                            observation=CameraObservation(source="camera", value=perception))
+
+    unrelated = camera_finding("visible", "a pan is on the stove")
+    uncertain = camera_finding("visible", "edges translucent", confidence=0.99)
+    not_yet = camera_finding("visible", "edges are not yet translucent", certainty="visible")
+    assessments = procedure.assess_camera_events([*cooking.record.events, unrelated, uncertain, not_yet])
+    assert [item.status for item in assessments] == ["irrelevant_observation", "uncertain", "checkpoint_not_yet_met"]
+
+
+def test_visible_ingredient_addition_can_raise_a_procedure_recheck(procedure):
+    now = datetime.now(timezone.utc)
+    request_id = uuid4()
+    perception = CameraPerception(
+        request_id=request_id, session_id=uuid4(), recipe_revision_id="revision", frame_id="cam-frame",
+        frame_sha256="e" * 64,
+        findings=[CameraFinding(kind="ingredient", description="onion added", confidence=0.95, certainty="visible",
+                                frame_id="cam-frame")],
+        provider="mock", model_id="mock-vision", processed_at=now, request_count=0,
+    )
+    event = SessionEvent(id=request_id, session_id=perception.session_id, observed_at=now,
+                         observation=CameraObservation(source="camera", value=perception))
+    assessment, = procedure.assess_camera_events([event])
+    assert assessment.status == "possible_deviation" and assessment.action_id is None
+    assert {"stir-first", "stir-again"}.issubset(assessment.related_action_ids)
+    assert "raw onions" in assessment.expected_state
+    assert "specific step is uncertain" in assessment.uncertainty
+
+
+def test_camera_action_cue_can_only_raise_a_cautious_prerequisite_warning(procedure):
+    cooking = Cooking(procedure)
+    request_id = uuid4()
+    now = datetime.now(timezone.utc)
+    perception = CameraPerception(
+        request_id=request_id, session_id=cooking.record.id, recipe_revision_id=cooking.record.revision_id,
+        frame_id="cam-frame", frame_sha256="c" * 64,
+        findings=[CameraFinding(kind="action", description="take off the heat", confidence=0.95, certainty="visible",
+                                frame_id="cam-frame")],
+        provider="mock", model_id="mock-vision", processed_at=now, request_count=0,
+    )
+    event = SessionEvent(id=request_id, session_id=cooking.record.id, observed_at=now,
+                         observation=CameraObservation(source="camera", value=perception))
+    assessment, = procedure.assess_camera_events([event])
+    assert assessment.status == "possible_deviation"
+    assert assessment.action_id == "finish"
+    assert "Condition is unknown" in assessment.expected_state
+    assert assessment.requires_user_confirmation
+    assert not procedure.replay([event]).runs
+
+
+def test_correction_replay_invalidates_camera_assessments_from_retracted_progress(procedure):
+    cooking = Cooking(procedure)
+    cooking.finish("prep", cooking.start("prep"))
+    cooking.add("ingredient_state", state_id="raw")
+    start_event = cooking.start("stir-first")
+    request_id = uuid4()
+    now = datetime.now(timezone.utc)
+    perception = CameraPerception(
+        request_id=request_id, session_id=cooking.record.id, recipe_revision_id=cooking.record.revision_id,
+        frame_id="cam-frame", frame_sha256="d" * 64,
+        findings=[CameraFinding(kind="ingredient_state", description="edges are translucent", confidence=0.99,
+                                certainty="visible", frame_id="cam-frame", candidate_checkpoint_ids=["visible"])],
+        provider="mock", model_id="mock-vision", processed_at=now, request_count=0,
+    )
+    camera_event = SessionEvent(id=request_id, session_id=cooking.record.id, observed_at=now,
+                                observation=CameraObservation(source="camera", value=perception))
+    cooking.record = cooking.record.model_copy(update={"events": [*cooking.record.events, camera_event]})
+    correction = ManualCorrection.model_validate({
+        "source": "manual_correction", "value": {"kind": "correct", "event_id": start_event, "reason": "Started the wrong step"},
+    })
+    cooking.record = append_observation(procedure, cooking.record, uuid4(), cooking.record.version, correction)
+    assessment, = procedure.assess_camera_events(cooking.record.events)
+    assert assessment.status == "irrelevant_observation"
+    assert not procedure.replay(cooking.record.events).runs
+
+
 def test_unknown_branches_reversible_transitions_and_repeated_runs(procedure):
     cooking = Cooking(procedure)
     cooking.finish("prep", cooking.start("prep"))
@@ -145,6 +269,8 @@ def _published_with_measure(api, video_bytes):
     api.config.api_reviewer_grants = {"expert": {source: "owner"}}
     root = "/recipes/" + source
     assert api.request("POST", f"/jobs/{source}/start").status_code == 202
+    job = api.job(source)
+    assert job["status"] == "awaiting_clarification", job
     item, = api.request("GET", root + "/clarifications").json()
     initial = root + "/revisions/" + item["revision_id"]
     case = initial + "/clarifications/" + item["id"]
@@ -279,6 +405,7 @@ def test_camera_endpoint_mocked_inference_is_unconfirmed_and_budgeted(api, video
     assert view["version"] == 4  # reserve, settle, append
     assert view["camera_usage"]["frames_used"] == 1 and view["camera_usage"]["requests_used"] == 1
     assert view["status"] == "cooking" and view["events"][-1]["observation"]["source"] == "camera"
+    assert view["confirmed_progress_version"] == 0 and view["camera_assessments"] == []
     assert view["events"][-1]["observation"]["uncertainty"] == "No supported observable finding was returned."
     assert all(action["phase"] != "active" for action in view["actions"])
     api.pipeline = api.new_workflow()

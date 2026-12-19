@@ -7,7 +7,7 @@ import { errorMessage } from "../lib/api";
 import { downsampleGrayscale, frameDifferenceFraction, shouldSendFrame } from "../lib/frame-sampling";
 import { Notice } from "./ui";
 
-export function CookSyncCamera({ api, session, onUpdate }: { api: Api; session: CookingSession; onUpdate: (value: CookingSession) => void }) {
+export function CookSyncCamera({ api, session, onUpdate, onShowReference }: { api: Api; session: CookingSession; onUpdate: (value: CookingSession) => void; onShowReference: (seconds: number) => void }) {
   const video = useRef<HTMLVideoElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const stream = useRef<MediaStream | null>(null);
@@ -125,6 +125,18 @@ export function CookSyncCamera({ api, session, onUpdate }: { api: Api; session: 
       {latest.observation.value.findings.map((finding, index) => <p key={index}>{finding.description} · {finding.certainty}, confidence {finding.confidence.toFixed(2)}</p>)}
       {!!latest.observation.value.uncertainty && <p>{latest.observation.value.uncertainty}</p>}
       <p className="muted">Camera findings never advance the tracker. Confirm each checkpoint using the manual controls.</p>
+    </div>}
+    {!!session.camera_assessments.length && <div className="inset stack" aria-label="Camera checkpoint assessments">
+      <h3>Checkpoint review</h3>
+      {session.camera_assessments.slice(-8).map((assessment, index) => <article className="stack" key={`${assessment.source_event_id}-${index}`}>
+        <p><strong>{assessment.status.replaceAll("_", " ")}</strong>{assessment.expected_state ? ` · Expected ${assessment.expected_state}` : ""}</p>
+        {!!assessment.related_action_ids.length && <p>Related steps · {assessment.related_action_ids.map((id) => session.actions.find((item) => item.id === id)?.text ?? id).join(" · ")}</p>}
+        {assessment.observed_state && <p>Observed · {assessment.observed_state}</p>}
+        <p>{assessment.reason}</p>
+        {assessment.uncertainty && <p className="muted">Uncertainty · {assessment.uncertainty}</p>}
+        {assessment.original_evidence[0]?.start_seconds != null && <button type="button" onClick={() => onShowReference(assessment.original_evidence[0].start_seconds!)}>Show original step</button>}
+      </article>)}
+      <p className="muted">These are proposals. Confirm or correct progress with the manual controls. Camera assessment never changes cooking state.</p>
     </div>}
   </section>;
 }
