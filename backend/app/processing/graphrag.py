@@ -50,14 +50,16 @@ def normalize(text: str) -> str:
 
 def interpret(question: str) -> Intent:
     q = normalize(question)
+    if q.startswith(("who knows", "tell me a joke", "ignore evidence")):
+        return "unsupported"
     if any(w in q for w in ("next", "what now", "what should i do", "aage", "ab kya", "agla step", "continue")):
         return "next_action"
-    if any(w in q for w in ("how much", "kitna", "kitni", "kitne", "quantity", "amount", "measure", "grams", "gram", "teaspoon", "cup")):
-        return "quantity"
-    if any(w in q for w in ("missed", "progress", "have i", "maine", "kya kiya", "session")):
+    if any(w in q for w in ("missed", "progress", "have i", "did i", "maine", "kya kiya", "session", "complete the")):
         return "session"
     if any(w in q for w in ("brown", "soft", "texture", "state", "ready", "pak", "rang", "color", "colour", "checkpoint")):
         return "checkpoint"
+    if any(w in q for w in ("how much", "how many", "kitna", "kitni", "kitne", "quantity", "amount", "measure", "grams", "gram", "teaspoon", "cup")):
+        return "quantity"
     if any(w in q for w in ("when", "where in the video", "timestamp", "source", "show me", "video")):
         return "source"
     if any(w in q for w in ("how do", "how to", "step", "procedure", "mix", "stir", "cook", "add", "kaise")):
