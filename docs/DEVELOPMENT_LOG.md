@@ -263,3 +263,9 @@ All 34 focused vision and smoke tests passed offline, including SDK serializatio
 ## Vision test environment isolation — 2026-12-19
 
 Reproduced 23 offline failures with Gemini selected and a dummy key in the shell. Mock vision settings now pin the provider, model and absent key unless explicitly overridden, and skip dotenv loading. No application settings or consent checks changed. All 35 focused tests passed both with Gemini environment variables and with clean defaults. In PowerShell check `git rev-parse --short HEAD` after pulling, then run `& $py -m pytest -q backend/tests/test_gemini_smoke_script.py backend/tests/test_vision.py` before the separately authorized live test.
+
+## Gemini vision schema complexity — 2026-12-19
+
+The live smoke on c729411 returned HTTP 400 INVALID_ARGUMENT with "too many states". Send a compact inline generation schema instead of the full Pydantic schema. Keep enum choices and required fields, enforce length, count, confidence and evidence constraints locally, and version the Gemini cache independently. No automatic fallback or extra requests.
+
+36 focused tests passed offline with Gemini selected, including the serialized request, invalid kind, out-of-range confidence and a simulated wrapped 400. After confirming free-tier quota and setting the existing consent variables, run `& $py scripts/gemini_smoke.py --allow-external-ai --confirm-free-tier`. Expect exit 0 with one synthetic frame and one request. Repeated complexity rejection now reports schema_too_complex. Live acceptance remains unverified.

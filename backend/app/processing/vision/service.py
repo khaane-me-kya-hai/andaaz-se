@@ -9,7 +9,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Sequence, get_args
 
 import boto3
 from botocore.config import Config
@@ -18,11 +18,11 @@ from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 from app.core.config import Settings, settings
 from app.processing.model_providers import ProviderConcurrencyLimit, inference_slot, provider_identity
 from app.processing.sampling import SampledFrame, SamplingResult
-from app.schemas import VisualEvent
+from app.schemas import GestureKind, VisualEvent
 from app.storage.s3 import S3Storage, get_s3_storage
 from app.storage.keys import generate_evidence_frame_key, generate_intermediate_result_key
 
-from .models import VisionAnalysisResult, VisionObservation, _ModelResponse
+from .models import ObservationKind, VisionAnalysisResult, VisionObservation, _ModelResponse
 
 
 PROMPT_VERSION = "andaaz-se-vision-v1"
@@ -38,11 +38,27 @@ supporting_frame_ids copied exactly from supplied labels, and optional gesture.
 Do not output timestamps or evidence IDs. Camera checkpoint IDs are tentative candidates.
 Never state that a CookSync action or checkpoint is complete. Empty observations are valid."""
 
+
 def _gemini_response_schema() -> dict[str, Any]:
-    """Constrain generation with the same contract used to validate returned evidence."""
-    schema = _ModelResponse.model_json_schema()
-    schema["required"] = ["observations"]
-    return schema
+    """Keep the decoding grammar small. Enforce all bounds and evidence IDs locally."""
+    observation = {
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "enum": list(get_args(ObservationKind))},
+            "description": {"type": "string"},
+            "certainty": {"type": "string", "enum": ["visible", "uncertain"]},
+            "confidence": {"type": "number"},
+            "supporting_frame_ids": {"type": "array", "items": {"type": "string"}},
+            "gesture": {"type": "string", "enum": [kind.value for kind in GestureKind]},
+            "candidate_checkpoint_ids": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": [name for name, field in VisionObservation.model_fields.items() if field.is_required()],
+    }
+    return {
+        "type": "object",
+        "properties": {"observations": {"type": "array", "items": observation}},
+        "required": ["observations"],
+    }
 
 
 _TRANSIENT_CODES = {
@@ -350,7 +366,7 @@ class VisionService:
             "schema": 1, "source_video_id": frames[0].source_video_id if frames else None,
             "images": image_items, "provider": self.provider, "model": self.model_id,
             "region": self.config.aws_bedrock_region if self.provider == "bedrock" else None,
-            "prompt_version": PROMPT_VERSION + ("-structured" if self.provider == "gemini" else ""), "batch_size": self.batch_size,
+            "prompt_version": PROMPT_VERSION + ("-compact-v2" if self.provider == "gemini" else ""), "batch_size": self.batch_size,
             "max_tokens": self.max_output_tokens, "temperature": 0,
             "prompt_context": prompt_context, "checkpoint_ids": sorted(checkpoint_ids),
         }
@@ -489,7 +505,8 @@ class VisionService:
                         contents=[{"role": "user", "parts": parts}],
                         config=types.GenerateContentConfig(
                             system_instruction=_SYSTEM_PROMPT + (
-                                " Use only the schema's kind values. For an unrelated image with"
+                                " Use only the schema's kind values. Omit inapplicable optional fields."
+                                " For an unrelated image with"
                                 " no cooking evidence, return an empty observations array."
                             ),
                             response_mime_type="application/json",

@@ -21,7 +21,7 @@ def test_gemini_smoke_structured_generation_and_safe_validation(monkeypatch, cap
 
     import httpx
 
-    from app.processing.vision.models import ObservationKind
+    from app.processing.vision.models import ObservationKind, VisionObservation
     from scripts import gemini_smoke
 
     monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
@@ -43,7 +43,13 @@ def test_gemini_smoke_structured_generation_and_safe_validation(monkeypatch, cap
     assert len(requests) == 1
     schema = requests[0]["responseJsonSchema"]
     assert schema["required"] == ["observations"]
-    kind = schema["$defs"]["VisionObservation"]["properties"]["kind"]
+    item = schema["properties"]["observations"]["items"]
+
+    assert set(item["properties"]) == set(VisionObservation.model_fields)
+    assert set(item["required"]) == {"kind", "description", "certainty", "confidence", "supporting_frame_ids"}
+    for keyword in ("$defs", "$ref", "anyOf", "minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum"):
+        assert keyword not in json.dumps(schema)
+    kind = item["properties"]["kind"]
     assert kind["enum"] == list(get_args(ObservationKind))
     assert "observations=0" in capsys.readouterr().out
 
@@ -56,4 +62,38 @@ def test_gemini_smoke_structured_generation_and_safe_validation(monkeypatch, cap
     output = capsys.readouterr()
     assert "invalid_observation_kind" in output.out
     assert "private-" not in output.out + output.err
+    assert "mock-key" not in output.out + output.err
+
+    # Bounds removed from the provider grammar are still enforced locally.
+    observations[0].update(kind="other", confidence=1.5)
+    assert gemini_smoke.main() == 1
+    assert len(requests) == 3
+    assert "invalid_vision_response" in capsys.readouterr().out
+
+
+def test_gemini_smoke_reports_schema_rejection_without_retry_or_leak(monkeypatch, capsys) -> None:
+    import sys
+    import httpx
+    from scripts import gemini_smoke
+
+    monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
+    monkeypatch.setenv("AI_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_SMOKE_FREE_TIER_CONFIRMED", "1")
+    monkeypatch.setattr(sys, "argv", ["smoke", "--allow-external-ai", "--confirm-free-tier"])
+    calls = 0
+
+    def reject(self, request, **kwargs):
+        nonlocal calls
+        calls += 1
+        return httpx.Response(400, request=request, json={"error": {
+            "code": 400, "status": "INVALID_ARGUMENT",
+            "message": "The specified schema produces too many states. private-details",
+        }})
+
+    monkeypatch.setattr(httpx.Client, "send", reject)
+    assert gemini_smoke.main() == 1
+    assert calls == 1
+    output = capsys.readouterr()
+    assert "schema_too_complex" in output.out
+    assert "private-details" not in output.out + output.err
     assert "mock-key" not in output.out + output.err

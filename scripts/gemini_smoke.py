@@ -26,6 +26,17 @@ def _safe_error_code(exc: Exception) -> str:
                 if len(loc) == 3 and loc[0] == "observations" and loc[2] == "kind":
                     return "invalid_observation_kind"
         return "invalid_vision_response"
+    # VisionService wraps SDK failures. Inspect causes without emitting provider text.
+    seen = set()
+    while id(exc) not in seen:
+        seen.add(id(exc))
+        if getattr(exc, "code", None) == 400:
+            if "too many states" in str(exc).lower():
+                return "schema_too_complex"
+            return "invalid_provider_request"
+        if exc.__cause__ is None or isinstance(getattr(exc, "code", None), int):
+            break
+        exc = exc.__cause__
     name = type(exc).__name__
     status = getattr(exc, "code", None) or getattr(exc, "status_code", None)
     if re.search(r"quota|resourceexhausted|ratelimit", name, re.IGNORECASE) or status == 429:
