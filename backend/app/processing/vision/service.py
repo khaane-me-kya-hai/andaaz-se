@@ -38,6 +38,13 @@ supporting_frame_ids copied exactly from supplied labels, and optional gesture.
 Do not output timestamps or evidence IDs. Camera checkpoint IDs are tentative candidates.
 Never state that a CookSync action or checkpoint is complete. Empty observations are valid."""
 
+def _gemini_response_schema() -> dict[str, Any]:
+    """Constrain generation with the same contract used to validate returned evidence."""
+    schema = _ModelResponse.model_json_schema()
+    schema["required"] = ["observations"]
+    return schema
+
+
 _TRANSIENT_CODES = {
     "ThrottlingException", "Throttling", "TooManyRequestsException",
     "ServiceUnavailableException", "InternalServerException", "ModelTimeoutException",
@@ -343,7 +350,7 @@ class VisionService:
             "schema": 1, "source_video_id": frames[0].source_video_id if frames else None,
             "images": image_items, "provider": self.provider, "model": self.model_id,
             "region": self.config.aws_bedrock_region if self.provider == "bedrock" else None,
-            "prompt_version": PROMPT_VERSION, "batch_size": self.batch_size,
+            "prompt_version": PROMPT_VERSION + ("-structured" if self.provider == "gemini" else ""), "batch_size": self.batch_size,
             "max_tokens": self.max_output_tokens, "temperature": 0,
             "prompt_context": prompt_context, "checkpoint_ids": sorted(checkpoint_ids),
         }
@@ -481,7 +488,12 @@ class VisionService:
                         model=self.model_id,
                         contents=[{"role": "user", "parts": parts}],
                         config=types.GenerateContentConfig(
-                            system_instruction=_SYSTEM_PROMPT, response_mime_type="application/json",
+                            system_instruction=_SYSTEM_PROMPT + (
+                                " Use only the schema's kind values. For an unrelated image with"
+                                " no cooking evidence, return an empty observations array."
+                            ),
+                            response_mime_type="application/json",
+                            response_json_schema=_gemini_response_schema(),
                             temperature=0, max_output_tokens=self.max_output_tokens,
                         ),
                     )

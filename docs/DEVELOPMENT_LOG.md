@@ -253,3 +253,9 @@ in the current Recipe Studio review workflow. Added independent review,
 duplicate protection, consent checks and tests through successor publication
 with an older pinned session. Extended browser tests for reviewer submission
 and GraphRAG citation playback. Local fixtures only. Live AWS remains pending.
+
+## Gemini vision observation validation — 2026-12-19
+
+A live synthetic request finished with STOP but failed validation at observations[0].kind. Gemini now receives the JSON schema derived from the existing vision contract, including the allowed kinds. The Gemini cache version changes independently of Bedrock. Unknown kinds still fail validation and the smoke script reports invalid_observation_kind without provider content. The single-request, 128-token and consent limits remain unchanged.
+
+All 34 focused vision and smoke tests passed offline, including SDK serialization, an empty result and a simulated invalid kind. Live verification remains pending. After confirming free-tier quota and setting the existing consent variables, run `& $py scripts/gemini_smoke.py --allow-external-ai --confirm-free-tier` in PowerShell. Expect exit code 0, one request and one frame. Zero observations are valid for the synthetic shape.

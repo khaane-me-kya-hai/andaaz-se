@@ -12,11 +12,20 @@ import zlib
 
 from app.core.config import Settings
 from app.processing.sampling import SampledFrame, SamplingResult, SamplingStatistics
-from app.processing.vision import VisionService
+from app.processing.vision import VisionResponseError, VisionService
+from pydantic import ValidationError
 
 
 def _safe_error_code(exc: Exception) -> str:
     """Return only a stable error category, never provider text or request data."""
+    if isinstance(exc, VisionResponseError):
+        cause = exc.__cause__
+        if isinstance(cause, ValidationError):
+            for error in cause.errors(include_input=False, include_context=False):
+                loc = error["loc"]
+                if len(loc) == 3 and loc[0] == "observations" and loc[2] == "kind":
+                    return "invalid_observation_kind"
+        return "invalid_vision_response"
     name = type(exc).__name__
     status = getattr(exc, "code", None) or getattr(exc, "status_code", None)
     if re.search(r"quota|resourceexhausted|ratelimit", name, re.IGNORECASE) or status == 429:
