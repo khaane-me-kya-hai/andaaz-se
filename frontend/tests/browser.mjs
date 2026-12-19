@@ -115,10 +115,11 @@ try {
   await page.getByRole("heading", { name: "Confirmed by an expert" }).waitFor();
   assert.ok(await page.getByText("one katori", { exact: true }).count() > 0);
   await page.getByRole("link", { name: "Start cooking" }).waitFor();
-  await page.getByLabel("Ask in English, Hindi, or Hinglish").fill("How do I stir onion?");
-  await page.getByRole("button", { name: "Ask", exact: true }).click();
-  await page.getByText("Stir some onion", { exact: true }).waitFor();
-  assert.ok(await page.locator('section[aria-label="Ask about this recipe"] ul.evidence-list li').count() > 0);
+  const questionPanel = page.locator('section[aria-label="Ask about this recipe"]');
+  await questionPanel.getByLabel("Ask in English, Hindi, or Hinglish").fill("How much onion?");
+  await questionPanel.getByRole("button", { name: "Ask", exact: true }).click();
+  await questionPanel.getByText(/1 cup/).waitFor();
+  assert.ok(await questionPanel.locator("ul.evidence-list li").count() > 0);
   const recipeUrl = page.url();
   const video = page.getByLabel("Original cooking video");
   await page.waitForFunction(() => document.querySelector('video[aria-label="Original cooking video"]')?.readyState >= 1);
