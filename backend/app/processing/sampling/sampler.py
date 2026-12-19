@@ -37,7 +37,7 @@ def _cache_key(
     output_dir: Path,
 ) -> str:
     payload = {
-        "schema": 1,
+        "schema": 2,
         "video_hash": video_hash,
         "config": config.model_dump(mode="json"),
         "mode": mode,

@@ -339,3 +339,12 @@ def test_synthetic_video_sampling_and_targeted_window_integration(tmp_path: Path
     assert len(window.frames) <= 3
     assert all(1 <= frame.requested_seconds <= 2 for frame in window.frames)
     assert all(abs(frame.requested_seconds - 1.0) > 0.05 for frame in window.frames)
+
+
+def test_small_budget_reserves_distinct_middle_frame_even_when_edge_scores_higher():
+    candidates = [candidate(0, perceptual_hash=0), candidate(6, .99, perceptual_hash=7),
+                  candidate(18, .95, perceptual_hash=1), candidate(24, .5, perceptual_hash=63),
+                  candidate(45, perceptual_hash=1023)]
+    selected, _ = _choose_candidates(candidates, frame_budget=3, baseline_fraction=.25,
+                                     duplicate_distance=2, min_timestamp_separation_seconds=.05)
+    assert selected == [(0, "beginning"), (3, "temporal_coverage"), (4, "ending")]

@@ -269,3 +269,19 @@ Reproduced 23 offline failures with Gemini selected and a dummy key in the shell
 The live smoke on c729411 returned HTTP 400 INVALID_ARGUMENT with "too many states". Send a compact inline generation schema instead of the full Pydantic schema. Keep enum choices and required fields, enforce length, count, confidence and evidence constraints locally, and version the Gemini cache independently. No automatic fallback or extra requests.
 
 36 focused tests passed offline with Gemini selected, including the serialized request, invalid kind, out-of-range confidence and a simulated wrapped 400. After confirming free-tier quota and setting the existing consent variables, run `& $py scripts/gemini_smoke.py --allow-external-ai --confirm-free-tier`. Expect exit 0 with one synthetic frame and one request. Repeated complexity rejection now reports schema_too_complex. Live acceptance remains unverified.
+
+## RecipeAlign multilingual matching and sampling — 2026-12-19
+
+Extended the existing RecipeAlign matcher and frame selector on vineet. The selected CookGraph, CookSync, workflow, evidence contracts, and adaptive retrieval service stay in place. No additional provider calls or retrieval attempts are introduced by alignment. The normal pipeline may use its existing retrieval budget when partial support is detected.
+
+Exact normalized words and longest phrases cover English, Hindi and Hinglish, including inflected actions. Unrecognized narration, ambiguous static references, incompatible actions, different foods and negations can remain separate. Static observations use a unique nearest narration when there are multiple candidates. Match timing checks actual supporting frame times. A related ingredient alone leaves missing action evidence unresolved. The two-second default tolerance and score thresholds are unchanged. Small frame budgets now prefer a distinct middle-third frame when possible. The sampler cache version changed, so fresh sampling can select different frames. Existing reports stay unchanged.
+
+For an offline PowerShell comparison, use reports from the same clip and the original source ID. Run from the repository root with the backend installed in the virtual environment.
+
+```powershell
+& .\.venv\Scripts\python.exe scripts/recipealign_replay.py --transcript .cache/transcription-smoke-report.json --vision .cache/halwa/vision-result.json --video-id gajar-halwa-test-001
+```
+
+Expect counts, matching times, rejected-pair reasons and recommendations. Exit zero means replay succeeded, including when no pair is supported. Use --output with a new path under .cache to save private evidence. Review matched times against the original clip. This command performs no sampling, transcription, inference, retrieval or publishing. Replaying old evidence cannot fill unsampled intervals.
+
+Local verification passed with 530 backend tests including FFmpeg, a 50-case synthetic positive/negative language matrix, provenance, retrieval and replay regressions, Python compilation, 13 frontend tests, type checking and the production build. No live AWS or Gemini calls. The vocabulary is finite and negation handling is conservative. These synthetic examples do not measure accuracy on unseen recipes.

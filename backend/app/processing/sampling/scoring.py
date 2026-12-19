@@ -249,23 +249,34 @@ def _choose_candidates(
         key=lambda index: (-candidates[index].importance_score, candidates[index].requested_seconds, index),
     )
     duplicate_suppressed = 0
+
+    def redundant(index: int) -> bool:
+        item = candidates[index]
+        return any(
+            abs(item.requested_seconds - candidates[other].requested_seconds) < min_timestamp_separation_seconds
+            or _hash_distance(item.perceptual_hash, candidates[other].perceptual_hash) <= duplicate_distance
+            for other in chosen
+        )
+
+    # With only endpoint anchors, reserve one distinct middle-third frame.
+    # Fall back to the normal ranking on static footage or sparse windows.
+    if len(chosen) == 2 and budget >= 3:
+        start = candidates[0].requested_seconds
+        third = (candidates[-1].requested_seconds - start) / 3
+        for index in ranked:
+            if third <= candidates[index].requested_seconds - start <= 2 * third and not redundant(index):
+                chosen[index] = "temporal_coverage"
+                break
+
     for index in ranked:
         if len(chosen) >= budget:
             break
-        candidate = candidates[index]
-        too_close = any(
-            abs(candidate.requested_seconds - candidates[selected].requested_seconds)
-            < min_timestamp_separation_seconds
-            for selected in chosen
-        )
-        near_duplicate = any(
-            _hash_distance(candidate.perceptual_hash, candidates[selected].perceptual_hash)
-            <= duplicate_distance
-            for selected in chosen
-        )
-        if too_close or near_duplicate:
+        if index in chosen:
+            continue
+        if redundant(index):
             duplicate_suppressed += 1
             continue
+        candidate = candidates[index]
         if candidate.scene_transition:
             reason = "scene_transition"
         elif candidate.importance_score >= 0.12:

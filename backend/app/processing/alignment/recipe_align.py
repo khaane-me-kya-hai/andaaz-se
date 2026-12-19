@@ -19,6 +19,8 @@ from app.schemas import (
     SpeechEvent, VisualEvent,
 )
 
+from .vocabulary import ACTIONS, INGREDIENTS, STATES, TOOLS, concepts, negated, parse
+
 
 class AlignmentError(ValueError):
     """Invalid or conflicting alignment input."""
@@ -65,32 +67,6 @@ class AlignmentResult(ContractModel):
     retrieval_recommendations: list[RetrievalRecommendation] = Field(default_factory=list)
 
 
-_TERMS: dict[str, set[str]] = {
-    "stir": {"stir", "stirring", "saute", "bhuno", "bhune", "भून", "भूनो", "चलाओ", "hilao"},
-    "pour": {"pour", "add", "daalo", "dalo", "डालो", "डालें", "उंडेल"},
-    "sprinkle": {"sprinkle", "छिड़क", "chhidko", "chhidak"},
-    "knead": {"knead", "गूंध", "gundho", "goondho"},
-    "mix": {"mix", "मिलाओ", "milao", "mixing"},
-    "chop": {"chop", "cut", "काट", "kaato", "kato"},
-    "flip": {"flip", "पलटो", "palto"},
-    "onion": {"onion", "onions", "pyaz", "pyaaz", "प्याज", "प्याज़"},
-    "tomato": {"tomato", "tomatoes", "tamatar", "टमाटर"},
-    "oil": {"oil", "tel", "तेल"},
-    "salt": {"salt", "namak", "नमक"},
-    "water": {"water", "pani", "paani", "पानी"},
-    "flour": {"flour", "atta", "aata", "आटा"},
-    "pan": {"pan", "kadhai", "kadai", "कढ़ाई", "पैन"},
-    "spoon": {"spoon", "chammach", "चम्मच"},
-    "bowl": {"bowl", "कटोरा", "katora"},
-    "brown": {"brown", "browned", "भूरा", "bhura"},
-    "chopped": {"chopped", "कटा", "kata"},
-    "soft": {"soft", "नरम", "naram"},
-}
-_ACTIONS = {"stir", "pour", "sprinkle", "knead", "mix", "chop", "flip"}
-_INGREDIENTS = {"onion", "tomato", "oil", "salt", "water", "flour"}
-_NEGATION = {"no", "not", "without", "नहीं", "nahi", "nahin"}
-
-
 def interval_overlap(a_start: float, a_end: float, b_start: float, b_end: float) -> float:
     return max(0.0, min(a_end, b_end) - max(a_start, b_start))
 
@@ -99,9 +75,23 @@ def interval_distance(a_start: float, a_end: float, b_start: float, b_end: float
     return max(0.0, b_start - a_end, a_start - b_end)
 
 
-def _terms(text: str) -> set[str]:
-    words = set(re.findall(r"[\w\u0900-\u097f]+", text.casefold()))
-    return {name for name, variants in _TERMS.items() if words & variants}
+def _visual_terms(event: VisualEvent) -> set[str]:
+    terms = concepts(event.description)
+    for obj in event.objects:
+        terms.update(concepts(obj))
+    if event.gesture and event.gesture.value in ACTIONS:
+        terms.add(event.gesture.value)
+    return terms
+
+
+def _frame_distance(speech: SpeechEvent, visual: VisualEvent) -> float:
+    # Two supporting images at the ends of a long span do not show its middle.
+    points = [ref.start_seconds for ref in visual.evidence
+              if ref.source_kind.value == "visual" and ref.start_seconds is not None
+              and ref.end_seconds in (None, ref.start_seconds)]
+    if points:
+        return min(interval_distance(speech.start_seconds, speech.end_seconds, t, t) for t in points)
+    return interval_distance(speech.start_seconds, speech.end_seconds, visual.start_seconds, visual.end_seconds)
 
 
 def _dedup_evidence(items: Sequence[EvidenceReference]) -> list[EvidenceReference]:
@@ -119,25 +109,42 @@ def _id(source: str, speech_ids: Sequence[str], visual_ids: Sequence[str]) -> st
     return "aligned-" + hashlib.sha256(payload.encode()).hexdigest()[:24]
 
 
-def _relationship(speech: SpeechEvent, visual: VisualEvent, uncertain: bool) -> tuple[str, float, str]:
-    speech_terms = _terms(speech.original_text)
-    visual_terms = _terms(visual.description + " " + " ".join(visual.objects))
-    if visual.gesture:
-        visual_terms.add(visual.gesture.value)
-    shared = speech_terms & visual_terms
-    incompatible_ingredients = bool(speech_terms & _INGREDIENTS and visual_terms & _INGREDIENTS and not shared & _INGREDIENTS)
-    unrelated_actions = bool(speech_terms & _ACTIONS and visual_terms & _ACTIONS and not shared & _ACTIONS)
-    negated = bool(set(re.findall(r"[\w\u0900-\u097f]+", speech.original_text.casefold())) & _NEGATION)
-    if unrelated_actions:
+def _relationship(
+    spoken: set[str], seen: set[str], *, uncertain: bool, negative: bool, unknown_target: bool,
+) -> tuple[str, float, str]:
+    shared = spoken & seen
+    foods = shared & INGREDIENTS
+    actions = shared & ACTIONS
+    if negative:
+        return "unknown", 0.0, "negation prevents positive support"
+    if spoken & ACTIONS and seen & ACTIONS and not actions:
         return "unknown", 0.0, "different actions do not establish support or contradiction"
-    if incompatible_ingredients or (negated and shared):
-        return "contradictory", 0.0, "conflicting ingredient or negation terms"
-    if shared:
-        score = min(1.0, 0.55 + 0.15 * len(shared))
-        if uncertain:
-            score *= 0.6
-        return "compatible", score, "shared terms: " + ", ".join(sorted(shared))
-    return "unknown", 0.0, "no shared supported cooking term"
+    if spoken & INGREDIENTS and seen & INGREDIENTS and not foods:
+        # Different foods can be present at the same time. Reserve conflict
+        # for different targets of the same explicit action.
+        if actions:
+            return "contradictory", 0.0, "different named ingredients for the same action"
+        return "unknown", 0.0, "different ingredients without a shared action"
+    if ("raw" in spoken and "cooked" in seen) or ("cooked" in spoken and "raw" in seen):
+        return "unknown", 0.0, "different preparation states"
+    if actions and (spoken & INGREDIENTS) - foods and (seen & INGREDIENTS) - foods:
+        return "unknown", 0.0, "partial ingredient overlap with different action targets"
+    if not foods:
+        if unknown_target and (actions or shared & TOOLS):
+            return "unknown", 0.0, "unrecognized narration cannot be linked by action or tool alone"
+        if actions and spoken & INGREDIENTS:
+            return "unknown", 0.0, "action lacks the named ingredient"
+        if not actions and shared & TOOLS and not (spoken | seen) & (ACTIONS | INGREDIENTS):
+            return "compatible", 0.42 if uncertain else 0.70, "shared utensil: " + ", ".join(sorted(shared & TOOLS))
+        if shared & TOOLS and not actions:
+            return "unknown", 0.0, "shared utensil alone cannot support a cooking step"
+        if actions and not seen & INGREDIENTS and not spoken & INGREDIENTS and (spoken | seen) & TOOLS and not shared & TOOLS:
+            return "unknown", 0.0, "action has no shared utensil or ingredient"
+        if not actions or actions <= {"pour", "heat", "cook"}:
+            return "unknown", 0.0, "no specific shared ingredient or action"
+    anchors = foods | actions | (shared & STATES)
+    score = min(1.0, 0.55 + 0.15 * len(anchors))
+    return "compatible", score * (0.6 if uncertain else 1), "shared terms: " + ", ".join(sorted(anchors))
 
 
 def _source_video_ok(source_video_id: str, speech: Sequence[SpeechEvent], visual: Sequence[VisualEvent]) -> None:
@@ -169,19 +176,38 @@ def align_events(
     by_word = sorted(word_events, key=lambda e: (e.start_seconds, e.id))
     matches: list[MatchExplanation] = []
     rejected: list[MatchExplanation] = []
-    edges: dict[str, set[str]] = defaultdict(set)
+    candidates: dict[str, list[MatchExplanation]] = defaultdict(list)
+    visual_terms = {v.id: _visual_terms(v) for v in visual}
+    visual_negative = {v.id for v in visual if negated(v.description) or any(map(negated, v.objects))}
     # A forward window limits comparisons for long videos while retaining simultaneous matches.
     left = 0
     for s in speech:
+        spoken, unknown_target = parse(s.original_text)
+        negative = negated(s.original_text)
         while left < len(visual) and visual[left].end_seconds < s.start_seconds - cfg.tolerance_seconds:
             left += 1
-        for v in visual[left:]:
+        for i in range(left, len(visual)):
+            v = visual[i]
             if v.start_seconds > s.end_seconds + cfg.tolerance_seconds:
                 break
-            distance = interval_distance(s.start_seconds, s.end_seconds, v.start_seconds, v.end_seconds)
+            if v.end_seconds < s.start_seconds - cfg.tolerance_seconds:
+                continue
+            distance = _frame_distance(s, v)
+            if distance > cfg.tolerance_seconds:
+                rejected.append(MatchExplanation(
+                    speech_event_id=s.id, visual_event_id=v.id, relationship="unknown",
+                    temporal_score=0, semantic_score=0, evidence_score=0, score=0,
+                    reason="no supporting frame within temporal tolerance",
+                ))
+                continue
             temporal = 1.0 if distance == 0 else max(0.0, 1.0 - distance / max(cfg.tolerance_seconds, 1e-9))
             uncertain = any(ref.id in uncertain_frames for ref in v.evidence) or v.description.startswith("Uncertain observation:")
-            relation, semantic, reason = _relationship(s, v, uncertain)
+            relation, semantic, reason = _relationship(
+                spoken, visual_terms[v.id], uncertain=uncertain,
+                negative=negative or v.id in visual_negative, unknown_target=unknown_target,
+            )
+            if relation == "compatible" and semantic < cfg.minimum_semantic_score:
+                reason += "; below semantic threshold"
             if relation != "compatible" or semantic < cfg.minimum_semantic_score:
                 rejected.append(MatchExplanation(speech_event_id=s.id, visual_event_id=v.id, relationship=relation, temporal_score=round(temporal, 6), semantic_score=semantic, evidence_score=0.0, score=0.0, reason=reason))
                 continue
@@ -189,11 +215,35 @@ def align_events(
             source_confidence = min(s.confidence if s.confidence is not None else 0.5, v.confidence if v.confidence is not None else 0.5)
             score = round(min(1.0, cfg.temporal_weight * temporal + cfg.semantic_weight * semantic + cfg.evidence_weight * quality) * (0.6 + 0.4 * source_confidence), 6)
             if score < cfg.match_threshold:
+                rejected.append(MatchExplanation(
+                    speech_event_id=s.id, visual_event_id=v.id, relationship=relation,
+                    temporal_score=round(temporal, 6), semantic_score=semantic, evidence_score=quality,
+                    score=score, reason=reason + "; below match threshold",
+                ))
                 continue
-            edges[s.id].add(v.id)
-            matches.append(MatchExplanation(speech_event_id=s.id, visual_event_id=v.id, relationship=relation, temporal_score=round(temporal, 6), semantic_score=round(semantic, 6), evidence_score=quality, score=score, reason=f"{reason}; interval distance {distance:.3f}s; {'uncertain' if uncertain else 'visible'} visual evidence"))
+            candidates[v.id].append(MatchExplanation(speech_event_id=s.id, visual_event_id=v.id, relationship=relation, temporal_score=round(temporal, 6), semantic_score=round(semantic, 6), evidence_score=quality, score=score, reason=f"{reason}; interval distance {distance:.3f}s; {'uncertain' if uncertain else 'visible'} visual evidence"))
     speech_by_id = {e.id: e for e in speech}
     visual_by_id = {e.id: e for e in visual}
+    edges: dict[str, set[str]] = defaultdict(set)
+    for vid, pairs in candidates.items():
+        # A still object cannot tie consecutive instructions into a single
+        # action. Keep only a unique nearest narration for static evidence.
+        if len(pairs) > 1 and not visual_terms[vid] & ACTIONS:
+            nearest = max(pair.temporal_score for pair in pairs)
+            tied = sum(pair.temporal_score == nearest for pair in pairs) > 1
+            for pair in pairs:
+                if tied or pair.temporal_score != nearest:
+                    rejected.append(pair.model_copy(update={
+                        "relationship": "unknown",
+                        "reason": "ambiguous static observation" if tied else "closer narration for static observation",
+                    }))
+                    continue
+                matches.append(pair)
+        else:
+            matches.extend(pairs)
+    for pair in matches:
+        edges[pair.speech_event_id].add(pair.visual_event_id)
+    rejected.sort(key=lambda pair: (pair.speech_event_id, pair.visual_event_id))
     # Connected components express one-to-many and many-to-one relationships.
     adjacency: dict[str, set[str]] = defaultdict(set)
     for sid, vids in edges.items():
@@ -251,13 +301,24 @@ def assess_evidence_sufficiency(result: AlignmentResult, *, speech_events: Seque
     uncertain_ids = {fid for o in observations if o.certainty == "uncertain" for fid in o.supporting_frame_ids}
     assessments: list[EvidenceSufficiencyResult] = []
     recommendations: list[RetrievalRecommendation] = []
+    supported = defaultdict(set)
+    for match in result.matches:
+        supported[match.speech_event_id].update(_visual_terms(visual[match.visual_event_id]))
     for event in result.aligned_events:
         text = " ".join(speech[sid].original_text for sid in event.speech_event_ids)
         vision_text = " ".join(visual[vid].description for vid in event.visual_event_ids)
         issues: list[tuple[str, str, str]] = []
-        if event.speech_event_ids and not event.visual_event_ids and _terms(text) & (_ACTIONS | _INGREDIENTS):
+        spoken = [concepts(speech[sid].original_text) for sid in event.speech_event_ids]
+        if any(negated(speech[sid].original_text) for sid in event.speech_event_ids):
+            issues.append(("negated narration requires review", "clarification", "high"))
+        elif not event.visual_event_ids and any(terms & (ACTIONS | INGREDIENTS) for terms in spoken):
             issues.append(("missing visual evidence", "visual", "high"))
-        if event.visual_event_ids and not event.speech_event_ids and _terms(vision_text) & _ACTIONS:
+        elif event.visual_event_ids and any(
+            (terms & (ACTIONS | INGREDIENTS | STATES)) - supported[sid]
+            for sid, terms in zip(event.speech_event_ids, spoken, strict=True)
+        ):
+            issues.append(("partial visual support for narrated ingredients, states or actions", "visual", "high"))
+        if not event.speech_event_ids and any(_visual_terms(visual[vid]) & ACTIONS for vid in event.visual_event_ids):
             issues.append(("missing narrated action", "speech", "medium"))
         if any(ref.id in uncertain_ids for ref in event.evidence) or "Uncertain observation:" in vision_text:
             issues.append(("uncertain visual or gesture identity", "visual", "medium"))
