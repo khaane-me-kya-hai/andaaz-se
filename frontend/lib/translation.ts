@@ -50,6 +50,7 @@ export interface MeasurementAdaptation {
 export interface Translation {
   revision_id: string;
   target: CalibrationBasis | null;
+  scale_factor: number;
   measurements: MeasurementAdaptation[];
 }
 

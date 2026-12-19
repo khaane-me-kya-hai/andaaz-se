@@ -27,6 +27,14 @@ Home, Recipe Studio, and Recipe Overview use the authenticated private FastAPI w
 
 Prompt 9 is complete at the processing-module boundary (`a9a89f6`). The retrieval loop applies RecipeAlign recommendations to bounded visual windows, preserves timestamps and event lineage, and returns partial evidence and clarification candidates when evidence remains insufficient or Bedrock access is blocked. The two-attempt cap and cumulative frame and retry-aware request budgets are tested. [Retrieval implementation](../backend/app/processing/evidence/retrieval.py) · [Retrieval tests](../backend/tests/test_evidence_retrieval.py)
 
+## Prompt 19R · CookSync reference playback and quantity scaling
+
+Implemented on `vineet`. CookSync now focuses the original recording on the active action's timestamped reference, then the next available action when progress is confirmed. Cooks can preview an upcoming action or replay an active action. Playback uses the pinned private original recording with its original audio.
+
+The session read accepts `quantity_scale=1..4`. Backend translation scales only values already classified as confirmed numeric measurements. Original wording, human/speech evidence provenance, and unconfirmed or qualitative claims remain unchanged. The CookSync selector shows the scale and reloads the same owner-authorized, revision-pinned session view. The scale does not modify recipe data or cooking progress.
+
+Targeted tests and hosted CI verification are pending.
+
 ## Component readiness
 
 | Component | Status | Evidence and remaining gap |

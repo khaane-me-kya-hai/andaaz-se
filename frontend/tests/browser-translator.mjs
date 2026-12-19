@@ -130,6 +130,17 @@ try {
   await family.waitForURL(/\/cooksync\/[^/]+$/);
   const sessionUrl = family.url();
   await family.getByRole("heading", { name: "Cooking", exact: true }).waitFor();
+  await family.getByLabel("Scale confirmed quantities").selectOption("2");
+  await family.getByText("Confirmed quantities · 2×", { exact: true }).waitFor();
+  await family.getByText("Adapted · 3 of My cups", { exact: true }).waitFor();
+  await family.getByText("Original · 2 of Mum's katoris", { exact: true }).waitFor();
+  await family.getByLabel("Scale confirmed quantities").selectOption("1");
+  await family.getByText("Adapted · 1.5 of My cups", { exact: true }).waitFor();
+  await family.getByRole("button", { name: "Preview next action reference" }).first().click();
+  await family.waitForFunction(() => {
+    const reference = document.querySelector('video[aria-label="Original cooking video"]');
+    return reference && reference.currentTime > 0 && reference.paused && !reference.muted;
+  });
   await family.evaluate(() => {
     const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     window.__denyCamera = true;

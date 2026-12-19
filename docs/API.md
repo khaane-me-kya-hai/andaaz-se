@@ -38,13 +38,13 @@ Use the existing AWS settings from [PERSISTENCE.md](PERSISTENCE.md). For a brows
 | `GET /utensils/{utensil_id}` · `PUT /utensils/{utensil_id}` · `DELETE /utensils/{utensil_id}?version=1` | Read, replace, or remove one owned mapping. Replacement and deletion require its current version. |
 | `POST /recipes/{recipe_id}/adapt-measurements` | Adapt the exact published revision for its owner or a cook with an existing recipe grant. |
 | `POST /cooking-sessions` | Start a private CookSync session on the exact current published revision. |
-| `GET /cooking-sessions/{session_id}` | Retrieve the authenticated cook's session and replayed procedural state. |
+| `GET /cooking-sessions/{session_id}` | Retrieve the authenticated cook's session and replayed procedural state. Optional `quantity_scale=1..4` scales confirmed numeric amounts. |
 | `POST /cooking-sessions/{session_id}/observations` | Record a manual observation, correction, or lifecycle event. |
 | `POST /cooking-sessions/{session_id}/camera-observations` | With feature enabled and explicit camera/provider consent, analyze one bounded JPEG and append unconfirmed perception findings. |
 
 ## CookSync manual sessions
 
-Start with `{"session_id":"<uuid>","recipe_id":"<recipe-id>","revision_id":"<published-revision>","target":null}`. Supply `{"utensil_id":"<uuid>","version":1}` as the target to pin a confirmed personal calibration. The cook can retry the same start with the same ID and parameters. The response includes the exact publication and revision, adapted measurements, active and available actions, blockers, branch conditions, ingredient states, checkpoint guidance, and original video evidence. A saved session remains on its original published revision. Reads also check current recipe access.
+Start with `{"session_id":"<uuid>","recipe_id":"<recipe-id>","revision_id":"<published-revision>","target":null}`. Supply `{"utensil_id":"<uuid>","version":1}` as the target to pin a confirmed personal calibration. The cook can retry the same start with the same ID and parameters. The response includes the exact publication and revision, adapted measurements, active and available actions, blockers, branch conditions, ingredient states, checkpoint guidance, and original video evidence. A saved session remains on its original published revision. Reads also check current recipe access. The optional `quantity_scale` query accepts integers from 1 to 4 and defaults to 1. It scales only confirmed numeric values in the returned measurement adaptations. Original source wording and unresolved or qualitative amounts remain unchanged. The scale is a display choice and does not alter the pinned recipe or session record.
 
 Submit `{"event_id":"<uuid>","version":1,"observation":{"source":"manual_confirmation","value":{"kind":"start_action","action_id":"stir"}}}`. The returned action run ID is the start event ID. Repeating an identical event ID returns current state without applying it again. Use the latest session version for each new event. Stale updates and invalid transitions return `409`. Session history uses server timestamps and keeps each observation's source.
 

@@ -9,7 +9,7 @@ export function CookAction({ action, names, editable, onObserve, onReference, on
   names: Map<string, string>;
   editable: boolean;
   onObserve: (observation: SessionObservation) => void;
-  onReference: (action: ActionState) => void;
+  onReference: (action: ActionState, play?: boolean) => void;
   onSeek: (seconds: number) => void;
 }) {
   const [chosen, setChosen] = useState<Record<string, string>>({});
@@ -29,7 +29,7 @@ export function CookAction({ action, names, editable, onObserve, onReference, on
       <p>Branch · {action.prerequisites.conditional_ids.map((id) => names.get(id)).join(" · ")}</p>}
     {!!action.blockers.length && <ul className="text-list">{action.blockers.map((text, index) => <li key={index}>{text}</li>)}</ul>}
     {action.phase === "active" && <>
-      {action.reference ? <button type="button" onClick={() => onReference(action)}>Use this action’s reference</button> :
+      {action.reference ? <button type="button" onClick={() => onReference(action, true)}>Use this action’s reference</button> :
         <p className="muted">This action has no timestamped reference.</p>}
       {!!action.checkpoints.length && <section className="stack">
         <h4>Cooking checkpoints</h4>
@@ -55,6 +55,9 @@ export function CookAction({ action, names, editable, onObserve, onReference, on
         Confirm action done
       </button>
     </>}
+    {action.phase === "available" && action.reference && <button type="button" onClick={() => onReference(action, false)}>
+      Preview next action reference
+    </button>}
     {(action.phase === "available" || action.can_repeat) &&
       <button type="button" className="primary" disabled={!editable}
         onClick={() => confirm({ kind: "start_action", action_id: action.id })}>

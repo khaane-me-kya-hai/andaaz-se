@@ -192,6 +192,17 @@ test("publication controls respect backend eligibility, current revision, role, 
   assert.equal(canRequestPublication(recipe, draft, [{ revision_id: "rev", status: "approved" } as Clarification]), false);
 });
 
+test("CookSync quantity scaling uses the authenticated session read", async () => {
+  const sent: string[] = [];
+  const api = createApi("session-key", undefined, async (path, request) => {
+    sent.push(String(path));
+    assert.equal(new Headers(request?.headers).get("Authorization"), "Bearer session-key");
+    return Response.json({});
+  });
+  await api.cookingSession("session / id", signal, 3);
+  assert.deepEqual(sent, ["/api/cooking-sessions/session%20%2F%20id?quantity_scale=3"]);
+});
+
 test("timestamp seeking preserves fractional times and renewal restores position and playback intent", () => {
   assert.equal(evidenceTime(62.65), "1:02.65");
   assert.equal(evidenceTime(null), null);

@@ -10,7 +10,7 @@ from uuid import UUID
 
 import cv2
 import numpy as np
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import Field
 
 from app.api.auth import Actor, Authenticated
@@ -120,11 +120,11 @@ def _pinned(actor: Actor, pipeline: Workflow, record: SessionRecord) -> tuple[Pu
     return publication, *_context(access, publication)
 
 
-def _view(record: SessionRecord, publication: PublishedRecipeMetadata, tracker: Tracker, graph: CookGraphDocument, config: Settings | None = None) -> SessionView:
+def _view(record: SessionRecord, publication: PublishedRecipeMetadata, tracker: Tracker, graph: CookGraphDocument, config: Settings | None = None, quantity_scale: int = 1) -> SessionView:
     provider, model_id = provider_identity(config) if config is not None else ("bedrock", "amazon.nova-lite-v1:0")
     return private_response(session_view(
         tracker, record, publication.title,
-        translate_recipe(record.revision_id, graph, publication.source_utensils, record.target),
+        translate_recipe(record.revision_id, graph, publication.source_utensils, record.target, quantity_scale=quantity_scale),
         camera_enabled=bool(config and config.cooksync_camera_enabled), provider=provider, model_id=model_id,
         max_frames=config.cooksync_camera_max_frames_per_session if config else 8,
         max_requests=config.cooksync_camera_max_requests_per_session if config else 4,
@@ -176,9 +176,12 @@ def start(command: StartSession, actor: Authenticated, pipeline: Pipeline):
 
 
 @router.get("/{session_id}", response_model=SessionView)
-def get_session(session_id: UUID, actor: Authenticated, pipeline: Pipeline):
+def get_session(
+    session_id: UUID, actor: Authenticated, pipeline: Pipeline,
+    quantity_scale: int = Query(default=1, ge=1, le=4),
+):
     record = CookingSessions(pipeline.owner(actor.id)).get(session_id)
-    return _view(record, *_pinned(actor, pipeline, record), pipeline.config)
+    return _view(record, *_pinned(actor, pipeline, record), pipeline.config, quantity_scale)
 
 
 @router.post("/{session_id}/observations", response_model=SessionView)

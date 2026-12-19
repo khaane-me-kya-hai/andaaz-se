@@ -23,7 +23,7 @@ def basis(name, capacity, unit="ml"):
                             confirmed_at=datetime.now(timezone.utc))
 
 
-def adapt(text, *, human=True, quantity=None, source=None, target=None):
+def adapt(text, *, human=True, quantity=None, source=None, target=None, quantity_scale=1):
     ref = EvidenceReference(id="source-evidence", source_kind="human" if human else "speech",
                             source_id="video", excerpt=text, start_seconds=None if human else 4.25)
     claims = [
@@ -35,7 +35,7 @@ def adapt(text, *, human=True, quantity=None, source=None, target=None):
     graph = build_cookgraph(ExtractionOutcome(job_id="job", source_video_id="video", status="draft",
                                               claims=claims, evidence=[ref])).document
     bindings = [SourceBinding(claim_id="qty", calibration=source)] if source else []
-    result, = translate_recipe("revision", graph, bindings, target).measurements
+    result, = translate_recipe("revision", graph, bindings, target, quantity_scale=quantity_scale).measurements
     assert result.original == text and result.evidence == [ref]
     return result
 
@@ -95,6 +95,27 @@ def test_missing_and_ambiguous_values_stay_unconverted(text, human, reason):
     result = adapt(text, human=human)
     assert result.reason == reason
     assert result.standard is None and result.adapted is None
+
+
+def test_scaling_changes_only_confirmed_numeric_values_and_preserves_source_wording():
+    source = basis("Mum’s katori", "180")
+    target = basis("My cup", "240")
+    scaled = adapt("2 of Mum’s katoris", source=source, target=target, quantity_scale=3)
+    assert scaled.original == "2 of Mum’s katoris"
+    assert scaled.original_quantity.low == "2"
+    assert scaled.standard.low == "1080"
+    assert scaled.adapted.low == "4.5"
+
+    unresolved = adapt("2 glasses", human=False, quantity_scale=3)
+    assert unresolved.original == "2 glasses"
+    assert unresolved.source == "unconfirmed"
+    assert unresolved.standard is None and unresolved.adapted is None
+    assert unresolved.reason == "unconfirmed"
+
+
+def test_quantity_scale_is_bounded():
+    with pytest.raises(ValueError, match="between 1 and 4"):
+        translate_recipe("revision", None, [], None, quantity_scale=5)
 
 
 def test_grounded_standard_mass_is_not_converted_to_volume():

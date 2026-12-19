@@ -37,6 +37,7 @@ class MeasurementAdaptation(ContractModel):
 class Translation(ContractModel):
     revision_id: ContractId
     target: CalibrationBasis | None
+    scale_factor: int = 1
     measurements: list[MeasurementAdaptation]
 
 
@@ -96,6 +97,7 @@ def _capacity_ml(basis: CalibrationBasis) -> Fraction:
 
 def _adapt(
     claim: ExtractedClaim, ingredient_id: str, source: CalibrationBasis | None, target: CalibrationBasis | None,
+    quantity_scale: int = 1,
 ) -> MeasurementAdaptation:
     measure = literal_measure(claim.source_text)
     expert = expert_measurement(claim)
@@ -122,10 +124,10 @@ def _adapt(
         else:
             result.reason = "source_calibration_required"
             return result
-        result.standard = _measurement(measure, unit, scale)
+        result.standard = _measurement(measure, unit, scale * quantity_scale)
         if target is not None:
             if unit == "ml":
-                result.adapted = _measurement(measure, target.name, scale / _capacity_ml(target))
+                result.adapted = _measurement(measure, target.name, scale / _capacity_ml(target) * quantity_scale)
             else:
                 result.reason = "incompatible_units"
     return result
@@ -133,11 +135,14 @@ def _adapt(
 
 def translate_recipe(
     revision_id: str, graph: CookGraphDocument, bindings: list[SourceBinding], target: CalibrationBasis | None,
+    *, quantity_scale: int = 1,
 ) -> Translation:
+    if quantity_scale < 1 or quantity_scale > 4:
+        raise ValueError("Quantity scale must be between 1 and 4.")
     claims = {node.id: node.claim for node in graph.nodes if isinstance(node, ClaimNode)}
     sources = {binding.claim_id: binding.calibration for binding in bindings}
     measurements = [
-        _adapt(claims[edge.target], claims[edge.source].id, sources.get(claims[edge.target].id), target)
+        _adapt(claims[edge.target], claims[edge.source].id, sources.get(claims[edge.target].id), target, quantity_scale)
         for edge in graph.edges if edge.relation == "has_quantity"
     ]
-    return Translation(revision_id=revision_id, target=target, measurements=measurements)
+    return Translation(revision_id=revision_id, target=target, scale_factor=quantity_scale, measurements=measurements)

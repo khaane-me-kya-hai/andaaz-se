@@ -107,8 +107,8 @@ export function createApi(token: string, onUnauthorized: () => void = () => {}, 
       request<Translation>(recipePath(id) + "/adapt-measurements", signal, { body: { revision_id: revision, target } }),
     startCooking: (body: StartCooking, signal?: AbortSignal) =>
       request<CookingSession>("/cooking-sessions", signal, { body }),
-    cookingSession: (id: string, signal?: AbortSignal) =>
-      request<CookingSession>("/cooking-sessions/" + segment(id), signal),
+    cookingSession: (id: string, signal?: AbortSignal, quantityScale = 1) =>
+      request<CookingSession>("/cooking-sessions/" + segment(id) + "?quantity_scale=" + quantityScale, signal),
     observeCooking: (id: string, body: ObservationRequest, signal?: AbortSignal) =>
       request<CookingSession>("/cooking-sessions/" + segment(id) + "/observations", signal, { body }),
     observeCamera: (id: string, body: CameraRequest, signal?: AbortSignal) =>
