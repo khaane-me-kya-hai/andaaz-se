@@ -4,6 +4,34 @@ See [the private cookbook API](API.md) for current HTTP routes and authenticatio
 
 ## Python public interfaces
 
+### CookSync camera perception
+
+```python
+POST /cooking-sessions/{session_id}/camera-observations
+
+CameraFrameRequest(
+    request_id: UUID,
+    version: Version,
+    image_base64: str,
+    content_type: Literal["image/jpeg"],
+    camera_processing_consent: Literal[True],
+    provider_consent: Literal[True],
+) -> SessionView
+
+VisionService.analyze_camera_image(
+    image_bytes: bytes,
+    *, session_id: str,
+    frame_id: str,
+    context: dict[str, Any],
+    checkpoint_ids: Sequence[str],
+    max_image_bytes: int = 384_000,
+) -> VisionAnalysisResult
+```
+
+The route authorizes the session owner and exact pinned publication, requires active status and an expected-version match, validates JPEG type, size and dimensions before decode, then reserves usage with a conditional session write before inference. Duplicate request IDs replay only when the image, provider/model and submitted version fingerprint match. Successful output appends `CameraObservation(value=CameraPerception(...))`. Camera images use ephemeral local files and are not S3 evidence. Perception has a hash-based frame identity and no reference-video timestamp. Every candidate has uncertainty and cannot mutate `Tracker` progress. `reserve_camera_usage()` and `settle_camera_usage()` preserve conservative usage counters and clear an expiring single-flight lease. Provider failures retain the manual tracker path.
+
+Configuration is disabled by default. `COOKSYNC_CAMERA_MAX_FRAMES_PER_SESSION` defaults to 8, `COOKSYNC_CAMERA_MAX_REQUESTS_PER_SESSION` to 4, `COOKSYNC_CAMERA_MAX_TOKENS_PER_SESSION` to 1024, and `COOKSYNC_CAMERA_MAX_OUTPUT_TOKENS` to 256. `COOKSYNC_CAMERA_MAX_IMAGE_BYTES` defaults to 384000, with 1280 by 720 maximum dimensions and a five-second local sampling interval. Vision is configured for one frame, one request, zero retries per camera observation. The output token counter reserves the configured maximum before provider inference and reconciles actual reported usage after completion.
+
 ### `app.processing.transcription`
 
 ```python

@@ -4,7 +4,7 @@ import type {
 } from "./contracts";
 import { uploadContentType } from "./video";
 import type { Calibration, CalibrationInput, CalibrationRef, SourceSelection, Translation } from "./translation";
-import type { CookingSession, ObservationRequest, StartCooking } from "./cooksync";
+import type { CameraRequest, CookingSession, ObservationRequest, StartCooking } from "./cooksync";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public retryAfter: string | null = null) {
@@ -111,6 +111,8 @@ export function createApi(token: string, onUnauthorized: () => void = () => {}, 
       request<CookingSession>("/cooking-sessions/" + segment(id), signal),
     observeCooking: (id: string, body: ObservationRequest, signal?: AbortSignal) =>
       request<CookingSession>("/cooking-sessions/" + segment(id) + "/observations", signal, { body }),
+    observeCamera: (id: string, body: CameraRequest, signal?: AbortSignal) =>
+      request<CookingSession>("/cooking-sessions/" + segment(id) + "/camera-observations", signal, { body }),
     playback: (id: string, revision: string, signal?: AbortSignal, evidence?: string) =>
       request<Playback>("/media/download-url", signal, {
         body: { recipe_id: id, revision_id: revision, ...(evidence ? { evidence_id: evidence } : {}) },

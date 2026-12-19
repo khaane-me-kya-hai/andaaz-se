@@ -34,6 +34,15 @@ class Settings(BaseSettings):
     aws_bedrock_max_requests: int = Field(default=10, ge=1, le=30)
     aws_bedrock_max_retries: int = Field(default=2, ge=0, le=3)
     aws_bedrock_timeout_seconds: float = Field(default=60, gt=0, le=300)
+    cooksync_camera_enabled: bool = False
+    cooksync_camera_max_frames_per_session: int = Field(default=8, ge=1, le=30)
+    cooksync_camera_max_requests_per_session: int = Field(default=4, ge=1, le=8)
+    cooksync_camera_max_tokens_per_session: int = Field(default=1024, ge=64, le=8192)
+    cooksync_camera_max_output_tokens: int = Field(default=256, ge=64, le=512)
+    cooksync_camera_max_image_bytes: int = Field(default=384_000, ge=1024, le=1_000_000)
+    cooksync_camera_max_width: int = Field(default=1280, ge=160, le=1920)
+    cooksync_camera_max_height: int = Field(default=720, ge=90, le=1080)
+    cooksync_camera_interval_seconds: float = Field(default=5.0, ge=2, le=30)
 
     @field_validator("gemini_model")
     @classmethod

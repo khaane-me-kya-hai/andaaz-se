@@ -285,6 +285,42 @@ def test_frame_cap_is_shared_across_single_frame_calls_for_a_video(tmp_path: Pat
         service.analyze_frame(frames[1])
 
 
+def test_camera_perception_is_contextual_ephemeral_and_cache_isolated(tmp_path: Path) -> None:
+    frame_id = "camera-abc"
+    payload = _observation([frame_id], candidate_checkpoint_ids=["checkpoint-1"])
+    bedrock = FakeBedrock([_response([payload])])
+    service = VisionService(bedrock_client=bedrock, config=_config(), cache_dir=tmp_path / "camera",
+                            max_frames=1, batch_size=1, max_requests=1, max_retries=0)
+    first = service.analyze_camera_image(b"jpeg", session_id="session", frame_id=frame_id,
+        context={"step": "Stir slowly"}, checkpoint_ids=["checkpoint-1"])
+    second = service.analyze_camera_image(b"jpeg", session_id="session", frame_id=frame_id,
+        context={"step": "Stir slowly"}, checkpoint_ids=["checkpoint-1"])
+    assert first.observations[0].candidate_checkpoint_ids == ["checkpoint-1"]
+    assert first.observations[0].certainty == "uncertain"
+    assert first.visual_events == [] and first.request_count == 1
+    assert second.cache_hit and second.request_count == 0
+    assert "Stir slowly" in bedrock.requests[0]["messages"][0]["content"][0]["text"]
+    with pytest.raises(VisionResponseError, match="checkpoint"):
+        VisionService(bedrock_client=FakeBedrock([_response([_observation([frame_id], candidate_checkpoint_ids=["foreign"])])]),
+                      config=_config(), cache_dir=tmp_path / "invalid", max_retries=0).analyze_camera_image(
+            b"jpeg", session_id="session", frame_id=frame_id, context={"step": "Stir slowly"},
+            checkpoint_ids=["checkpoint-1"])
+
+
+def test_camera_perception_uses_explicit_gemini_provider_and_uncertain_frame_identity(tmp_path: Path) -> None:
+    frame_id = "camera-gemini"
+    payload = _observation([frame_id], kind="ingredient_state", candidate_checkpoint_ids=["checkpoint-1"])
+    client = FakeGemini([_gemini_response([payload])])
+    service = VisionService(gemini_client=client, external_ai_consent=True,
+        config=_config(ai_provider="gemini", gemini_api_key="test-key"), cache_dir=tmp_path / "gemini-camera",
+        max_frames=1, batch_size=1, max_requests=1, max_retries=0)
+    result = service.analyze_camera_image(b"jpeg", session_id="session", frame_id=frame_id,
+        context={"step": "Cook"}, checkpoint_ids=["checkpoint-1"])
+    assert result.model_provider == "gemini" and result.request_count == 1
+    assert result.observations[0].certainty == "uncertain" and result.visual_events == []
+    assert client.models.requests[0]["model"] == "gemini-3.5-flash-lite"
+
+
 def test_transient_throttling_is_retried_with_bound(tmp_path: Path) -> None:
     throttled = ClientError({"Error": {"Code": "ThrottlingException", "Message": "busy"}}, "Converse")
     client = FakeBedrock([throttled, _response([])])

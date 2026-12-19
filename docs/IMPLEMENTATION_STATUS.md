@@ -49,6 +49,7 @@ Prompt 9 is complete at the processing-module boundary (`a9a89f6`). The retrieva
 | Frontend integration | Implemented for three views | Home lists authorized recipes, drafts, recent jobs, and failures. Recipe Studio uploads or records, tracks processing, reviews revised drafts, and publishes privately. Recipe Overview presents the published recipe and its original video evidence. [Cookbook](../frontend/app/page.tsx) · [Studio](../frontend/app/studio/page.tsx) · [Typed client](../frontend/lib/api.ts) |
 | Andaaz Translator | Implemented with AWS fakes | A cook manages their confirmed calibrations. A publication approval snapshots applicable source utensils. Recipe Overview shows the original and adapted amounts, conversion provenance, unresolved wording, and video evidence. [Translator](../backend/app/processing/translation.py) · [Calibration interface](../frontend/app/utensils/page.tsx) |
 | CookSync manual cooking | Implemented with AWS fakes | Authenticated sessions pin a published procedure and calibration, record manual observations, and offer timestamped reference playback. [Tracker](../backend/app/processing/cooksync/tracker.py) · [CookSync API](API.md#cooksync-manual-sessions) |
+| CookSync camera perception | Implemented, opt-in, mocked only | Video-only local preview, sparse client sampling, owner/version-protected camera endpoint, atomic per-session usage caps, Bedrock/Gemini provider reuse, ephemeral JPEG handling, and unconfirmed candidate output. It does not advance graph state. No live provider or real cooking-recognition behavior is verified. [Camera component](../frontend/components/cooksync-camera.tsx) · [API](API.md#optional-camera-perception) |
 
 ## Interfaces to preserve
 
@@ -147,7 +148,7 @@ Each session pins the publication receipt, CookGraph, validation, and selected c
 
 ## Recommended next implementation
 
-Connect **selective camera observations** to the CookSync observation contract with bounded inference and explicit confirmation before changing session state. Live processing remains blocked by Bedrock's recorded permission error. [PRODUCT_FLOW.md](PRODUCT_FLOW.md)
+Prompt 17R completed the selective camera-to-vision boundary with explicit user consent and bounded inference. Prompt 18R must reuse camera candidate events and extend the deterministic tracker only after separate evaluation and manual user confirmation. Live processing remains unverified and Bedrock's recorded live blocker remains `ValidationException: Operation not allowed`. [PRODUCT_FLOW.md](PRODUCT_FLOW.md)
 
 ## Verification
 
@@ -172,6 +173,6 @@ The production baseline remains the connected PKS application introduced through
 
 Vineet improvements remain represented where compatible in the selected stack, including source evidence grounding, bounded two-attempt retrieval and cumulative budgets, checkpoint gating, revision safety, job recovery, and durable artifact handling. Shared regression tests from both branches run against the chosen contracts. The integration adds safe Windows sampling-cache writes with short deterministic names and concurrency-safe temporary names.
 
-Implemented views and APIs include Home, Recipe Studio, Recipe Overview, authenticated upload and processing, private publication, Translator, utensils, manual CookSync, reference playback, and durable sessions. Recipe Relay is not yet implemented as an opt-in sharing and proposal workflow. Camera-based observations, automatic deviations, adaptive playback, contextual GraphRAG, and reproduction summaries remain pending. The exact extension points and 17R–22R scope are in PRODUCT_FLOW.md.
+Implemented views and APIs include Home, Recipe Studio, Recipe Overview, authenticated upload and processing, private publication, Translator, utensils, manual CookSync, opt-in unconfirmed camera perception, reference playback, and durable sessions. Recipe Relay is not yet implemented as an opt-in sharing and proposal workflow. Automatic deviations, adaptive playback, contextual GraphRAG, and reproduction summaries remain pending. The exact extension points and 18R–22R scope are in PRODUCT_FLOW.md.
 
 Local checks for this integration passed: 281 backend tests, Python compilation, 11 frontend tests, TypeScript typecheck, and Next.js production build. FFmpeg and FFprobe were available. Browser automation was not run because Playwright is not installed in this execution environment, despite Chrome and Edge being present. All AWS behavior was mocked. No live AWS calls or paid inference were run.

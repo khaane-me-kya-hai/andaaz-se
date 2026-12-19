@@ -30,10 +30,24 @@ def run(root: Path, *, translator: bool):
     # This fixture uses only fake Bedrock responses; ignore provider values from a developer's root .env.
     settings.ai_provider = "bedrock"
     harness = APIHarness(root)
+    if translator:
+        harness.pipeline_config.cooksync_camera_enabled = True
+        harness.pipeline = harness.new_workflow()
     harness.bedrock.responses = ["empty", "supported"]
     harness.extra_quantity = translator
     app.dependency_overrides[get_api_settings] = lambda: harness.config
     app.dependency_overrides[get_workflow] = lambda: harness.pipeline
+
+    if translator:
+        from app.api.routes import cooksync
+        from app.processing.vision.models import VisionAnalysisResult
+        class MockCameraVision:
+            def __init__(self, **kwargs):
+                assert kwargs["max_frames"] == 1 and kwargs["max_requests"] == 1 and kwargs["max_retries"] == 0
+            def analyze_camera_image(self, image_bytes, **kwargs):
+                return VisionAnalysisResult(source_video_id=kwargs["session_id"], frames_analyzed=1,
+                    request_count=1, output_tokens=18, cache_key="browser-camera", observations=[], visual_events=[])
+        cooksync.VisionService = MockCameraVision
 
     issue = harness.media.generate_presigned_post
     intents = {}

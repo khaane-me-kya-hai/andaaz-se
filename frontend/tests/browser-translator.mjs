@@ -8,7 +8,8 @@ const { chromium } = require(process.env.ANDAAZ_PLAYWRIGHT_MODULE ?? "playwright
 const [, , video, screenshots] = process.argv;
 assert.ok(video, "Pass the path to a synthetic MP4");
 const origin = "http://127.0.0.1:3108";
-const browser = await chromium.launch({ executablePath: process.env.ANDAAZ_BROWSER_EXE });
+const browser = await chromium.launch({ executablePath: process.env.ANDAAZ_BROWSER_EXE,
+  args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
 const errors = [];
 const source = "Mum's katori";
 const expression = "2 of Mum's katoris";
@@ -129,6 +130,31 @@ try {
   await family.waitForURL(/\/cooksync\/[^/]+$/);
   const sessionUrl = family.url();
   await family.getByRole("heading", { name: "Cooking", exact: true }).waitFor();
+  await family.evaluate(() => {
+    const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      if (constraints.audio !== false) throw new Error("CookSync must not request microphone access");
+      const stream = await original(constraints);
+      window.__cameraTrack = stream.getVideoTracks()[0];
+      return stream;
+    };
+  });
+  await family.getByLabel(/I consent to selected camera images/).check();
+  await family.context().grantPermissions([], { origin });
+  await family.getByRole("button", { name: "Start camera preview" }).click();
+  await family.getByText("Camera access is unavailable or was denied.", { exact: false }).waitFor();
+  await family.context().grantPermissions(["camera"], { origin });
+  await family.getByRole("button", { name: "Start camera preview" }).click();
+  await family.getByRole("button", { name: "Check current frame" }).waitFor();
+  await family.getByRole("button", { name: "Pause observation" }).click();
+  assert.equal(await family.getByRole("button", { name: "Check current frame" }).isDisabled(), true);
+  await family.getByRole("button", { name: "Resume observation" }).click();
+  await family.getByRole("button", { name: "Check current frame" }).click();
+  await family.getByText("Camera candidates received.", { exact: false }).waitFor();
+  await family.getByText("No supported observable finding was returned.", { exact: true }).waitFor();
+  assert.equal(await family.getByRole("button", { name: "Confirm action done" }).isDisabled(), true);
+  await family.getByRole("button", { name: "Stop camera" }).click();
+  await family.waitForFunction(() => window.__cameraTrack?.readyState === "ended");
   await family.getByText("Adapted · 1.5 of My cups", { exact: true }).waitFor();
   assert.equal(await family.getByRole("button", { name: "Finish session" }).isDisabled(), true);
   await family.getByRole("button", { name: "Start action" }).click();

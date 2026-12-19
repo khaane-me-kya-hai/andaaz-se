@@ -4,6 +4,7 @@ import { ApiError, createApi } from "../lib/api";
 import { readExpertAnswer } from "../lib/answers";
 import type { Clarification, Draft, JobDetail, Recipe } from "../lib/contracts";
 import { eventDescription } from "../lib/cooksync";
+import { downsampleGrayscale, frameDifferenceFraction, shouldSendFrame } from "../lib/frame-sampling";
 import { formatMeasurement, readCalibration } from "../lib/translation";
 import { needsPlaybackRefresh, restorePlayback, seekVideo } from "../lib/video";
 import { canRequestPublication, evidenceTime, watchJob } from "../lib/workflow";
@@ -33,6 +34,20 @@ test("CookSync binds observation retries and corrections to a private session an
 });
 
 const signal = new AbortController().signal;
+
+test("CookSync local frame sampling is deterministic and suppresses near-identical images", () => {
+  const pixels = new Uint8ClampedArray([
+    255, 0, 0, 255, 0, 255, 0, 255,
+    0, 0, 255, 255, 255, 255, 255, 255,
+  ]);
+  const first = downsampleGrayscale(pixels, 2, 2, 2, 2);
+  assert.deepEqual(first, downsampleGrayscale(pixels, 2, 2, 2, 2));
+  assert.equal(frameDifferenceFraction(first, first.slice()), 0);
+  assert.equal(shouldSendFrame(0.01, 1000, 5000), false);
+  assert.equal(shouldSendFrame(0.2, 1000, 5000), true);
+  assert.equal(shouldSendFrame(0.01, 1000, 16_000), true);
+  assert.throws(() => downsampleGrayscale(new Uint8ClampedArray(4), 2, 2), RangeError);
+});
 
 test("a 401 invalidates the session and a 403 preserves it", async () => {
   let rejected = 0;

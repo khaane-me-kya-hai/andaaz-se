@@ -40,6 +40,7 @@ Use the existing AWS settings from [PERSISTENCE.md](PERSISTENCE.md). For a brows
 | `POST /cooking-sessions` | Start a private CookSync session on the exact current published revision. |
 | `GET /cooking-sessions/{session_id}` | Retrieve the authenticated cook's session and replayed procedural state. |
 | `POST /cooking-sessions/{session_id}/observations` | Record a manual observation, correction, or lifecycle event. |
+| `POST /cooking-sessions/{session_id}/camera-observations` | With feature enabled and explicit camera/provider consent, analyze one bounded JPEG and append unconfirmed perception findings. |
 
 ## CookSync manual sessions
 
@@ -58,6 +59,16 @@ Submit `{"event_id":"<uuid>","version":1,"observation":{"source":"manual_confirm
 | `correct` | `event_id` to retract and a `reason`. Use observation source `manual_correction`. |
 
 Manual confirmations can attach an optional `evidence_id` from the pinned graph. Corrections retain their target in history and replay later observations, returning reasons for invalidated progress. Record corrected progress as a new observation. Finish requires completed active and required actions. Unselected conditional branches stay optional, with unknown conditions still visible. Closed sessions reject new changes. The API sanitizes evidence references and uses the existing short-lived original media endpoint with the pinned revision.
+
+### Optional camera perception
+
+Camera perception is disabled by default with `COOKSYNC_CAMERA_ENABLED=false`. A deployment may enable it after reviewing its selected Bedrock or Gemini provider and relevant privacy terms. The browser asks for video only, prefers the rear camera, keeps preview local and selects sparse frames. Each request requires `camera_processing_consent: true` and `provider_consent: true`, plus the expected session `version` and unique `request_id`.
+
+```json
+{"request_id":"<uuid>","version":1,"content_type":"image/jpeg","image_base64":"<bounded JPEG bytes encoded as base64>","camera_processing_consent":true,"provider_consent":true}
+```
+
+The response is the updated `SessionView`. Its event history may include an unconfirmed camera perception with frame hash/ID, provider/model, confidence, uncertainty and candidate checkpoint IDs. It carries no reference-video timestamp. Camera results do not advance session state. Per-session and image constraints are set by `COOKSYNC_CAMERA_*`. Manual CookSync remains available when the feature is disabled or a provider fails. Owner checks, current publication pinning and version compare-and-swap apply before inference. See [API_REFERENCE.md](API_REFERENCE.md) for the module interfaces.
 
 ## Andaaz Translator
 

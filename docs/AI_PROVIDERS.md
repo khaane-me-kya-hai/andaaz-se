@@ -22,7 +22,7 @@ Official references:
 - [Google AI Studio terms and data use for unpaid services](https://aistudio.google.com/docs/terms#data-use-unpaid)
 - [Strands official Google Gemini provider](https://strandsagents.com/docs/user-guide/sdk/model-providers/google/)
 
-Google's unpaid-service terms state that submitted inputs and generated outputs may be used to improve Google products and may be reviewed/annotated by human reviewers. The terms advise against submitting sensitive, confidential, or personal information. Family cooking recordings may contain personal information. Evaluate that policy before opting in and do not send private family recordings without the owner's explicit authorization. The application records explicit per-job consent when Gemini is selected. Consent does not change Google's data terms.
+Google's unpaid-service terms state that submitted inputs and generated outputs may be used to improve Google products and may be reviewed/annotated by human reviewers. The terms advise against submitting sensitive, confidential, or personal information. Family cooking recordings and live kitchen camera frames may contain personal information. Evaluate that policy before opting in and do not send private family recordings or camera images without the owner's explicit authorization. CookSync camera inference requires a separate per-session provider consent for selected frames. The browser preview stays local, raw frames are temporary, and camera observations are cached as private structured output. Consent does not change Google's data terms.
 
 ## Local configuration
 

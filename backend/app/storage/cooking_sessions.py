@@ -25,7 +25,8 @@ class CookingSessions:
             raise PermissionError("Cooking session owner mismatch")
         payload = record.model_dump_json()
         # Keep room for a terminal event even if the cook fills the progress log.
-        closing = bool(record.events and record.events[-1].observation.value.kind in {"complete", "abandon"})
+        closing = bool(record.events and record.events[-1].observation.source == "manual_confirmation"
+                       and record.events[-1].observation.value.kind in {"complete", "abandon"})
         if len(payload.encode("utf-8")) > (320 if closing else 318) * 1024:
             raise InvalidProgress("This session has reached its observation capacity.")
         item = {"PK": self.owner.pk, "SK": f"COOKSYNC#{record.id}", "session": payload,

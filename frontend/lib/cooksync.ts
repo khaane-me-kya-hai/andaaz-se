@@ -13,7 +13,20 @@ type ManualValue =
 
 export type SessionObservation =
   | { source: "manual_confirmation"; value: ManualValue; evidence_id?: string }
-  | { source: "manual_correction"; value: { kind: "correct"; event_id: string; reason: string } };
+  | { source: "manual_correction"; value: { kind: "correct"; event_id: string; reason: string } }
+  | { source: "camera"; value: CameraPerception; request_fingerprint?: string; uncertainty?: string };
+
+export interface CameraPerception {
+  request_id: string; session_id: string; recipe_revision_id: string; frame_id: string; frame_sha256: string;
+  findings: { kind: string; description: string; confidence: number; certainty: "visible" | "uncertain";
+    frame_id: string; candidate_checkpoint_ids: string[]; uncertainty: string | null }[];
+  provider: string; model_id: string; processed_at: string; request_count: number; input_tokens: number | null;
+  output_tokens: number | null; cache_hit: boolean; uncertainty: string | null;
+}
+export interface CameraRequest {
+  request_id: string; version: number; image_base64: string; content_type: "image/jpeg";
+  camera_processing_consent: true; provider_consent: true;
+}
 
 export interface StartCooking {
   session_id: string;
@@ -33,7 +46,7 @@ export interface SessionEvent {
   id: string;
   session_id: string;
   observed_at: string;
-  observation: SessionObservation | { source: "camera"; value: ManualValue };
+  observation: SessionObservation;
 }
 export interface ActionState extends Cue {
   phase: "available" | "active" | "blocked" | "completed";
@@ -67,9 +80,14 @@ export interface CookingSession {
   translation: Translation;
   events: SessionEvent[];
   invalidated: Record<string, string>;
+  camera_perception_enabled: boolean; camera_provider: string; camera_model_id: string;
+  camera_usage: { frames_used: number; requests_used: number; output_tokens_reserved: number };
+  camera_max_frames: number; camera_max_requests: number; camera_max_tokens: number;
+  camera_max_image_bytes: number; camera_max_width: number; camera_max_height: number; camera_interval_seconds: number;
 }
 
 export function eventDescription(event: SessionEvent, names: Map<string, string>) {
+  if (event.observation.source === "camera") return "Unconfirmed camera observation · " + event.observation.value.findings.length + " candidate findings";
   const value = event.observation.value;
   const name = (id: string) => names.get(id) ?? id;
   switch (value.kind) {

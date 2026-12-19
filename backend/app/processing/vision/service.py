@@ -1,4 +1,4 @@
-"""Evidence-grounded image analysis using Amazon Bedrock Converse."""
+"""Evidence-grounded image analysis using the explicitly configured provider."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import json
 import re
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -34,7 +35,8 @@ gesture. Use a gesture only when the ordered frames clearly show it. Return
 only JSON with an observations array. Every observation must include kind,
 description, certainty (visible or uncertain), confidence from 0 to 1,
 supporting_frame_ids copied exactly from supplied labels, and optional gesture.
-Do not output timestamps or evidence IDs. Empty observations are valid."""
+Do not output timestamps or evidence IDs. Camera checkpoint IDs are tentative candidates.
+Never state that a CookSync action or checkpoint is complete. Empty observations are valid."""
 
 _TRANSIENT_CODES = {
     "ThrottlingException", "Throttling", "TooManyRequestsException",
@@ -62,6 +64,13 @@ class VisionResponseError(VisionError):
 
 class VisionRequestLimitError(VisionError):
     pass
+
+
+@dataclass(frozen=True)
+class _EphemeralCameraFrame:
+    source_video_id: str
+    frame_path: str
+    frame_id: str
 
 
 class VisionQuotaExhaustedError(VisionError):
@@ -204,6 +213,36 @@ class VisionService:
         """Analyze one sampled frame using its actual decoded timestamp."""
         return self._analyze_frames(frame.source_video_id, [frame], persist_evidence=persist_evidence)
 
+    def analyze_camera_image(
+        self, image_bytes: bytes, *, session_id: str, frame_id: str, context: dict[str, Any],
+        checkpoint_ids: Sequence[str], max_image_bytes: int = 384_000,
+    ) -> VisionAnalysisResult:
+        """Analyze one selected ephemeral CookSync JPEG without creating video timestamps or S3 evidence."""
+        if not image_bytes or len(image_bytes) > max_image_bytes:
+            raise VisionInputError("Camera image is empty or exceeds the configured byte limit")
+        if self.provider == "gemini" and not self.external_ai_consent:
+            raise VisionConfigurationError("Explicit consent is required before evidence is sent to Google Gemini")
+        with tempfile.TemporaryDirectory(prefix="andaaz-camera-frame-") as directory:
+            path = Path(directory) / "selected.jpg"
+            path.write_bytes(image_bytes)
+            frame = _EphemeralCameraFrame(source_video_id=session_id, frame_path=str(path), frame_id=frame_id)
+            context_text = json.dumps(context, sort_keys=True, separators=(",", ":"))[:6000]
+            key = self._identity([frame], prompt_context=context_text, checkpoint_ids=checkpoint_ids)
+            cached = self._read_cache(key)
+            if cached is not None:
+                result, _ = cached
+                result.visual_events = []
+                result.cache_hit = True
+                result.request_count = 0
+                return result
+            result, calls = self._infer_batch(
+                session_id, [frame], key, 1, prompt_context=context_text,
+                checkpoint_ids=checkpoint_ids, camera_frame=True,
+            )
+            result.visual_events = []
+            self._write_cache(key, result, calls)
+            return result
+
     def analyze_sampling_result(self, sampling: SamplingResult, *, persist_evidence: bool = False) -> VisionAnalysisResult:
         """Analyze selected sampler output in bounded, timestamp-ordered batches."""
         return self._analyze_frames(sampling.source_video_id, sampling.frames, persist_evidence=persist_evidence)
@@ -287,7 +326,9 @@ class VisionService:
             evidence_uploaded_count=evidence_uploaded,
         )
 
-    def _identity(self, frames: Sequence[SampledFrame]) -> str:
+    def _identity(
+        self, frames: Sequence[SampledFrame | _EphemeralCameraFrame], *, prompt_context: str = "", checkpoint_ids: Sequence[str] = (),
+    ) -> str:
         image_items = []
         for frame in frames:
             path = Path(frame.frame_path)
@@ -296,22 +337,31 @@ class VisionService:
             suffix = path.suffix.lower()
             if suffix not in {".jpg", ".jpeg", ".png", ".webp"}:
                 raise VisionInputError(f"Unsupported sampled image type: {suffix or '(none)'}")
-            image_items.append({"id": frame.frame_id, "timestamp": frame.actual_seconds, "sha256": _sha256(path)})
+            image_items.append({"id": frame.frame_id, **({"timestamp": frame.actual_seconds} if hasattr(frame, "actual_seconds") else {}),
+                                "sha256": _sha256(path)})
         payload = {
             "schema": 1, "source_video_id": frames[0].source_video_id if frames else None,
             "images": image_items, "provider": self.provider, "model": self.model_id,
             "region": self.config.aws_bedrock_region if self.provider == "bedrock" else None,
             "prompt_version": PROMPT_VERSION, "batch_size": self.batch_size,
             "max_tokens": self.max_output_tokens, "temperature": 0,
+            "prompt_context": prompt_context, "checkpoint_ids": sorted(checkpoint_ids),
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
-    def _infer_batch(self, source_video_id: str, frames: Sequence[SampledFrame], key: str, request_budget: int) -> tuple[VisionAnalysisResult, int]:
+    def _infer_batch(
+        self, source_video_id: str, frames: Sequence[SampledFrame | _EphemeralCameraFrame], key: str, request_budget: int, *,
+        prompt_context: str = "", checkpoint_ids: Sequence[str] = (), camera_frame: bool = False,
+    ) -> tuple[VisionAnalysisResult, int]:
         if self.provider == "gemini":
-            return self._infer_gemini_batch(source_video_id, frames, key, request_budget)
-        content: list[dict[str, Any]] = [{"text": "Analyze these selected cooking-video frames in timestamp order. Frame IDs and actual timestamps are labels for evidence only."}]
+            return self._infer_gemini_batch(
+                source_video_id, frames, key, request_budget, prompt_context=prompt_context,
+                checkpoint_ids=checkpoint_ids, camera_frame=camera_frame,
+            )
+        content: list[dict[str, Any]] = [{"text": "Analyze these selected cooking-video frames. Reference-video timestamps, when provided, are labels for evidence only."}]
         for frame in frames:
-            content.append({"text": f"Frame ID: {frame.frame_id}; actual timestamp: {frame.actual_seconds:.3f} seconds."})
+            content.append({"text": (f"Selected camera frame ID: {frame.frame_id}. This is current-session evidence, not a timestamp from the reference video."
+                                      if camera_frame else f"Frame ID: {frame.frame_id}; actual timestamp: {frame.actual_seconds:.3f} seconds.")})
             path = Path(frame.frame_path)
             try:
                 image_bytes = path.read_bytes()
@@ -321,6 +371,10 @@ class VisionService:
                 raise VisionInputError(f"Sampled frame is empty or exceeds 10 MiB: {path}")
             image_format = {".jpg": "jpeg", ".jpeg": "jpeg", ".png": "png", ".webp": "webp"}[path.suffix.lower()]
             content.append({"image": {"format": image_format, "source": {"bytes": image_bytes}}})
+        if prompt_context:
+            content.insert(0, {"text": "Bounded pinned recipe/session context (labels are context, not visual facts): " + prompt_context
+                                 + "\nCandidate checkpoint IDs that may be returned: " + json.dumps(list(checkpoint_ids))
+                                 + "\nReport only what this selected image supports. A still frame cannot prove motion or that an action/checkpoint is complete. IDs are tentative candidates only."})
         request = {
             "modelId": self.model_id,
             "system": [{"text": _SYSTEM_PROMPT}],
@@ -365,12 +419,11 @@ class VisionService:
         valid_ids = {frame.frame_id for frame in frames}
         if any(not set(item.supporting_frame_ids).issubset(valid_ids) for item in parsed.observations):
             raise VisionResponseError("Bedrock response referenced a frame ID absent from this request")
-        frame_times = {frame.frame_id: frame.actual_seconds for frame in frames}
-        observations = [
-            _enforce_still_uncertainty(item, frame_times)
-            for item in parsed.observations
-        ]
-        events = _to_events(source_video_id, observations, frames, key)
+        if any(not set(item.candidate_checkpoint_ids).issubset(set(checkpoint_ids)) for item in parsed.observations):
+            raise VisionResponseError("Bedrock response referenced a checkpoint outside the pinned context")
+        frame_times = {} if camera_frame else {frame.frame_id: frame.actual_seconds for frame in frames}
+        observations = [_enforce_still_uncertainty(item, frame_times) for item in parsed.observations]
+        events = [] if camera_frame else _to_events(source_video_id, observations, frames, key)
         usage = response.get("usage") or {}
         result = VisionAnalysisResult(
             source_video_id=source_video_id,
@@ -388,7 +441,8 @@ class VisionService:
         return result, calls
 
     def _infer_gemini_batch(
-        self, source_video_id: str, frames: Sequence[SampledFrame], key: str, request_budget: int,
+        self, source_video_id: str, frames: Sequence[SampledFrame | _EphemeralCameraFrame], key: str, request_budget: int,
+        *, prompt_context: str = "", checkpoint_ids: Sequence[str] = (), camera_frame: bool = False,
     ) -> tuple[VisionAnalysisResult, int]:
         if not self.external_ai_consent:
             raise VisionConfigurationError("Explicit consent is required before evidence is sent to Google Gemini")
@@ -397,9 +451,10 @@ class VisionService:
         except ImportError as exc:
             raise VisionConfigurationError("Install the optional Gemini provider dependencies") from exc
 
-        parts: list[Any] = [{"text": "Analyze these selected cooking-video frames in timestamp order. Frame IDs and actual timestamps are labels for evidence only."}]
+        parts: list[Any] = [{"text": "Analyze these selected cooking-video frames. Reference-video timestamps, when provided, are labels for evidence only."}]
         for frame in frames:
-            parts.append({"text": f"Frame ID: {frame.frame_id}; actual timestamp: {frame.actual_seconds:.3f} seconds."})
+            parts.append({"text": (f"Selected camera frame ID: {frame.frame_id}. This is current-session evidence, not a timestamp from the reference video."
+                                    if camera_frame else f"Frame ID: {frame.frame_id}; actual timestamp: {frame.actual_seconds:.3f} seconds.")})
             path = Path(frame.frame_path)
             try:
                 image_bytes = path.read_bytes()
@@ -409,6 +464,10 @@ class VisionService:
                 raise VisionInputError(f"Sampled frame is empty or exceeds 10 MiB: {path}")
             image_format = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}[path.suffix.lower()]
             parts.append(types.Part.from_bytes(data=image_bytes, mime_type=image_format))
+        if prompt_context:
+            parts.insert(0, {"text": "Bounded pinned recipe/session context (labels are context, not visual facts): " + prompt_context
+                               + "\nCandidate checkpoint IDs that may be returned: " + json.dumps(list(checkpoint_ids))
+                               + "\nReport only visual facts supported by this selected image. A still frame cannot prove motion or completion. IDs are tentative candidates only."})
 
         calls = 0
         response = None
@@ -451,12 +510,14 @@ class VisionService:
         valid_ids = {frame.frame_id for frame in frames}
         if any(not set(item.supporting_frame_ids).issubset(valid_ids) for item in parsed.observations):
             raise VisionResponseError("Gemini response referenced a frame ID absent from this request")
-        frame_times = {frame.frame_id: frame.actual_seconds for frame in frames}
+        if any(not set(item.candidate_checkpoint_ids).issubset(set(checkpoint_ids)) for item in parsed.observations):
+            raise VisionResponseError("Gemini response referenced a checkpoint outside the pinned context")
+        frame_times = {} if camera_frame else {frame.frame_id: frame.actual_seconds for frame in frames}
         observations = [_enforce_still_uncertainty(item, frame_times) for item in parsed.observations]
         usage = getattr(response, "usage_metadata", None)
         result = VisionAnalysisResult(
             source_video_id=source_video_id, model_provider="gemini", model_id=self.model_id,
-            observations=observations, visual_events=_to_events(source_video_id, observations, frames, key),
+            observations=observations, visual_events=[] if camera_frame else _to_events(source_video_id, observations, frames, key),
             frames_analyzed=len(frames), request_count=calls,
             input_tokens=_optional_nonnegative_int(getattr(usage, "prompt_token_count", None)),
             output_tokens=_optional_nonnegative_int(getattr(usage, "candidates_token_count", None)),
@@ -597,6 +658,12 @@ def _optional_nonnegative_int(value: Any) -> int | None:
 def _enforce_still_uncertainty(
     observation: VisionObservation, frame_times: dict[str, float]
 ) -> VisionObservation:
+    if any(frame_id.startswith("camera-") for frame_id in observation.supporting_frame_ids):
+        return observation.model_copy(update={
+            "certainty": "uncertain",
+            "confidence": min(observation.confidence, 0.49),
+            "gesture": None,
+        })
     distinct_times = {frame_times[frame_id] for frame_id in observation.supporting_frame_ids}
     if observation.kind in {"action", "gesture"} and len(distinct_times) < 2:
         return observation.model_copy(update={

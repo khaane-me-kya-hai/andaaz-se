@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CookAction } from "../../../components/cook-action";
+import { CookSyncCamera } from "../../../components/cooksync-camera";
 import { EvidenceList, OriginalVideo, type SeekRequest } from "../../../components/evidence";
 import { useApi } from "../../../components/session";
 import { Empty, Notice, PageHeading } from "../../../components/ui";
@@ -176,7 +177,10 @@ function Session({ sessionId }: { sessionId: string }) {
         {!!finished.length && <details className="stack"><summary>Completed actions ({finished.length})</summary>{finished.map(card)}</details>}
       </div>
       <div className="stack editor-aside" ref={referencePanel}>
-        <OriginalVideo recipeId={session.recipe_id} revision={session.revision_id} seek={seek} />
+        <div className="camera-reference-grid">
+          <div className="stack"><h2>Family reference</h2><OriginalVideo recipeId={session.recipe_id} revision={session.revision_id} seek={seek} /></div>
+          <CookSyncCamera api={api} session={session} onUpdate={setUpdated} />
+        </div>
         {reference?.start_seconds != null && <div className="panel stack">
           <p>Action reference · {evidenceTime(reference.start_seconds)}</p>
           <button onClick={() => setSeek({
@@ -210,6 +214,11 @@ function Session({ sessionId }: { sessionId: string }) {
       <h2>Session history</h2>
       {!session.events.length && <Empty>Confirmed progress will appear here.</Empty>}
       {[...session.events].reverse().map((event) => {
+        if (event.observation.source === "camera") return <article className="inset stack" key={event.id}>
+          <p>{eventDescription(event, names)}</p>
+          {event.observation.value.findings.map((finding, index) => <p key={index}>{finding.description} · unconfirmed</p>)}
+          <time className="muted" dateTime={event.observed_at}>{new Date(event.observed_at).toLocaleTimeString()}</time>
+        </article>;
         const value = event.observation.value;
         const canCorrect = open && event.observation.source === "manual_confirmation" &&
           !["pause", "resume", "complete", "abandon"].includes(value.kind) && !session.invalidated[event.id];

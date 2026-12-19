@@ -1,0 +1,130 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import type { Api } from "../lib/api";
+import type { CookingSession } from "../lib/cooksync";
+import { errorMessage } from "../lib/api";
+import { downsampleGrayscale, frameDifferenceFraction, shouldSendFrame } from "../lib/frame-sampling";
+import { Notice } from "./ui";
+
+export function CookSyncCamera({ api, session, onUpdate }: { api: Api; session: CookingSession; onUpdate: (value: CookingSession) => void }) {
+  const video = useRef<HTMLVideoElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const stream = useRef<MediaStream | null>(null);
+  const mounted = useRef(false);
+  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const sending = useRef(false);
+  const prior = useRef<Uint8Array | null>(null);
+  const lastSent = useRef(0);
+  const [active, setActive] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [working, setWorking] = useState(false);
+  const [consent, setConsent] = useState(false);
+  const [message, setMessage] = useState("");
+  const [failure, setFailure] = useState("");
+  const allowed = session.camera_perception_enabled && consent && session.status === "cooking" &&
+    session.camera_usage.frames_used < session.camera_max_frames &&
+    session.camera_usage.requests_used < session.camera_max_requests &&
+    session.camera_usage.output_tokens_reserved < session.camera_max_tokens;
+
+  function stop() {
+    if (timer.current) clearInterval(timer.current);
+    timer.current = null;
+    stream.current?.getTracks().forEach((track) => track.stop());
+    stream.current = null;
+    if (video.current) video.current.srcObject = null;
+    setActive(false);
+    setPaused(false);
+  }
+  function togglePause() {
+    const next = !paused;
+    stream.current?.getVideoTracks().forEach((track) => { track.enabled = !next; });
+    setPaused(next);
+  }
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; stop(); };
+  }, []);
+
+  async function start() {
+    setFailure("");
+    try {
+      const input = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
+        facingMode: { ideal: "environment" }, width: { ideal: session.camera_max_width }, height: { ideal: session.camera_max_height },
+      } });
+      if (!mounted.current) { input.getTracks().forEach((track) => track.stop()); return; }
+      stream.current = input;
+      if (video.current) video.current.srcObject = input;
+      setActive(true);
+      setMessage("Camera preview is local. Frames are selected sparsely.");
+    } catch {
+      if (mounted.current) setFailure("Camera access is unavailable or was denied. No microphone access is requested.");
+    }
+  }
+
+  async function capture(force = false) {
+    if (!allowed || !active || sending.current || !video.current || !canvas.current) return;
+    const v = video.current, c = canvas.current;
+    if (v.readyState < 2 || !v.videoWidth) return;
+    c.width = Math.min(v.videoWidth, session.camera_max_width);
+    c.height = Math.round(v.videoHeight * c.width / v.videoWidth);
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+    ctx.drawImage(v, 0, 0, c.width, c.height);
+    const pixels = ctx.getImageData(0, 0, c.width, c.height).data;
+    const sample = downsampleGrayscale(pixels, c.width, c.height);
+    const diff = frameDifferenceFraction(sample, prior.current);
+    const now = Date.now();
+    prior.current = sample;
+    if (!force && !shouldSendFrame(diff, lastSent.current, now)) return;
+    sending.current = true;
+    setWorking(true);
+    setFailure("");
+    try {
+      const blob = await new Promise<Blob | null>((resolve) => c.toBlob(resolve, "image/jpeg", 0.62));
+      if (!blob || blob.size > session.camera_max_image_bytes) throw new Error("The selected frame exceeds the configured size limit.");
+      const imageBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader(); reader.onerror = () => reject(new Error("Could not encode camera frame."));
+        reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? ""); reader.readAsDataURL(blob);
+      });
+      const result = await api.observeCamera(session.id, {
+        request_id: crypto.randomUUID(), version: session.version, image_base64: imageBase64,
+        content_type: "image/jpeg", camera_processing_consent: true, provider_consent: true,
+      });
+      onUpdate(result);
+      lastSent.current = now;
+      setMessage("Camera candidates received. Review them and confirm cooking progress yourself.");
+    } catch (error) { setFailure(errorMessage(error)); }
+    finally { sending.current = false; setWorking(false); }
+  }
+  useEffect(() => {
+    if (!active || paused || !allowed) return;
+    timer.current = setInterval(() => { void capture(); }, session.camera_interval_seconds * 1000);
+    return () => { if (timer.current) clearInterval(timer.current); timer.current = null; };
+  }, [active, paused, allowed, session.version]);
+
+  const latest = [...session.events].reverse().find((event) => event.observation.source === "camera");
+  return <section className="panel stack" aria-label="CookSync camera perception">
+    <h2>Camera guidance · optional</h2>
+    <p>Position the pan and hands fully in view. Keep the camera steady near the cooking area. Preview stays on your device until a frame is selected.</p>
+    <p><strong>Current step:</strong> {session.actions.find((item) => item.phase === "active")?.text ?? session.actions.find((item) => item.phase === "available")?.text ?? "No active step"}</p>
+    {!!session.actions.find((item) => item.phase === "active")?.checkpoints.length && <p><strong>Expected checkpoint:</strong> {session.actions.find((item) => item.phase === "active")?.checkpoints.filter((item) => item.required).map((item) => item.text).join(" · ") || "Follow the recipe cue and confirm manually."}</p>}
+    <p className="muted">{session.camera_provider} · {session.camera_model_id}. Current use {session.camera_usage.frames_used}/{session.camera_max_frames} frames, {session.camera_usage.requests_used}/{session.camera_max_requests} requests, {session.camera_usage.output_tokens_reserved}/{session.camera_max_tokens} output tokens.</p>
+    {!session.camera_perception_enabled && <Notice>Camera perception is disabled for this deployment.</Notice>}
+    <label className="check"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} /> I consent to selected camera images being sent to {session.camera_provider} for this cooking session.</label>
+    <video ref={video} autoPlay playsInline muted hidden={!active} className="video" aria-label="CookSync camera preview" />
+    <canvas ref={canvas} hidden />
+    <div className="button-row">
+      {!active ? <button disabled={!session.camera_perception_enabled || !consent} onClick={() => void start()}>Start camera preview</button> : <button onClick={stop}>Stop camera</button>}
+      {active && <button onClick={togglePause}>{paused ? "Resume observation" : "Pause observation"}</button>}
+      <button disabled={!allowed || !active || paused || working} onClick={() => void capture(true)}>Check current frame</button>
+    </div>
+    <p role="status">{working ? "Analyzing one selected frame…" : message}</p>
+    {failure && <Notice error>{failure}</Notice>}
+    {latest?.observation.source === "camera" && <div className="inset stack"><h3>Unconfirmed visual candidates</h3>
+      {latest.observation.value.findings.map((finding, index) => <p key={index}>{finding.description} · {finding.certainty}, confidence {finding.confidence.toFixed(2)}</p>)}
+      {!!latest.observation.value.uncertainty && <p>{latest.observation.value.uncertainty}</p>}
+      <p className="muted">Camera findings never advance the tracker. Confirm each checkpoint using the manual controls.</p>
+    </div>}
+  </section>;
+}

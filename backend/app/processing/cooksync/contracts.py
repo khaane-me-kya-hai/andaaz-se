@@ -78,14 +78,52 @@ class ManualCorrection(ContractModel):
     value: Correction
 
 
+class CameraFinding(ContractModel):
+    kind: Literal["ingredient", "utensil", "action", "gesture", "ingredient_state", "colour_texture",
+                  "consistency", "cooking_condition", "other"]
+    description: Annotated[str, Field(min_length=1, max_length=500)]
+    confidence: Confidence
+    certainty: Literal["visible", "uncertain"]
+    frame_id: Annotated[str, Field(min_length=1, max_length=120)]
+    candidate_checkpoint_ids: list[ClaimId] = Field(default_factory=list, max_length=20)
+    uncertainty: Annotated[str, Field(min_length=1, max_length=240)] | None = None
+
+
+class CameraPerception(ContractModel):
+    request_id: UUID
+    session_id: UUID
+    recipe_revision_id: ContractId
+    frame_id: Annotated[str, Field(min_length=1, max_length=120)]
+    frame_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    findings: list[CameraFinding] = Field(default_factory=list, max_length=40)
+    provider: Annotated[str, Field(min_length=1, max_length=40)]
+    model_id: Annotated[str, Field(min_length=1, max_length=128)]
+    processed_at: AwareDatetime
+    request_count: int = Field(ge=0, le=1)
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+    cache_hit: bool = False
+    uncertainty: Annotated[str, Field(min_length=1, max_length=240)] | None = None
+
+
 class CameraObservation(ContractModel):
-    """Future observation data. The manual API does not accept this source or advance from it."""
+    """Unconfirmed camera perception. It is never replayed as a tracker command."""
 
     source: Literal["camera"]
-    value: ManualValue
+    value: ManualValue | CameraPerception
     confidence: Confidence | None = None
     uncertainty: Annotated[str, Field(min_length=1, max_length=240)] | None = None
     evidence_id: Annotated[str, Field(min_length=1, max_length=180)] | None = None
+    request_fingerprint: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
+
+
+class CameraUsage(ContractModel):
+    frames_used: int = Field(default=0, ge=0, le=30)
+    requests_used: int = Field(default=0, ge=0, le=8)
+    output_tokens_reserved: int = Field(default=0, ge=0, le=8192)
+    in_flight_request_id: UUID | None = None
+    in_flight_frame_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    lease_expires_at: AwareDatetime | None = None
 
 
 class SessionEvent(ContractModel):
@@ -105,6 +143,7 @@ class SessionRecord(ContractModel):
     target: CalibrationBasis | None
     created_at: AwareDatetime
     version: Version = 1
+    camera_usage: CameraUsage = Field(default_factory=CameraUsage)
     events: list[SessionEvent] = Field(default_factory=list)
 
 
@@ -166,3 +205,14 @@ class SessionView(ContractModel):
     translation: Translation
     events: list[SessionEvent]
     invalidated: dict[UUID, str]
+    camera_perception_enabled: bool = False
+    camera_provider: str = "bedrock"
+    camera_model_id: str = "amazon.nova-lite-v1:0"
+    camera_usage: CameraUsage = Field(default_factory=CameraUsage)
+    camera_max_frames: int = Field(default=8, ge=1, le=30)
+    camera_max_requests: int = Field(default=4, ge=1, le=8)
+    camera_max_tokens: int = Field(default=1024, ge=64, le=8192)
+    camera_max_image_bytes: int = Field(default=384_000, ge=1024, le=1_000_000)
+    camera_max_width: int = Field(default=1280, ge=160, le=1920)
+    camera_max_height: int = Field(default=720, ge=90, le=1080)
+    camera_interval_seconds: float = Field(default=5.0, ge=2, le=30)

@@ -1,4 +1,4 @@
-"""Validated contracts for timestamped Bedrock vision output."""
+"""Validated contracts for provider-grounded visual analysis output."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ class VisionObservation(ContractModel):
     confidence: Confidence
     supporting_frame_ids: list[ContractId] = Field(min_length=1, max_length=5)
     gesture: GestureKind | None = None
+    candidate_checkpoint_ids: list[ContractId] = Field(default_factory=list, max_length=20)
 
     @field_validator("description")
     @classmethod

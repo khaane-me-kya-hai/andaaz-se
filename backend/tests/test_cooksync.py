@@ -1,12 +1,13 @@
 """CookSync procedure, immutable publication pinning and private session recovery."""
 
 from datetime import datetime, timezone
+from base64 import b64encode
 from uuid import uuid4
 
 import pytest
 
-from app.processing.cooksync.contracts import CameraObservation, ManualCorrection, ManualObservation, SessionEvent, SessionRecord
-from app.processing.cooksync.service import append_observation
+from app.processing.cooksync.contracts import CameraObservation, CameraPerception, ManualCorrection, ManualObservation, SessionEvent, SessionRecord
+from app.processing.cooksync.service import append_camera_observation, append_observation, reserve_camera_usage, settle_camera_usage
 from app.processing.cooksync.tracker import InvalidProgress, Tracker, select_reference
 from app.processing.graph import build_cookgraph
 from app.storage.publication import PublishedRecipeMetadata, RecipePublicationService
@@ -225,6 +226,68 @@ def test_private_api_pins_revision_and_calibration_and_recovers_progress(api, vi
     assert api.request("GET", url, actor="expert").status_code == 404
 
 
+def test_camera_endpoint_requires_explicit_consents_and_feature_flag(api, video_bytes):
+    published = _published_with_measure(api, video_bytes)
+    session = api.request("POST", "/cooking-sessions", actor="expert", json={
+        "session_id": str(uuid4()), "recipe_id": published["recipe_id"], "revision_id": published["revision_id"],
+    }).json()
+    payload = {"request_id": str(uuid4()), "version": session["version"], "image_base64": b64encode(b"x" * 100).decode(),
+               "content_type": "image/jpeg", "camera_processing_consent": True, "provider_consent": True}
+    assert api.request("POST", f"/cooking-sessions/{session['id']}/camera-observations", actor="expert", json=payload).status_code == 503
+    assert api.request("POST", f"/cooking-sessions/{session['id']}/camera-observations", actor="outsider", json=payload).status_code == 404
+
+
+def test_camera_image_decoder_rejects_non_jpeg_bytes():
+    from fastapi import HTTPException
+    from app.api.routes.cooksync import _decode_camera_image
+    from app.core.config import Settings
+
+    with pytest.raises(HTTPException) as error:
+        _decode_camera_image(b64encode(b"not a JPEG image" * 8).decode(), Settings())
+    assert error.value.status_code == 422
+
+
+def test_camera_endpoint_mocked_inference_is_unconfirmed_and_budgeted(api, video_bytes, monkeypatch):
+    from app.api.routes import cooksync
+    from app.processing.vision.models import VisionAnalysisResult
+
+    published = _published_with_measure(api, video_bytes)
+    api.pipeline_config = api.pipeline_config.model_copy(update={"cooksync_camera_enabled": True})
+    api.pipeline = api.new_workflow()
+    session = api.request("POST", "/cooking-sessions", actor="expert", json={
+        "session_id": str(uuid4()), "recipe_id": published["recipe_id"], "revision_id": published["revision_id"],
+    }).json()
+    class FakeCameraVision:
+        def __init__(self, **kwargs):
+            assert kwargs["max_frames"] == 1 and kwargs["max_requests"] == 1 and kwargs["max_retries"] == 0
+        def analyze_camera_image(self, raw, **kwargs):
+            return VisionAnalysisResult(source_video_id=str(session["id"]), observations=[], visual_events=[],
+                frames_analyzed=1, request_count=1, output_tokens=22, cache_key="synthetic")
+    monkeypatch.setattr(cooksync, "VisionService", FakeCameraVision)
+    import cv2
+    import numpy as np
+    ok, encoded = cv2.imencode(".jpg", np.zeros((180, 320, 3), dtype=np.uint8))
+    assert ok
+    payload = {"request_id": str(uuid4()), "version": session["version"], "image_base64": b64encode(encoded).decode(),
+               "content_type": "image/jpeg", "camera_processing_consent": True, "provider_consent": True}
+    stale = api.request("POST", f"/cooking-sessions/{session['id']}/camera-observations", actor="expert",
+                        json={**payload, "version": session["version"] + 1})
+    assert stale.status_code == 409
+    result = api.request("POST", f"/cooking-sessions/{session['id']}/camera-observations", actor="expert", json=payload)
+    assert result.status_code == 200, result.text
+    view = result.json()
+    assert view["version"] == 4  # reserve, settle, append
+    assert view["camera_usage"]["frames_used"] == 1 and view["camera_usage"]["requests_used"] == 1
+    assert view["status"] == "cooking" and view["events"][-1]["observation"]["source"] == "camera"
+    assert view["events"][-1]["observation"]["uncertainty"] == "No supported observable finding was returned."
+    assert all(action["phase"] != "active" for action in view["actions"])
+    api.pipeline = api.new_workflow()
+    recovered = api.request("GET", f"/cooking-sessions/{session['id']}", actor="expert")
+    assert recovered.status_code == 200 and recovered.json() == view
+    replay = api.request("POST", f"/cooking-sessions/{session['id']}/camera-observations", actor="expert", json=payload)
+    assert replay.status_code == 200 and replay.json() == view
+
+
 def test_abandonment_closes_session(procedure):
     cooking = Cooking(procedure)
     cooking.start("toast")
@@ -243,3 +306,44 @@ def test_future_camera_observations_do_not_count_as_confirmations(procedure):
         ),
     )
     assert procedure.replay([event]).conditions == {}
+
+
+def test_camera_budgets_are_reserved_and_settled_without_tracker_advancement(procedure):
+    cooking = Cooking(procedure)
+    request_id = uuid4()
+    digest = "a" * 64
+    reserved = reserve_camera_usage(cooking.record, expected_version=1, request_id=request_id,
+                                   frame_sha256=digest, max_frames=2, max_requests=1, max_tokens=256,
+                                   tokens_per_request=128)
+    with pytest.raises(InvalidProgress, match="already in progress"):
+        reserve_camera_usage(reserved, expected_version=2, request_id=uuid4(), frame_sha256="b" * 64,
+                             max_frames=2, max_requests=1, max_tokens=256, tokens_per_request=128)
+    settled = settle_camera_usage(reserved, request_id=request_id, tokens_per_request=128,
+                                 actual_output_tokens=23, actual_request_count=1)
+    assert settled.camera_usage.frames_used == 1
+    assert settled.camera_usage.requests_used == 1
+    assert settled.camera_usage.output_tokens_reserved == 23
+    perception = CameraPerception(request_id=request_id, session_id=cooking.record.id,
+                                  recipe_revision_id="revision", frame_id="camera-test", frame_sha256=digest,
+                                  findings=[], provider="gemini", model_id="model", processed_at=datetime.now(timezone.utc),
+                                  request_count=1, output_tokens=23)
+    observation = CameraObservation(source="camera", value=perception, request_fingerprint="c" * 64)
+    recorded = append_camera_observation(settled, event_id=request_id, expected_version=settled.version,
+                                         observation=observation)
+    assert procedure.replay(recorded.events).runs == {}
+    assert procedure.replay(recorded.events).conditions == {}
+    with pytest.raises(InvalidProgress, match="inference request limit"):
+        reserve_camera_usage(recorded, expected_version=recorded.version, request_id=uuid4(),
+                             frame_sha256="d" * 64, max_frames=2, max_requests=1,
+                             max_tokens=256, tokens_per_request=128)
+
+
+def test_camera_budget_refunds_provider_quota_cache_hits(procedure):
+    cooking = Cooking(procedure)
+    reserved = reserve_camera_usage(cooking.record, expected_version=1, request_id=uuid4(), frame_sha256="e" * 64,
+                                   max_frames=1, max_requests=1, max_tokens=128, tokens_per_request=128)
+    settled = settle_camera_usage(reserved, request_id=reserved.camera_usage.in_flight_request_id,
+                                 tokens_per_request=128, actual_output_tokens=None, actual_request_count=0)
+    assert settled.camera_usage.frames_used == 1
+    assert settled.camera_usage.requests_used == 0
+    assert settled.camera_usage.output_tokens_reserved == 0
