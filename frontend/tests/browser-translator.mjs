@@ -153,7 +153,8 @@ try {
   await family.getByRole("button", { name: "Check current frame" }).click();
   await family.getByText("Camera candidates received.", { exact: false }).waitFor();
   await family.getByText("No supported observable finding was returned.", { exact: true }).waitFor();
-  assert.equal(await family.getByRole("button", { name: "Confirm action done" }).isDisabled(), true);
+  assert.ok(await family.getByRole("button", { name: "Start action" }).count() > 0);
+  assert.equal(await family.getByRole("button", { name: "Confirm action done" }).count(), 0);
   await family.getByRole("button", { name: "Stop camera" }).click();
   await family.waitForFunction(() => window.__cameraTrack?.readyState === "ended");
   await family.getByText("Adapted · 1.5 of My cups", { exact: true }).waitFor();
