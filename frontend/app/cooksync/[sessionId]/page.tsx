@@ -39,7 +39,12 @@ function Session({ sessionId }: { sessionId: string }) {
   const [busy, setBusy] = useState(false);
   const [seek, setSeek] = useState<SeekRequest | null>(null);
   const [selected, setSelected] = useState<string>();
-  const [quantityScale, setQuantityScale] = useState(1);
+  const quantityScale = session?.translation.scale_factor ?? 1;
+  const [follow, setFollow] = useState(false);
+  const scaleRequest = useRef(0);
+  const accept = useCallback((next: CookingSession) => {
+    setUpdated(previous => previous && previous.version > next.version ? previous : next);
+  }, []);
   const [scaleBusy, setScaleBusy] = useState(false);
   const [scaleFailure, setScaleFailure] = useState("");
   const referencePanel = useRef<HTMLDivElement>(null);
@@ -50,34 +55,47 @@ function Session({ sessionId }: { sessionId: string }) {
   const actions = session?.actions ?? [];
   const active = actions.filter((item) => item.phase === "active");
   const available = actions.filter((item) => item.phase === "available");
-  const referenceAction = actions.find((item) => item.id === selected && item.reference &&
-    (item.phase === "active" || item.phase === "available"))
-    ?? active.find((item) => item.reference) ?? available.find((item) => item.reference);
+  const choices = follow && active.length ? active : [...active, ...available];
+  const referenceAction = choices.find(item => item.id === selected && item.reference)
+    ?? choices.find(item => item.reference);
   const reference = referenceAction?.reference;
   const start = reference?.start_seconds;
+  const end = reference?.end_seconds;
+  const bounded = start != null && end != null && end > start;
+  const cooking = session?.status === "cooking";
+  const explicitPlay = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (start !== undefined && start !== null) setSeek({ seconds: start });
-  }, [reference?.evidence[0]?.id, start]);
+    if (!cooking || start == null) {
+      setSeek(null);
+      return;
+    }
+    const requested = explicitPlay.current === referenceAction?.id && explicitPlay.current != null;
+    explicitPlay.current = undefined;
+    setSeek({ seconds: start, endSeconds: end ?? undefined, play: requested || (follow && bounded) });
+  }, [referenceAction?.id, referenceAction?.run_id, start, end, follow, bounded, cooking]);
 
   function playReference(action: ActionState, play = false) {
+    explicitPlay.current = play && action.id !== referenceAction?.id ? action.id : undefined;
     setSelected(action.id);
+    if (!play) setFollow(false);
     if (action.reference?.start_seconds != null) {
       setSeek({
         seconds: action.reference.start_seconds,
         endSeconds: action.reference.end_seconds ?? undefined,
-        ...(play ? { play: true } : {}),
+        play,
       });
       referencePanel.current?.scrollIntoView({ block: "nearest" });
     }
   }
 
   async function changeQuantityScale(next: number) {
-    if (!session || ![1, 2, 3, 4].includes(next)) return;
-    setQuantityScale(next);
+    if (!session || busy || scaleBusy) return;
+    const request = ++scaleRequest.current;
     setScaleBusy(true);
     setScaleFailure("");
     try {
-      setUpdated(await api.cookingSession(sessionId, undefined, next));
+      const value = await api.cookingSession(sessionId, undefined, next);
+      if (request === scaleRequest.current) accept(value);
     } catch (problem) {
       setScaleFailure(errorMessage(problem));
     } finally {
@@ -91,7 +109,7 @@ function Session({ sessionId }: { sessionId: string }) {
   }
 
   async function submit(observation: SessionObservation) {
-    if (!session || action.current) return;
+    if (!session || action.current || scaleBusy) return;
     const command = retry.current && JSON.stringify(retry.current.observation) === JSON.stringify(observation)
       ? retry.current : { event_id: crypto.randomUUID(), version: session.version, observation };
     retry.current = command;
@@ -103,10 +121,10 @@ function Session({ sessionId }: { sessionId: string }) {
       const result = await api.observeCooking(sessionId, command, controller.signal);
       if (!controller.signal.aborted) {
         retry.current = null;
-        if (quantityScale === 1) setUpdated(result);
+        if (quantityScale === 1) accept(result);
         else {
-          try { setUpdated(await api.cookingSession(sessionId, controller.signal, quantityScale)); }
-          catch { setUpdated(result); setScaleFailure("Progress was saved, but scaled quantities could not be refreshed."); }
+          try { accept(await api.cookingSession(sessionId, controller.signal, quantityScale)); }
+          catch { accept(result); setScaleFailure("Progress saved. Showing original amounts because scaling failed."); }
         }
       }
     } catch (problem) {
@@ -147,8 +165,16 @@ function Session({ sessionId }: { sessionId: string }) {
   const card = (item: ActionState) => <CookAction key={item.run_id ?? item.id} action={item} names={names}
     editable={editable} onObserve={submit} onReference={playReference} onSeek={seekTo} />;
   const updateCameraSession = (value: CookingSession) => {
-    if (quantityScale === 1) setUpdated(value);
-    else void api.cookingSession(sessionId, undefined, quantityScale).then(setUpdated).catch(() => setUpdated(value));
+    const request = scaleRequest.current;
+    if (quantityScale === 1 || scaleBusy) accept(value);
+    else void api.cookingSession(sessionId, undefined, quantityScale).then(next => {
+      if (request === scaleRequest.current) accept(next);
+    }).catch(() => {
+      if (request === scaleRequest.current) {
+        accept(value);
+        setScaleFailure("Camera update saved. Showing original amounts because scaling failed.");
+      }
+    });
   };
 
   return <div className="page-stack cook">
@@ -213,7 +239,15 @@ function Session({ sessionId }: { sessionId: string }) {
       </div>
       <div className="stack editor-aside" ref={referencePanel}>
         <div className="camera-reference-grid">
-          <div className="stack"><h2>Family reference</h2><OriginalVideo recipeId={session.recipe_id} revision={session.revision_id} seek={seek} /></div>
+          <div className="stack">
+            <h2>Family reference</h2>
+            {open && <label><input type="checkbox" checked={follow} disabled={!cooking}
+              onChange={event => setFollow(event.target.checked)} /> Follow steps with original audio</label>}
+            {follow && cooking && <p role="status">{bounded
+              ? "Playback stops at the end of this step. Confirm progress when you’re ready."
+              : "No timed clip for this step. Use the video controls to review it."}</p>}
+            <OriginalVideo recipeId={session.recipe_id} revision={session.revision_id} seek={seek} />
+          </div>
           <CookSyncCamera api={api} session={session} onUpdate={updateCameraSession} onShowReference={seekTo} />
         </div>
         {reference?.start_seconds != null && <div className="panel stack">
@@ -229,15 +263,15 @@ function Session({ sessionId }: { sessionId: string }) {
           <h2>{focusIngredients.size ? "Ingredients for these actions" : "Recipe ingredients"}</h2>
           {session.translation.target && <p>Using {session.translation.target.name} · {session.translation.target.capacity} {session.translation.target.unit}</p>}
           <label>Scale confirmed quantities
-            <select aria-label="Scale confirmed quantities" value={quantityScale} disabled={scaleBusy}
+            <select aria-label="Scale confirmed quantities" value={quantityScale} disabled={scaleBusy || busy}
               onChange={(event) => void changeQuantityScale(Number(event.target.value))}>
-              {[1, 2, 3, 4].map((value) => <option key={value} value={value}>{value}×</option>)}
+              {[0.5, 1, 2, 3, 4].map((value) => <option key={value} value={value}>{value}×</option>)}
             </select>
           </label>
           <p className="muted">Only confirmed numeric amounts are scaled. Source wording stays unchanged, and unconfirmed or qualitative amounts remain as recorded.</p>
           {scaleBusy && <Notice>Updating confirmed quantities…</Notice>}
           {scaleFailure && <Notice error>{scaleFailure}</Notice>}
-          {session.translation.scale_factor > 1 && <p>Confirmed quantities · {session.translation.scale_factor}×</p>}
+          {session.translation.scale_factor !== 1 && <p>Confirmed quantities · {session.translation.scale_factor}×</p>}
           {!ingredients.length && <Empty>No ingredients were documented.</Empty>}
           {ingredients.map((item) => {
             const quantities = session.translation.measurements.filter((quantity) => quantity.ingredient_id === item.id);

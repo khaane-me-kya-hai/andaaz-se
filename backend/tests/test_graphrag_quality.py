@@ -198,3 +198,33 @@ def test_question_language_is_detected_and_specialized_entities_do_not_fall_back
     assert hindi.language == "hi" and hindi.status == "answered"
     assert hinglish.language == "hinglish" and hinglish.status == "answered"
     assert black_salt.status == "insufficient_evidence" and not black_salt.citations
+
+
+@pytest.mark.parametrize("name,question", [
+    ("coconut milk", "नारियल का दूध कितना डालना है?"),
+    ("teff flakes", "How much teff flakes?"),
+    ("சிறுதானியம்", "How much சிறுதானியம்?"),
+])
+def test_whole_recipe_names_and_shared_aliases(name, question):
+    graph = synthetic_graph(23, name, name, name, "5 g")
+    result = answer_question(question, "recipe", graph.id, graph)
+    assert result.status == "answered" and result.citations
+
+
+@pytest.mark.parametrize("context", ["ingredient", "quantity"])
+@pytest.mark.parametrize("question", ["How much coconut milk?", "How much teff?", "How much milk and teff?"])
+def test_named_unknown_never_inherits_prior_amount(context, question):
+    graph = synthetic_graph(24, "milk", "दूध", "doodh", "20 ml")
+    result = answer_question(question, "recipe", graph.id, graph, related_claim_id=context)
+    assert result.status == "insufficient_evidence" and not result.citations
+
+
+def test_half_batch_original_and_adapted_answer():
+    from app.processing.graphrag import requested_quantity_scale
+    graph = synthetic_graph(25, "teff", "teff", "teff", "5 g")
+    q = "How much teff for half a batch?"
+    assert requested_quantity_scale(q) == .5
+    result = answer_question(q, "recipe", graph.id, graph,
+                             translation=translate_recipe(graph.id, graph, [], None, quantity_scale=.5))
+    assert result.measurement_context == "original_and_scaled"
+    assert "5 g" in result.answer and "2.5 g" in result.answer and result.citations

@@ -294,6 +294,8 @@ def test_occluded_target_can_link_to_simultaneous_tool_action_but_is_not_verifie
 
 @pytest.mark.parametrize("kind,name,utterance", [
     ("ingredient", "Quinoa (किनोआ)", "अब किनोआ डालें"),
+    ("ingredient", "சிறுதானியம்", "சிறுதானியம்"),
+    ("ingredient", "Crème fraîche", "add crème fraîche"),
     ("ingredient", "Kohlrabi", "chop kohlrabi"),
     ("utensil", "Mandoline", "use the mandoline"),
     ("utensil", "Stone grinder", "use the stone grinder"),

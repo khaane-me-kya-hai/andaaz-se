@@ -73,11 +73,20 @@ export function OriginalVideo({ recipeId, revision, seek }: {
   }, [refresh]);
 
   useEffect(() => {
-    if (!seek || handledSeek.current === seek) return;
+    if (handledSeek.current === seek) return;
+    if (!seek) {
+      handledSeek.current = null;
+      clip.current = null;
+      pending.current = null;
+      lastPosition.current.resume = false;
+      element.current?.pause();
+      return;
+    }
     handledSeek.current = seek;
     const video = element.current;
+    if (seek.play === false) video?.pause();
     const position = { seconds: seek.seconds, resume: seek.play ?? (!!video && !video.paused) };
-    clip.current = seek.play && seek.endSeconds !== undefined && seek.endSeconds > seek.seconds
+    clip.current = seek.endSeconds !== undefined && seek.endSeconds > seek.seconds
       ? { start: seek.seconds, end: seek.endSeconds } : null;
     if (media && needsPlaybackRefresh(media.expiresAt, Date.now())) {
       automaticRetry.current = false;

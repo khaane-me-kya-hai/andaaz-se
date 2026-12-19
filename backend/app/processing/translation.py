@@ -1,13 +1,25 @@
 """Adapt published measurements without changing claims, evidence or recipes."""
 
 from fractions import Fraction
-from typing import Literal
+from typing import Annotated, Literal
+
+from pydantic import AfterValidator
 
 from app.agents.contracts import ExtractedClaim
 from app.processing.graph.contracts import ClaimNode, CookGraphDocument
 from app.processing.measurement_literals import METRIC_UNITS, LiteralMeasure, literal_measure, normalize_measure, qualitative_measure
 from app.schemas import ContractId, ContractModel, EvidenceReference
 from app.schemas.calibration import Calibration, CalibrationBasis, SourceBinding
+
+
+def _batch_scale(value: float) -> int | float:
+    if value not in (0.5, 1, 2, 3, 4):
+        raise ValueError("Choose half a batch or a whole number between 1 and 4.")
+    return int(value) if value >= 1 else value
+
+
+BatchScale = Annotated[float, AfterValidator(_batch_scale)]
+
 
 Precision = Literal["exact", "range", "estimate", "estimated_range"]
 
@@ -37,7 +49,7 @@ class MeasurementAdaptation(ContractModel):
 class Translation(ContractModel):
     revision_id: ContractId
     target: CalibrationBasis | None
-    scale_factor: int = 1
+    scale_factor: BatchScale = 1
     measurements: list[MeasurementAdaptation]
 
 
@@ -97,7 +109,7 @@ def _capacity_ml(basis: CalibrationBasis) -> Fraction:
 
 def _adapt(
     claim: ExtractedClaim, ingredient_id: str, source: CalibrationBasis | None, target: CalibrationBasis | None,
-    quantity_scale: int = 1,
+    quantity_scale: BatchScale = 1,
 ) -> MeasurementAdaptation:
     measure = literal_measure(claim.source_text)
     expert = expert_measurement(claim)
@@ -124,10 +136,10 @@ def _adapt(
         else:
             result.reason = "source_calibration_required"
             return result
-        result.standard = _measurement(measure, unit, scale * quantity_scale)
+        result.standard = _measurement(measure, unit, scale * Fraction(quantity_scale))
         if target is not None:
             if unit == "ml":
-                result.adapted = _measurement(measure, target.name, scale / _capacity_ml(target) * quantity_scale)
+                result.adapted = _measurement(measure, target.name, scale / _capacity_ml(target) * Fraction(quantity_scale))
             else:
                 result.reason = "incompatible_units"
     return result
@@ -135,10 +147,9 @@ def _adapt(
 
 def translate_recipe(
     revision_id: str, graph: CookGraphDocument, bindings: list[SourceBinding], target: CalibrationBasis | None,
-    *, quantity_scale: int = 1,
+    *, quantity_scale: BatchScale = 1,
 ) -> Translation:
-    if quantity_scale < 1 or quantity_scale > 4:
-        raise ValueError("Quantity scale must be between 1 and 4.")
+    quantity_scale = _batch_scale(quantity_scale)
     claims = {node.id: node.claim for node in graph.nodes if isinstance(node, ClaimNode)}
     sources = {binding.claim_id: binding.calibration for binding in bindings}
     measurements = [

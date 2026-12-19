@@ -247,3 +247,13 @@ def test_family_adaptation_uses_the_approved_source_snapshot(api, video_bytes):
     assert api.request("GET", recipe + "/graph", actor="expert").json() == graph_before
     assert api.request("GET", recipe + "/evidence", actor="expert").json() == evidence_before
     assert api.request("GET", recipe + "/published", actor="expert").json() == published.json()
+
+
+def test_half_batch_preserves_range_and_unsupported_amounts():
+    item = adapt("about 1–2 l", quantity_scale=.5)
+    assert (item.standard.low, item.standard.high) == ("500", "1000")
+    assert item.original_quantity.low == "1"
+    assert adapt("2 glasses", human=False, quantity_scale=.5).standard is None
+    for invalid in [0, .25, 1.5, 4.1]:
+        with pytest.raises(ValueError):
+            adapt("1 l", quantity_scale=invalid)

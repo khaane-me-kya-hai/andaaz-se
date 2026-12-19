@@ -151,7 +151,17 @@ _NEGATION = {"no", "not", "without", "never", "don't", "dont", "नहीं", "
 
 def tokens(text: str) -> list[str]:
     normalized = unicodedata.normalize("NFKC", text).casefold().replace("’", "'")
-    return re.findall(r"[a-zé]+(?:'[a-zé]+)?|[\u0900-\u0963\u0970-\u097f]+", normalized)
+    # Preserve script-specific vowel signs and accents. Dropping unknown
+    # letters can turn a compound name into a false match on its last word.
+    chars = []
+    for i, char in enumerate(normalized):
+        if char.isalpha() or unicodedata.category(char).startswith("M"):
+            chars.append(char)
+        elif char == "'" and i and normalized[i-1].isalpha() and normalized[i+1:i+2].isalpha():
+            chars.append(char)
+        else:
+            chars.append(" ")
+    return "".join(chars).split()
 
 
 def _index() -> dict[tuple[str, ...], str]:
@@ -234,3 +244,18 @@ def object_labels(description: str) -> tuple[tuple[str, ...], ...]:
 def mentions_label(words: list[str], labels: tuple[tuple[str, ...], ...]) -> bool:
     return any(tuple(words[i:i + len(label)]) == label
                for label in labels for i in range(len(words) - len(label) + 1))
+
+
+def ingredient_names(label: str) -> set[str]:
+    """Resolve whole names only. Keep unseen names local to the calling graph."""
+    literal = " ".join(unicodedata.normalize("NFKC", label).casefold().split())
+    words = tuple(tokens(literal))
+    concept = _INDEX.get(words)
+    if (concept not in INGREDIENTS or literal != " ".join(words)
+            or (literal.endswith(" " + concept) and " " not in concept)):
+        return {literal}
+    # A generic name must not gain a more specific modifier via an alias.
+    return {literal, concept} | {
+        alias for alias in _FOODS[concept].split("|")
+        if alias and not (alias.endswith(" " + concept) and " " not in concept)
+    }

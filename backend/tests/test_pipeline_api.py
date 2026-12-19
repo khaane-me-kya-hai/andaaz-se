@@ -378,6 +378,12 @@ def test_complete_upload_clarification_and_private_publication(api, video_bytes)
     })
     assert started.status_code == 201, started.text
     version_before = started.json()["version"]
+    url = "/cooking-sessions/" + str(session_id) + "?quantity_scale="
+    half_batch = api.request("GET", url + "0.5")
+    assert half_batch.status_code == 200, half_batch.text
+    assert half_batch.json()["translation"]["scale_factor"] == .5
+    assert half_batch.json()["version"] == version_before
+    assert api.request("GET", url + "1.5").status_code == 422
     contextual = api.request("POST", recipe + "/ask", json={
         "question": "What should I do next?", "session_id": str(session_id),
     })

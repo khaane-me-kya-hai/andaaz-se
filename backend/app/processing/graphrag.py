@@ -9,11 +9,12 @@ from uuid import UUID
 from pydantic import Field
 
 from app.agents.contracts import ExtractedClaim
+from app.processing.alignment.vocabulary import ingredient_names
 from app.processing.cooksync.contracts import SessionRecord
 from app.processing.cooksync.tracker import Tracker
 from app.processing.graph import CookGraphDocument, ProceduralCookGraph
 from app.processing.graph.contracts import ClaimNode
-from app.processing.translation import Translation
+from app.processing.translation import BatchScale, Translation
 from app.schemas import ContractModel, EvidenceReference
 from app.schemas.calibration import CalibrationRef
 
@@ -24,21 +25,6 @@ Intent = Literal[
 ]
 Language = Literal["en", "hi", "hinglish"]
 _UNCERTAIN = {"unresolved", "unobservable", "inferred"}
-_ALIASES = {
-    "salt": ("salt", "namak", "नमक"),
-    "onion": ("onion", "onions", "pyaz", "pyaaz", "प्याज", "प्याज़"),
-    "tomato": ("tomato", "tomatoes", "tamatar", "टमाटर"),
-    "water": ("water", "paani", "pani", "पानी"),
-    "oil": ("oil", "tel", "तेल"),
-    "turmeric": ("turmeric", "haldi", "हल्दी"),
-    "curd": ("curd", "yogurt", "dahi", "दही"),
-    "cumin": ("cumin", "jeera", "जीरा"),
-    "flour": ("flour", "atta", "आटा"),
-    "milk": ("milk", "doodh", "दूध"),
-    "sugar": ("sugar", "chini", "चीनी"),
-    "garlic": ("garlic", "lahsun", "लहसुन"),
-    "ginger": ("ginger", "adrak", "अदरक"),
-}
 _STOPS = {
     "how", "much", "many", "the", "did", "she", "he", "mummy", "mom", "add", "added", "use",
     "used", "for", "what", "when", "where", "show", "me", "please", "recipe", "should", "i",
@@ -53,7 +39,7 @@ class RecipeQuestion(ContractModel):
     revision_id: str | None = Field(default=None, min_length=1, max_length=180)
     session_id: UUID | None = None
     language: Language | Literal["auto"] | None = None
-    quantity_scale: int = Field(default=1, ge=1, le=4)
+    quantity_scale: BatchScale = 1
     target_utensil: CalibrationRef | None = None
     related_claim_id: str | None = Field(default=None, min_length=1, max_length=64)
     external_ai_consent: bool = False
@@ -140,7 +126,7 @@ def interpret(question: str) -> Intent:
                  "checkpoint", "look", "looks", "दिखना", "दिखे", "कैसा", "कैसी", "भूरा", "नरम"}:
         return "checkpoint"
     if tokens & {"kitna", "kitni", "kitne", "कितना", "कितनी", "कितने", "quantity", "amount", "measure",
-                 "grams", "gram", "teaspoon", "cup", "कप", "चम्मच", "मात्रा", "double", "twice", "2x", "2×", "triple", "3x", "3×"} or any(
+                 "grams", "gram", "teaspoon", "cup", "कप", "चम्मच", "मात्रा", "double", "twice", "2x", "2×", "triple", "3x", "3×", "half", "4x"} or any(
         x in q for x in ("how much", "how many")
     ):
         return "quantity"
@@ -161,53 +147,47 @@ def interpret(question: str) -> Intent:
     return "unsupported"
 
 
-def _entity_matches(question: str, claims: list[ExtractedClaim]) -> list[ExtractedClaim]:
+# Grammar for a quantity question with the ingredient span removed. Unknown
+# content is a reason to abstain, never permission to reuse a previous amount.
+_AMOUNT_WORDS = _STOPS | set("""
+    a an of in to my your our can you tell us take taken put added required needed original originally recorded was there do we need
+    amount quantity measure this its again about se ne katori bowl cup grams gram
+    teaspoon double twice triple times two three four half batch recipe 2x 3x 4x
+    0 5x 2 3 4 x दोगुना तिगुना चौगुना आधा आधी डालना डाला है चाहिए मात्रा
+    की का के में मेरी कटोरी कप चम्मच से और इसका इसकी उसमें
+""".split())
+
+
+def _amount_only(text: str) -> bool:
+    words = "".join(c if c.isalnum() or unicodedata.category(c).startswith("M") else " "
+                    for c in normalize(text)).split()
+    return set(words) <= _AMOUNT_WORDS
+
+
+def _entity_matches(question: str, claims: list[ExtractedClaim], *, amount: bool = False) -> list[ExtractedClaim]:
     q = normalize(question)
-    candidates: list[tuple[int, str, ExtractedClaim]] = []
+    spans = []
     for claim in claims:
         if claim.kind != "ingredient":
             continue
-        source = normalize(claim.source_text)
-        exact = source and re.search(r"(?<!\w)" + re.escape(source) + r"(?!\w)", q) is not None
-        aliases = set()
-        protected_compounds = {
-            "salt": {"black"},
-            "onion": {"paste"},
-            "flour": {"wheat", "refined"},
-            "cumin": {"seed", "seeds", "powder"},
-            "chilli": {"fresh", "powder"},
-            "butter": {"clarified"},
-        }
-        source_tokens = _tokens(source)
-        query_tokens = _tokens(q)
-        all_compounds = set().union(*protected_compounds.values())
-        # A requested modifier must be present in the claim, and a bare term must not
-        # silently resolve to a more specific compound such as black salt or onion paste.
-        if query_tokens & all_compounds and not (query_tokens & source_tokens & all_compounds):
+        for name in ingredient_names(claim.source_text):
+            if not name:
+                continue
+            for match in re.finditer(r"(?<![\w\u0900-\u097f])" + re.escape(name) + r"(?![\w\u0900-\u097f])", q):
+                spans.append((*match.span(), claim))
+    # Suppress nested names and preserve ties across distinct graph nodes.
+    matches = {}
+    residual = list(q)
+    previous = (-1, -1)
+    for start, end, claim in sorted(spans, key=lambda item: (item[0], -item[1])):
+        if end <= previous[1] and (start, end) != previous:
             continue
-        if source_tokens & all_compounds and not (query_tokens & source_tokens & all_compounds):
-            continue
-        for canonical, variants in _ALIASES.items():
-            compound = bool(source_tokens & protected_compounds.get(canonical, set()))
-            if source == canonical or (not compound and any(normalize(v) == source for v in variants)):
-                aliases.update(normalize(v) for v in variants)
-        matched = [alias for alias in aliases if re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", q)]
-        if exact:
-            candidates.append((100 + len(source), claim.id, claim))
-        elif matched:
-            candidates.append((max(len(v) for v in matched), claim.id, claim))
-        else:
-            qtokens = _tokens(q, content_only=True)
-            ctokens = _tokens(source, content_only=True)
-            score = len(qtokens & ctokens)
-            if score:
-                candidates.append((score, claim.id, claim))
-    candidates.sort(key=lambda item: (-item[0], item[1]))
-    if not candidates:
+        previous = (start, end)
+        matches[claim.id] = claim
+        residual[start:end] = " " * (end-start)
+    if amount and not _amount_only("".join(residual)):
         return []
-    top = candidates[0][0]
-    # Keep ties so the caller can ask which ingredient was meant.
-    return [claim for score, _, claim in candidates if score == top][:5]
+    return list(matches.values())[:5]
 
 
 def _rank(question: str, claims: list[ExtractedClaim], kinds: set[str] | None = None) -> list[ExtractedClaim]:
@@ -321,12 +301,13 @@ def answer_question(
             citations.append(QuestionCitation(claim_id=claim.id, evidence=ref, attribution=attribution))
         return bool(refs)
 
-    entity_matches = _entity_matches(question, claims)
+    entity_matches = _entity_matches(question, claims, amount=intent == "quantity")
+    inherit_amount = not entity_matches and _amount_only(question)
     if related_claim_id is not None and related_claim_id not in by_id:
         status = "clarification_required"
         answer = _localized(lang, "clarify")
     else:
-        if related_claim_id in by_id and not entity_matches:
+        if related_claim_id in by_id and not entity_matches and (intent != "quantity" or inherit_amount):
             related = by_id[related_claim_id]
             entity_matches = [related] if related.kind == "ingredient" else []
     if status == "clarification_required":
@@ -374,7 +355,7 @@ def answer_question(
             answer = f"{_localized(lang, 'session')} {len(completed)} {_localized(lang, 'complete')} {len(pending)} {_localized(lang, 'pending')}"
     elif intent == "quantity":
         related = by_id.get(related_claim_id) if related_claim_id else None
-        if related is not None and related.kind == "quantity":
+        if inherit_amount and related is not None and related.kind == "quantity":
             quantities = [related]
         elif len(entity_matches) > 1:
             status, answer = "clarification_required", _localized(lang, "clarify")
@@ -422,7 +403,7 @@ def answer_question(
                 elif personal_request and adaptation and adaptation.adapted and original:
                     adapted = _display_measurement(adaptation.adapted)
                     target_name = translation.target.name if translation and translation.target else adaptation.adapted.unit
-                    if scale > 1:
+                    if scale != 1:
                         answer = (f"The original recipe uses {original}. At {scale}×, that is {adapted}."
                                   if lang == "en" else f"मूल मात्रा {original} है। {scale}× पर यह {adapted} होगी।"
                                   if lang == "hi" else f"Original amount {original} hai. {scale}× par {adapted} hoga.")
@@ -431,7 +412,7 @@ def answer_question(
                                   if lang == "en" else f"मूल मात्रा {original} है; आपके {target_name} में यह {adapted} है।"
                                   if lang == "hi" else f"Original {original}; aapke {target_name} mein {adapted}.")
                     status, measurement_context = "answered", "personal_utensil"
-                elif original and converted and scale > 1:
+                elif original and converted and scale != 1:
                     answer = (f"The original recipe uses {original}. At {scale}×, that becomes {converted}."
                               if lang == "en" else f"मूल मात्रा {original} है। {scale}× पर यह {converted} होगी।"
                               if lang == "hi" else f"Original amount {original} hai. {scale}× par {converted} hoga.")
@@ -565,10 +546,12 @@ def answer_question(
     )
 
 
-def requested_quantity_scale(question: str) -> int | None:
+def requested_quantity_scale(question: str) -> int | float | None:
     q = normalize(question)
     if any(x in q for x in ("original", "originally", "पहले वाला", "मूल")):
         return 1
+    if re.search(r"(?<!\w)(?:half(?: a)? batch|0[.]5[x×]|आधा बैच)(?!\w)", q):
+        return 0.5
     if any(x in q for x in ("double", "twice", "2x", "2×", "दोगुना", "double quantity")):
         return 2
     if any(x in q for x in ("triple", "three times", "3x", "3×", "तिगुना")):

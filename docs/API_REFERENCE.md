@@ -283,7 +283,7 @@ Use only `app.agents.extraction.ExtractionService` for the production Strands ex
 
 ## Recipe question refinement
 
-POST /recipes/{recipe_id}/ask supports question, optional revision_id, session_id, language, quantity_scale (1–4), related_claim_id, and an authorized target utensil reference. Language can be en, hi, hinglish, or auto. The response includes localized deterministic answer text, answer status, intent, revision, claim-level evidence citations, related claim IDs, measurement context when available, and session event IDs when progress is discussed. Citation timestamps continue to use the existing source-video seek interface.
+POST /recipes/{recipe_id}/ask supports question, optional revision_id, session_id, language, quantity_scale (0.5, 1, 2, 3, 4), related_claim_id, and an authorized target utensil reference. Language can be en, hi, hinglish, or auto. The response includes localized deterministic answer text, answer status, intent, revision, claim-level evidence citations, related claim IDs, measurement context when available, and session event IDs when progress is discussed. Citation timestamps continue to use the existing source-video seek interface.
 
 The route validates the publication, validation result, graph identity, and session publication/revision/graph binding before reading context. A session can supply its pinned revision when the request omits one. related_claim_id is accepted only when it belongs to the authorized graph. Session questions are read-only and do not persist question history. Unsupported, ambiguous, absent, or uncertain claims are abstained from or clarified.
 

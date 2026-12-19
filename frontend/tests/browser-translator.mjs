@@ -133,6 +133,9 @@ try {
   await family.waitForURL(/\/cooksync\/[^/]+$/);
   const sessionUrl = family.url();
   await family.getByRole("heading", { name: "Cooking", exact: true }).waitFor();
+  await family.getByLabel("Scale confirmed quantities").selectOption("0.5");
+  await family.getByText("Adapted · 0.75 of My cups", { exact: true }).waitFor();
+  await family.getByText("Original · 2 of Mum's katoris", { exact: true }).waitFor();
   await family.getByLabel("Scale confirmed quantities").selectOption("2");
   await family.getByText("Confirmed quantities · 2×", { exact: true }).waitFor();
   await family.getByText("Adapted · 3 of My cups", { exact: true }).waitFor();
@@ -182,8 +185,10 @@ try {
     const clip = document.querySelector('video[aria-label="Original cooking video"]');
     return clip && clip.currentTime > 0 && clip.muted === false && clip.dataset.referencePlayed === "true";
   });
+  await family.getByLabel("Follow steps with original audio").check();
   await family.getByRole("button", { name: "Pause cooking" }).click();
   await family.getByRole("heading", { name: "Paused", exact: true }).waitFor();
+  await family.waitForFunction(() => document.querySelector('video[aria-label="Original cooking video"]')?.paused);
   await family.reload();
   await family.getByLabel("Family access key").fill("expert".repeat(12));
   await family.getByRole("button", { name: "Sign in" }).click();
