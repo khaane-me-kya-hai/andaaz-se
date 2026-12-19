@@ -132,18 +132,19 @@ try {
   await family.getByRole("heading", { name: "Cooking", exact: true }).waitFor();
   await family.evaluate(() => {
     const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    window.__denyCamera = true;
     navigator.mediaDevices.getUserMedia = async (constraints) => {
       if (constraints.audio !== false) throw new Error("CookSync must not request microphone access");
+      if (window.__denyCamera) throw new DOMException("Permission denied by synthetic browser test", "NotAllowedError");
       const stream = await original(constraints);
       window.__cameraTrack = stream.getVideoTracks()[0];
       return stream;
     };
   });
   await family.getByLabel(/I consent to selected camera images/).check();
-  await family.context().grantPermissions([], { origin });
   await family.getByRole("button", { name: "Start camera preview" }).click();
   await family.getByText("Camera access is unavailable or was denied.", { exact: false }).waitFor();
-  await family.context().grantPermissions(["camera"], { origin });
+  await family.evaluate(() => { window.__denyCamera = false; });
   await family.getByRole("button", { name: "Start camera preview" }).click();
   await family.getByRole("button", { name: "Check current frame" }).waitFor();
   await family.getByRole("button", { name: "Pause observation" }).click();
