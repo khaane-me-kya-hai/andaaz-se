@@ -75,9 +75,11 @@ function JobView({ jobId }: { jobId: string }) {
         <input type="checkbox" checked={externalAiConsent} onChange={(event) => setExternalAiConsent(event.target.checked)} />
         I authorize Google Gemini ({ai.ai_model}) to process selected video frames and recipe transcript for this job. I understand Google’s unpaid service may use prompts and responses to improve its products and may have human review. I confirm I am authorized to share this content and it contains no sensitive, confidential, or personal information.
       </label>}
+      {job.retryable && ["partial", "invalid_output"].includes(job.error_code ?? "") &&
+        <Notice>Retry uses the saved evidence and only repeats knowledge extraction and validation. The previous draft is preserved until a replacement passes validation or needs expert clarification.</Notice>}
       {(job.status === "queued" || job.retryable) &&
         <button className="primary" disabled={busy || (ai?.ai_provider === "gemini" && !externalAiConsent)} onClick={() => start(job.status === "failed")}>
-          {busy ? "Starting…" : job.retryable ? "Retry processing" : "Start processing"}
+          {busy ? "Starting…" : job.retryable ? (["partial", "invalid_output"].includes(job.error_code ?? "") ? "Retry extraction only" : "Retry processing") : "Start processing"}
         </button>}
       <h3>Stage history</h3>
       <ol className="timeline">{job.stages.map((stage, index) => <li key={stage + index}>{stageName(stage)}</li>)}</ol>

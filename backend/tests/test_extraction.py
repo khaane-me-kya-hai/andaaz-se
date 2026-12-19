@@ -526,7 +526,7 @@ def test_saved_replay_does_not_repeat_extraction(source, monkeypatch, tmp_path):
         assert (folder / (name + ".json")).is_file()
 
 
-def test_gemini_quarantines_entire_unsupported_group_before_graph(source):
+def test_gemini_quarantines_only_unsupported_claims_and_dependents_before_graph(source):
     from app.processing.graph import build_cookgraph
     from app.processing.verification import validate_cookgraph
 
@@ -534,15 +534,16 @@ def test_gemini_quarantines_entire_unsupported_group_before_graph(source):
         _cumin(),
         claim("salt", "ingredient", "salt", ["s2-1"]),
         claim("wrong", "quantity", "fake amount", ["s2-2"], related=["salt"]),
-        claim("dependent", "action", "Add", ["s2-0"], related=["salt"]),
+        claim("independent_action", "action", "Add", ["s2-0"], related=["salt"]),
+        claim("dependent", "technique", "Add", ["s2-0"], related=["wrong"]),
     ]
     factory = FakeAgentFactory({"claims": claims}, {"claims": [_cumin()]})
     service = ExtractionService(agent_factory=factory, config=ExtractionConfig(max_recovery_attempts=0),
                                 aws_config=Settings(ai_provider="gemini", gemini_api_key="test"))
     result = service.extract(source, external_ai_consent=True)
     assert result.status == "partial" and result.attempts == 1
-    assert "unsupported_quote_or_basis" in result.issue and "Excluded 3" in result.issue
-    assert [c.id for c in result.claims] == ["cumin"]
+    assert "unsupported_quote_or_basis" in result.issue and "Excluded 2" in result.issue
+    assert [c.id for c in result.claims] == ["cumin", "salt", "independent_action"]
     assert result.unresolved_candidates == source.unresolved
     graph = build_cookgraph(result)
     assert graph.document.extraction_status == "partial"
@@ -642,6 +643,7 @@ def test_gemini_one_bounded_recovery_keeps_previous_partial_if_needed(source, re
     assert result.status == ("draft" if repaired else "partial")
     assert len(result.claims) == (2 if repaired else 1)
     assert factory.calls[1][0]["validation_failure"] == "unsupported_record_quote_or_basis"
+    assert factory.calls[1][0]["prior_attempt"]["supported_claim_ids"] == ["cumin"]
 
 
 def test_replay_retry_incomplete_preserves_existing_partial_and_reuses_new_result(source, monkeypatch, tmp_path):
@@ -766,3 +768,18 @@ def test_replay_offline_prior_actions_needs_no_provider_call(source, monkeypatch
     result = ExtractionOutcome.model_validate_json((newer / "extraction.json").read_bytes())
     assert [c.kind for c in result.claims] == ["ingredient", "action"]
     main()
+
+
+def test_retry_uses_only_revalidated_prior_grounded_claims_as_hints(source):
+    good = claim("cumin", "ingredient", "cumin", ["record:1"])
+    bad = claim("wrong", "ingredient", "invented", ["record:2"])
+    factory = FakeAgentFactory({"claims": [good, bad]}, {"claims": [good]})
+    service = ExtractionService(agent_factory=factory, config=ExtractionConfig(max_recovery_attempts=0),
+                                aws_config=Settings(ai_provider="gemini", gemini_api_key="test"))
+    prior = service.extract(source, external_ai_consent=True)
+    assert prior.status == "partial"
+    retry = service.extract(source, external_ai_consent=True, prior_extraction=prior)
+    assert retry.status == "draft" and retry.claims[0].evidence_ids == ["s1-3"]
+    hints = factory.calls[1][0]["source_data"]["prior_grounded_claims"]
+    assert [item["source_text"] for item in hints] == ["cumin"]
+    assert "evidence_ids" not in hints[0] and "uri" not in hints[0]

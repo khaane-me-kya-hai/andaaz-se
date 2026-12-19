@@ -11,6 +11,7 @@ from fastapi import Depends
 
 from app.agents.extraction import ExtractionService
 from app.agents.contracts import ExtractionConfig
+from app.agents.procedure_recovery import supplement_actions
 from app.core.config import Settings, settings
 from app.processing.clarification import ClarificationService
 from app.processing.orchestration import ProcessingOrchestrator, ProcessingOutcome
@@ -152,6 +153,33 @@ class Workflow:
                 raise
             return existing
 
+    @staticmethod
+    def _extraction_retry_candidate(current: StoredProcessingJob) -> bool:
+        job = current.job
+        return (job.status == Status.FAILED and job.error_code in {"partial", "invalid_output"}
+                and job.attempt < MAX_JOB_ATTEMPTS and current.outcome_artifact is not None
+                and current.extraction_artifact is not None and current.evidence_job is not None
+                and current.evidence_job.status == Status.COMPLETED)
+
+    def extraction_retry_available(self, current: StoredProcessingJob, owner: OwnerStorage) -> bool:
+        if not self._extraction_retry_candidate(current):
+            return False
+        drafts = DynamoClarificationRepository(owner)
+        draft = drafts.load(current.job.id)
+        if not drafts.can_recover_extraction(draft):
+            return False
+        outcome = DynamoProcessingJobRepository(owner).get_outcome(current.job.id)
+        return bool(outcome and not outcome.failures and outcome.job.status == Status.COMPLETED)
+
+    def retry_view(self, current: StoredProcessingJob, owner: OwnerStorage) -> StoredProcessingJob:
+        # Legacy failed partial jobs were persisted with retryable=False. Project
+        # eligibility without mutating their history or starting any inference.
+        if current.job.status == Status.FAILED and current.job.error_code in {"partial", "invalid_output"}:
+            return current.model_copy(update={"job": current.job.model_copy(update={
+                "retryable": self.extraction_retry_available(current, owner),
+            })})
+        return current
+
     def claim(
         self, jobs: DynamoProcessingJobRepository, job_id: str, *, retry: bool,
         external_ai_consent: bool = False,
@@ -160,7 +188,9 @@ class Workflow:
         if current is None:
             raise KeyError("Processing job not found")
         job = current.job
-        if job.status == Status.FAILED and (not retry or not job.retryable):
+        extraction_only = self.extraction_retry_available(current, jobs._owner)
+        can_retry = extraction_only if job.error_code in {"partial", "invalid_output"} else job.retryable
+        if job.status == Status.FAILED and (not retry or not can_retry):
             raise WorkflowConflict("This job requires an explicit retry or has no retries available")
         if job.status not in {Status.QUEUED, Status.FAILED}:
             return current, False
@@ -174,7 +204,8 @@ class Workflow:
             raise WorkerBusy("Processing is busy. Try starting the job again shortly.")
         try:
             claimed = self._checkpoint(
-                jobs, current, Stage.PREPROCESSING, 0, status=Status.RUNNING,
+                jobs, current, Stage.EXTRACTING if extraction_only else Stage.PREPROCESSING,
+                85 if extraction_only else 0, status=Status.RUNNING,
                 attempt=job.attempt + 1, claim_id=str(uuid4()), retryable=False, error_code=None, error_message=None,
                 **({
                     "external_ai_consent": True,
@@ -211,6 +242,7 @@ class Workflow:
         owner = self.owner(actor)
         jobs = DynamoProcessingJobRepository(owner)
         job_id = current.job.id
+        extraction_only = current.job.stage == Stage.EXTRACTING and current.job.attempt > 1
         external_ai_consent = (
             self.config.ai_provider == "gemini"
             and current.job.external_ai_consent
@@ -228,6 +260,9 @@ class Workflow:
         try:
             original = owner.original_key(current.job.source_video_id)
             evidence = jobs.get_outcome(job_id)
+            if extraction_only and (evidence is None or evidence.failures or evidence.job.status != Status.COMPLETED):
+                self._fail(jobs, current, "saved_evidence_unavailable", "Saved evidence is incomplete; extraction-only recovery was stopped.", False)
+                return
             if evidence is None or evidence.failures:
                 seed = self._job(current, Stage.QUEUED, 0, status=Status.QUEUED)
                 evidence = self.orchestrator.run(seed, original, on_stage=track, external_ai_consent=external_ai_consent)
@@ -235,9 +270,19 @@ class Workflow:
 
             upstream = _evidence_failure(evidence)
             extraction = jobs.get_extraction(job_id)
-            if extraction is None or extraction.processing_failures != evidence.failures or extraction.status not in {"draft", "insufficient_evidence"}:
+            if extraction_only or extraction is None or extraction.processing_failures != evidence.failures or extraction.status not in {"draft", "insufficient_evidence"}:
                 current = self._checkpoint(jobs, current, Stage.EXTRACTING, 85)
-                extraction = self.extractor.extract(evidence, external_ai_consent=external_ai_consent)
+                prior = extraction if extraction_only else None
+                extraction = self.extractor.extract(
+                    evidence, external_ai_consent=external_ai_consent,
+                    **({"prior_extraction": prior} if prior is not None else {}),
+                )
+                if (prior is not None and extraction.status == "draft" and extraction.claims
+                        and not any(claim.kind == "action" for claim in extraction.claims)):
+                    try:
+                        extraction = supplement_actions(evidence, extraction, prior)
+                    except ValueError:
+                        pass  # Leave actionless output blocked by TacitVerify.
                 current = jobs.save_extraction(current.job, extraction, expected_version=current.version)
 
             failure = upstream
@@ -251,11 +296,13 @@ class Workflow:
                 else:
                     failure = (
                         extraction.status, extraction.issue or "Extraction did not return usable evidence",
-                        extraction.status == "model_unavailable",
+                        extraction.status == "model_unavailable" or (
+                            extraction.status in {"partial", "invalid_output"} and evidence.job.status == Status.COMPLETED
+                            and not evidence.failures),
                     )
 
             retryable = failure is not None and failure[2] and current.job.attempt < MAX_JOB_ATTEMPTS
-            if failure is None or not retryable:
+            if failure is None or not retryable or extraction.status in {"partial", "invalid_output"}:
                 current = self._checkpoint(jobs, current, Stage.VALIDATING, 95)
                 drafts = DynamoClarificationRepository(owner)
                 draft = drafts.get_current_revision(job_id)
@@ -264,6 +311,12 @@ class Workflow:
                         drafts, authorize=lambda who, recipe, operation: who == actor and recipe == job_id and operation == "create",
                     )
                     draft = service.create_draft(job_id, extraction, actor_id=actor).current_revision
+                elif extraction_only and failure is None:
+                    recovered = drafts.recover_extraction(current)
+                    if recovered is None:
+                        failure = ("validation_blocked", "Recovery still has blocking validation issues; the previous draft was preserved.", False)
+                    else:
+                        draft = recovered
                 if failure is None and draft.validation.status not in {TacitVerifyStatus.PASSED, TacitVerifyStatus.REQUIRES_CLARIFICATION}:
                     failure = ("validation_blocked", "The draft has blocking validation issues", False)
             if failure:

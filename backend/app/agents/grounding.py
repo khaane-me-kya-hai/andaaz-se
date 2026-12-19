@@ -222,34 +222,35 @@ def ground_claims(
 def recover_independent_claims(
     draft: ModelDraft, refs: dict[str, EvidenceReference], records: list[SourceRecord],
 ) -> list[ExtractedClaim]:
-    """Quarantine whole linked groups. Never remove a link to make a claim pass."""
+    """Keep the maximal dependency-closed subset that passes the original grounder.
+
+    Links point from a claim to its prerequisites, not the other way around.
+    A broken quantity must not invalidate an independently supported ingredient
+    or action. Never delete links, edit text, or promote an incomplete draft.
+    """
     claims = {item.id: item for item in draft.claims}
     if len(claims) != len(draft.claims):
         return []
-    neighbors = {key: set() for key in claims}
-    for item in draft.claims:
-        for target in item.related_claim_ids:
-            if target in claims:
-                neighbors[item.id].add(target)
-                neighbors[target].add(item.id)
 
-    remaining = set(claims)
     accepted = set()
-    while remaining:
-        pending = [remaining.pop()]
-        group = set()
+    for item in draft.claims:
+        pending = [item.id]
+        closure = set()
         while pending:
             key = pending.pop()
-            group.add(key)
-            unseen = neighbors[key] & remaining
-            remaining.difference_update(unseen)
-            pending.extend(unseen)
-        subset = ModelDraft(claims=[item for item in draft.claims if item.id in group])
+            if key in closure:
+                continue
+            closure.add(key)
+            if key in claims:
+                pending.extend(claims[key].related_claim_ids)
+        if not closure <= claims.keys():
+            continue
+        subset = ModelDraft(claims=[claim for claim in draft.claims if claim.id in closure])
         try:
             ground_claims(subset, refs, records)
         except ValueError:
             continue
-        accepted.update(group)
+        accepted.update(closure)
     if not accepted or len(accepted) == len(claims):
         return []
     retained = ModelDraft(claims=[item for item in draft.claims if item.id in accepted])

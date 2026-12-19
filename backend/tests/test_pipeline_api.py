@@ -573,3 +573,106 @@ def test_openapi_describes_auth_typed_answers_and_optional_start_body():
     assert {"202", "401", "404", "409", "503"} <= set(start["responses"])
     assert not start["requestBody"].get("required")
     assert schema["components"]["schemas"]["AnswerRequest"]["properties"]["answer"]["discriminator"]["propertyName"] == "kind"
+
+
+@pytest.mark.parametrize("recovered", ["passed", "requires_clarification", "partial", "actionless"])
+def test_legacy_partial_job_recovers_only_extraction_and_keeps_revision_history(api, video_bytes, recovered):
+    from app.schemas import ProcessingJobStatus
+
+    source = api.upload(video_bytes)
+    api.require_quantity = False
+    start = f"/jobs/{source}/start"
+    original_extract = api.pipeline.extractor.extract
+
+    def partial(outcome, **kwargs):
+        result = original_extract(outcome, **kwargs)
+        return result.model_copy(update={"status": "partial", "issue": "Excluded unsupported claims"})
+
+    api.pipeline.extractor.extract = partial
+    assert api.request("POST", start).status_code == 202
+    owner = api.pipeline.owner("owner")
+    jobs = DynamoProcessingJobRepository(owner)
+    drafts = DynamoClarificationRepository(owner)
+    failed = jobs.get(source)
+    old = drafts.get_current_revision(source)
+    assert failed.job.status == ProcessingJobStatus.FAILED and old.extraction.status == "partial"
+    # Simulate the pre-fix stored job rather than only testing the new retry flag.
+    jobs.save(failed.job.model_copy(update={"retryable": False}), expected_version=failed.version)
+    assert api.job(source)["retryable"]
+    assert api.request("GET", "/jobs").json()[0]["retryable"]
+    assert api.request("POST", start).status_code == 409
+    assert api.request("POST", start, actor="outsider", json={"retry": True}).status_code == 404
+    version = jobs.get(source).version
+    evidence = jobs.get(source).outcome_artifact
+    before = (api.transcribe.calls, api.bedrock.calls)
+    api.pipeline = api.new_workflow()
+    api.require_quantity = recovered == "requires_clarification"
+    extract = api.pipeline.extractor.extract
+
+    def retry(outcome, **kwargs):
+        result = extract(outcome, **kwargs)
+        if recovered == "partial":
+            return result.model_copy(update={"status": "partial", "issue": "Still unsupported"})
+        if recovered == "actionless":
+            return result.model_copy(update={"claims": []})
+        return result
+
+    api.pipeline.extractor.extract = retry
+    response = api.request("POST", start, json={"retry": True})
+    assert response.status_code == 202, response.text
+    assert response.json()["stage"] == "extracting"
+    final = api.job(source)
+    assert final["attempt"] == 2 and not final["retryable"]
+    assert final["stages"].count("preprocessing") == 1
+    assert (api.transcribe.calls, api.bedrock.calls) == before
+    assert api.extraction_calls == 2
+    assert jobs.get(source).outcome_artifact == evidence and jobs.get(source).version > version
+    assert drafts.get_revision(source, old.id) == old
+    current = drafts.get_current_revision(source)
+    if recovered in {"partial", "actionless"}:
+        assert final["status"] == "failed"
+        assert current == old
+        assert api.request("POST", start, json={"retry": True}).status_code == 409
+        return
+    assert current.parent_id == old.id and not current.corrections
+    assert current.extraction.status == "draft"
+    assert final["status"] == ("completed" if recovered == "passed" else "awaiting_clarification")
+    if recovered == "requires_clarification":
+        assert drafts.pending_requests(source)
+        return
+    recipe = f"/recipes/{source}/revisions/{current.id}"
+    approval = api.request("POST", recipe + "/publication-approval", json={"title": "Onion"})
+    assert approval.status_code == 201 or approval.status_code == 200, approval.text
+    published = api.request("POST", recipe + "/publish", json={"approval_id": approval.json()["id"]})
+    assert published.status_code in {200, 201}, published.text
+    session = api.request("POST", "/cooking-sessions", json={
+        "session_id": str(uuid4()), "recipe_id": source, "revision_id": current.id,
+    })
+    assert session.status_code == 201, session.text
+
+
+def test_partial_retry_rejects_expert_work_and_requires_fresh_gemini_consent(api, video_bytes):
+    source = api.upload(video_bytes)
+    start = f"/jobs/{source}/start"
+    extract = api.pipeline.extractor.extract
+
+    def partial(outcome, **kwargs):
+        return extract(outcome, **kwargs).model_copy(update={"status": "partial", "issue": "Unsupported quote"})
+
+    api.pipeline.extractor.extract = partial
+    assert api.request("POST", start).status_code == 202
+    assert api.job(source)["retryable"]
+    # Consent is enforced even for an already processed recording.
+    api.pipeline.config = Settings(ai_provider="gemini", gemini_api_key="test-key")
+    assert api.request("POST", start, json={"retry": True}).status_code == 409
+    assert api.extraction_calls == 1
+    recipe = f"/recipes/{source}"
+    draft = api.request("GET", recipe + "/draft").json()
+    pending, = api.request("GET", recipe + "/clarifications").json()
+    path = recipe + "/revisions/" + draft["id"] + "/clarifications/" + pending["id"]
+    response = api.request("POST", path + "/answer",
+                           json={"answer": {"kind": "quantity", "text": "1 cup"}, "reason": "Family cook confirmed"})
+    assert response.status_code == 200, response.text
+    assert not api.job(source)["retryable"]
+    assert api.request("POST", start, json={"retry": True, "external_ai_consent": True}).status_code == 409
+    assert api.extraction_calls == 1

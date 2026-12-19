@@ -23,7 +23,7 @@ def list_jobs(
     owner = pipeline.owner(actor.id)
     drafts = DynamoClarificationRepository(owner)
     return [
-        JobSummary.from_stored(item, draft_available=drafts.get_metadata(item.job.id) is not None)
+        JobSummary.from_stored(pipeline.retry_view(item, owner), draft_available=drafts.get_metadata(item.job.id) is not None)
         for item in DynamoProcessingJobRepository(owner).list_jobs(limit=limit, after=after)
     ]
 
@@ -35,7 +35,7 @@ def get_job(job_id: ApiId, actor: Authenticated, pipeline: Pipeline):
     if item is None:
         raise KeyError("Job not found")
     draft = DynamoClarificationRepository(owner).get_metadata(job_id)
-    return JobDetail.from_stored(item, draft_available=draft is not None)
+    return JobDetail.from_stored(pipeline.retry_view(item, owner), draft_available=draft is not None)
 
 
 @router.get("/{job_id}/extraction", response_model=ExtractionOutcome)

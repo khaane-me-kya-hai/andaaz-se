@@ -1,19 +1,22 @@
 """Owner-scoped durable implementation of the clarification repository."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from pydantic import RootModel
 
-from app.agents.contracts import ExtractionOutcome
+from app.agents.contracts import ClaimDraft, ExtractionOutcome, ModelDraft
+from app.agents.grounding import collect_evidence, ground_claims
 from app.processing.clarification import (
     AppliedCorrection, ClarificationCase, ClarificationDraft, ClarificationLifecycle as Status,
     ConcurrentDraftUpdate, DraftRevision, UnknownAnswer,
 )
 from app.processing.clarification.corrections import plan_correction
-from app.processing.clarification.service import apply_claim_changes
-from app.processing.graph import CookGraphDocument
-from app.processing.verification import TacitVerifyResult, TacitVerifyStatus
-from app.schemas import ContractId, ContractModel
+from app.processing.clarification.service import _case_for, apply_claim_changes
+from app.processing.graph import CookGraphDocument, build_cookgraph
+from app.processing.graph.contracts import stable_id
+from app.processing.verification import TacitVerifyResult, TacitVerifyStatus, validate_cookgraph
+from app.schemas import ContractId, ContractModel, ProcessingJobStatus, ProcessingStage
+from .jobs import DynamoProcessingJobRepository, StoredProcessingJob
 
 from .artifacts import ArtifactReference, OwnerStorage, digest, json_bytes, token
 from .dynamodb import ABSENT, PersistenceConflict, PersistenceError
@@ -290,6 +293,73 @@ class DynamoClarificationRepository:
     def save(self, draft: ClarificationDraft, *, expected_version: int | None) -> None:
         self._save(draft, expected_version=expected_version)
 
+    @staticmethod
+    def can_recover_extraction(draft: ClarificationDraft | None) -> bool:
+        """Only untouched, unpublished failed extraction revisions are eligible."""
+        return bool(draft and draft.current_revision.extraction.status in {"partial", "invalid_output"}
+                    and not draft.current_revision.extraction.processing_failures
+                    and draft.current_revision.validation.status == TacitVerifyStatus.FAILED
+                    and not any(revision.corrections for revision in draft.revisions)
+                    and all(case.submission is None and case.review is None for case in draft.cases))
+
+    def recover_extraction(self, job: StoredProcessingJob) -> DraftRevision | None:
+        """Append a validated successor using the exact committed extraction of a running retry.
+
+        No public mutation accepts replacement claims. The job and draft CAS guards
+        prevent replacing expert work or publishing a stale recovery.
+        """
+        jobs = DynamoProcessingJobRepository(self.owner)
+        draft = self.load(job.job.id)
+        if not self.can_recover_extraction(draft):
+            raise PersistenceConflict("The failed draft was reviewed or is not recoverable")
+        if (jobs.get(job.job.id) != job or job.job.status != ProcessingJobStatus.RUNNING
+                or job.job.stage != ProcessingStage.VALIDATING or job.job.attempt < 2 or job.evidence_job is None
+                or job.evidence_job.status != ProcessingJobStatus.COMPLETED):
+            raise PersistenceConflict("Recovery requires the current running extraction retry")
+        extraction = jobs.get_extraction(job.job.id)
+        outcome = jobs.get_outcome(job.job.id)
+        if (extraction is None or extraction.status != "draft" or extraction.processing_failures
+                or outcome is None or outcome.failures):
+            raise PersistenceConflict("Recovery requires complete saved evidence and a grounded draft")
+        parent = draft.current_revision
+        # A retry may re-extract claims, never replace the underlying recording evidence.
+        if any(getattr(parent.extraction, field) != getattr(extraction, field) for field in
+               ("job_id", "source_video_id", "evidence", "aligned_events", "unresolved_candidates", "processing_failures")):
+            raise PersistenceConflict("Recovery must use the same authoritative evidence")
+        refs, records = collect_evidence(outcome)
+        try:
+            grounded = ground_claims(ModelDraft(claims=[
+                ClaimDraft.model_validate(item.model_dump(include=set(ClaimDraft.model_fields)))
+                for item in extraction.claims
+            ]), refs, records)
+        except ValueError as exc:
+            raise PersistenceConflict("Recovery claims no longer match the saved evidence") from exc
+        if grounded != extraction.claims or {ref.id: ref for ref in extraction.evidence} != refs:
+            raise PersistenceConflict("Recovery claims or citations differ from the saved evidence")
+        graph = build_cookgraph(extraction)
+        validation = validate_cookgraph(graph)
+        if validation.status not in {TacitVerifyStatus.PASSED, TacitVerifyStatus.REQUIRES_CLARIFICATION}:
+            return None
+        now = datetime.now(timezone.utc)
+        revision = DraftRevision(
+            id=stable_id("extraction-recovery-v1", [draft.id, parent.id, graph.document.id, job.version]),
+            parent_id=parent.id, created_at=now, extraction=extraction, graph=graph.document, validation=validation,
+        )
+        for case in draft.cases:
+            if case.status == Status.PENDING:
+                case.status = Status.SUPERSEDED
+                case.superseded_at = now
+                case.superseded_by = revision.id
+                case.superseded_reason = "Replaced by a revalidated extraction of the same evidence"
+        draft.revisions.append(revision)
+        draft.current_revision_id = revision.id
+        draft.cases.extend(_case_for(revision, request) for request in validation.clarification_requests)
+        draft.version += 1
+        guard = self.owner.table.check(self.owner.pk, jobs._head(job.job.id),
+                                       "write_version = :version", {":version": job.version})
+        self._save(draft, expected_version=draft.version - 1, guard=guard, extraction_recovery=True)
+        return revision
+
     def append_relay(self, draft, case, publication, version):
         """Only this entry point can append a submitted proposal, guarded by live consent."""
         if (draft.id != publication.draft_id or draft.current_revision_id != publication.revision_id
@@ -304,7 +374,7 @@ class DynamoClarificationRepository:
         draft.version += 1
         self._save(draft, expected_version=draft.version - 1, relay_case=case, guard=guard)
 
-    def _save(self, draft, *, expected_version, relay_case=None, guard=None):
+    def _save(self, draft, *, expected_version, relay_case=None, guard=None, extraction_recovery=False):
         if draft.version != (expected_version or 0) + 1 or not draft.revisions:
             raise ConcurrentDraftUpdate("The submitted draft version is invalid")
         ordered = draft.revisions
@@ -339,7 +409,11 @@ class DynamoClarificationRepository:
 
         index = _case_index(draft.cases)
         self._check_cases(draft, head["case_index"] if head else {}, index, relay_case)
-        self._check_corrections(draft, head)
+        if extraction_recovery:
+            if not head or len(new) != 1 or new[0].corrections or guard is None:
+                raise PersistenceConflict("Invalid extraction recovery transition")
+        else:
+            self._check_corrections(draft, head)
         self.owner.check_evidence(source_id, source_key, *draft.cases, *new)
         item = {
             "PK": self.owner.pk, "SK": self.head_key(draft.id), "draft_id": draft.id, "owner_id": self.owner.owner_id,
