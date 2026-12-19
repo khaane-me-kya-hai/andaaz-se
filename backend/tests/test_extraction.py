@@ -453,7 +453,7 @@ def test_real_strands_gemini_structured_tool_finish(source, monkeypatch):
         yield {"contentBlockStart": {"contentBlockIndex": 0, "start": {
             "toolUse": {"name": "ModelDraft", "toolUseId": "draft-1"}}}}
         yield {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {
-            "toolUse": {"input": json.dumps({"claims": [_cumin()]})}}}}
+            "toolUse": {"input": json.dumps({"claims": [claim("cumin", "ingredient", "cumin", ["record:1"])]})}}}}
         yield {"contentBlockStop": {"contentBlockIndex": 0}}
         yield {"messageStop": {"stopReason": "tool_use"}}
         yield {"metadata": {"usage": {"inputTokens": 10, "outputTokens": 20, "totalTokens": 30},
@@ -537,7 +537,8 @@ def test_gemini_quarantines_entire_unsupported_group_before_graph(source):
         claim("dependent", "action", "Add", ["s2-0"], related=["salt"]),
     ]
     factory = FakeAgentFactory({"claims": claims}, {"claims": [_cumin()]})
-    service = ExtractionService(agent_factory=factory, aws_config=Settings(ai_provider="gemini", gemini_api_key="test"))
+    service = ExtractionService(agent_factory=factory, config=ExtractionConfig(max_recovery_attempts=0),
+                                aws_config=Settings(ai_provider="gemini", gemini_api_key="test"))
     result = service.extract(source, external_ai_consent=True)
     assert result.status == "partial" and result.attempts == 1
     assert "unsupported_quote_or_basis" in result.issue and "Excluded 3" in result.issue
@@ -569,3 +570,106 @@ def test_gemini_restores_only_cited_literal_spelling(source):
     ).extract(source, external_ai_consent=True)
     assert result.status == "draft" and result.claims[0].source_text == "soft onion"
     assert result.claims[0].evidence_ids == ["frame-v2"]
+
+
+def test_gemini_source_selectors_resolve_real_word_and_frame_ids(source):
+    claims = [
+        claim("cumin", "ingredient", "cumin", ["record:1"]),
+        claim("amount", "quantity", "2 tsp", ["record:1"], related=["cumin"]),
+        claim("add", "action", "Add", ["record:1"], related=["cumin"]),
+        claim("onion", "ingredient", "onion", ["record:5"], basis="observed"),
+        claim("soft", "ingredient_state", "soft onion", ["record:6"], basis="observed", related=["onion"]),
+    ]
+    factory = FakeAgentFactory({"claims": claims})
+    result = ExtractionService(
+        agent_factory=factory, aws_config=Settings(ai_provider="gemini", gemini_api_key="test")
+    ).extract(source, external_ai_consent=True)
+    assert result.status == "draft", result.issue
+    grounded = {c.id: c for c in result.claims}
+    assert grounded["cumin"].evidence_ids == ["s1-3"]
+    assert grounded["amount"].evidence_ids == ["s1-1", "s1-2"]
+    assert grounded["amount"].quantity.amount == 2
+    assert grounded["onion"].evidence_ids == ["frame-v1"]
+    record = factory.calls[0][0]["source_data"]["records"][0]
+    assert record["id"] == "record:1" and "evidence" not in record
+    assert "supporting frames" not in factory.system_prompts[0]
+
+
+@pytest.mark.parametrize("text,quote,basis,selector", [
+    ("आटा डालें और मिलाएँ", "आटा", "observed", "record:1"),
+    ("आटा डालें और मिलाएँ", "flour", "stated", "record:1"),
+    ("आटा डालें और मिलाएँ", "आट", "stated", "record:1"),
+    ("आटा डालें और आटा मिलाएँ", "आटा", "stated", "record:1"),
+    ("आटा डालें और मिलाएँ", "आटा", "stated", "record:99"),
+])
+def test_gemini_source_selectors_never_invent_or_guess_evidence(source, text, quote, basis, selector):
+    source.transcription.speech_events[0] = _speech("s1", text, 1)
+    factory = FakeAgentFactory({"claims": [claim("x", "ingredient", quote, [selector], basis=basis)]})
+    result = ExtractionService(
+        agent_factory=factory, config=ExtractionConfig(max_recovery_attempts=0),
+        aws_config=Settings(ai_provider="gemini", gemini_api_key="test")
+    ).extract(source, external_ai_consent=True)
+    assert result.status == "invalid_output" and not result.claims
+
+
+def test_gemini_source_selectors_keep_original_multilingual_word_spans(source):
+    source.transcription.speech_events[0] = _speech("s1", "अब थोड़ा सा आटा डालें।", 1)
+    factory = FakeAgentFactory({"claims": [
+        claim("flour", "ingredient", "आटा", ["record:1"]),
+        claim("amount", "quantity", "थोड़ा सा", ["record:1"], related=["flour"], basis="unresolved"),
+        claim("action", "action", "आटा डालें", ["record:1"], related=["flour"]),
+    ]})
+    result = ExtractionService(
+        agent_factory=factory, aws_config=Settings(ai_provider="gemini", gemini_api_key="test")
+    ).extract(source, external_ai_consent=True)
+    assert result.status == "draft", result.issue
+    assert result.claims[1].evidence_ids == ["s1-1", "s1-2"]
+    assert result.claims[1].quantity.amount is None
+    assert result.claims[2].evidence_ids == ["s1-3", "s1-4"]
+
+
+@pytest.mark.parametrize("repaired", [True, False])
+def test_gemini_one_bounded_recovery_keeps_previous_partial_if_needed(source, repaired):
+    good = claim("cumin", "ingredient", "cumin", ["record:1"])
+    bad = claim("salt", "ingredient", "invented", ["record:2"])
+    second = {"claims": [good, claim("salt", "ingredient", "salt", ["record:2"])]} if repaired else RuntimeError("provider stopped")
+    factory = FakeAgentFactory({"claims": [good, bad]}, second)
+    result = ExtractionService(
+        agent_factory=factory, config=ExtractionConfig(max_recovery_attempts=1),
+        aws_config=Settings(ai_provider="gemini", gemini_api_key="test")
+    ).extract(source, external_ai_consent=True)
+    assert result.attempts == 2
+    assert result.status == ("draft" if repaired else "partial")
+    assert len(result.claims) == (2 if repaired else 1)
+    assert factory.calls[1][0]["validation_failure"] == "unsupported_record_quote_or_basis"
+
+
+def test_replay_retry_incomplete_preserves_existing_partial_and_reuses_new_result(source, monkeypatch, tmp_path):
+    import runpy
+    import sys
+    from hashlib import sha256
+    from pathlib import Path
+
+    main = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/extraction_replay.py"))["main"]
+    model = "test-gemini"
+    source.vision = source.vision.model_copy(update={"model_provider": "gemini", "model_id": model})
+    path = tmp_path / "processing-outcome.json"
+    path.write_text(source.model_dump_json(), encoding="utf-8")
+    monkeypatch.setenv("AI_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_MODEL", model)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    factory = FakeAgentFactory({"claims": [_cumin(), claim("bad", "ingredient", "fake", ["missing"])]},
+                               {"claims": [claim("cumin", "ingredient", "cumin", ["record:1"])]})
+    monkeypatch.setattr(ExtractionService, "_new_agent", lambda self, prompt: factory(prompt))
+    argv = ["replay", "--input", str(path), "--allow-external-ai", "--confirm-free-tier"]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert main() == 1
+    folder = tmp_path / ("replay-" + sha256(path.read_bytes()).hexdigest()[:16])
+    previous = (folder / "extraction.json").read_bytes()
+    monkeypatch.setattr(sys, "argv", argv + ["--retry-incomplete"])
+    main()
+    main()
+    assert len(factory.calls) == 2
+    assert (folder / "extraction.json").read_bytes() == previous
+    newer = folder.with_name(folder.name + "-source-selectors")
+    assert (newer / "extraction.json").exists() and (newer / "validation.json").exists()

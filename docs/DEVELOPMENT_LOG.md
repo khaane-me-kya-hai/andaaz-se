@@ -336,3 +336,13 @@ Gemini extraction restores unique literal casing and whitespace from cited recor
 Use the original processing-outcome.json with scripts/extraction_replay.py. A previously failed replay gets a single separate -grounding-v2 directory. Successful saved drafts continue to take precedence. Offline preflight requires no switches. After checking quota and consent use --allow-external-ai --confirm-free-tier once. No media processing is repeated.
 
 Regression coverage includes a mixed grounded and unsupported graph, unchanged evidence and cache behavior, source casing, sanitized provider errors and preservation of old locks. No live AI or AWS calls during development.
+
+## Source-record citations for Gemini extraction
+
+The live retry retained ten claims from thirteen, generated a 239-node CookGraph, and failed TacitVerify on an incomplete extraction and a missing unit. The generic provider failure was not reproduced in that run. The excluded original model claims were not available for individual diagnosis.
+
+Gemini now receives short request-local source-record selectors, record text and modality. It selects one record and a unique literal quotation. The server resolves that quotation to original contiguous word references or the observation's supporting frames. The existing grounding and quantity rules still run on the resolved draft. No global quote search or translation, no changes to Bedrock, CookGraph, TacitVerify, publication or CookSync. Repeated ambiguous phrases, wrong modality, invented selectors and unsupported quotes still fail. Legacy exact reference IDs must also pass existing grounding.
+
+A configured validation recovery attempt receives a sanitized failure category and can produce a complete corrected draft. If recovery fails, the best grounded subset stays partial, with no complete-draft cache entry or publication eligibility. The replay script supports --retry-incomplete to use the new source-selectors directory without deleting a previous partial or failure. --recover-once permits one additional call only on invalid output; existing saved complete results are reused. Neither command reruns any media service.
+
+Local regression coverage includes real Strands structured tool completion with mocked stream, source-selector resolution, Hindi word spans, rejected ambiguous or unsupported citations, bounded recovery, and preserved prior results. No live inference or AWS calls were made.

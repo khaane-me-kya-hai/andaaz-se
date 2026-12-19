@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 from decimal import Decimal
+import unicodedata
 
 from app.processing.orchestration import ProcessingOutcome
 from app.schemas import EvidenceReference, Quantity
@@ -277,3 +278,93 @@ def restore_source_spelling(draft: ModelDraft, records: list[SourceRecord]) -> M
                 claim = claim.model_copy(update={"source_text": literal})
         restored.append(claim)
     return ModelDraft(claims=restored)
+
+
+def record_selectors(records: list[SourceRecord], refs: dict[str, EvidenceReference]) -> dict[str, SourceRecord]:
+    """Request-local handles. Never collide with authoritative evidence IDs."""
+    selected = {}
+    for index, record in enumerate(records):
+        if record.include_in_prompt:
+            key = f"record:{index + 1}"
+            while key in refs:
+                key += "_"
+            selected[key] = record
+    return selected
+
+
+def resolve_record_citations(
+    draft: ModelDraft, selectors: dict[str, SourceRecord],
+) -> ModelDraft:
+    """Resolve literal source selections to real evidence IDs, with no global quote search.
+
+    Unsupported selections remain invalid and are handled by the existing grounding
+    and partial-draft path. The original draft and source records are never edited.
+    """
+    converted = []
+    for claim in draft.claims:
+        keys = claim.evidence_ids
+        if not any(key in selectors for key in keys):
+            converted.append(claim)
+            continue
+        if len(keys) != 1 or keys[0] not in selectors:
+            converted.append(claim)
+            continue
+        record = selectors[keys[0]]
+        if (claim.basis == "stated" and record.kind != "speech") or (
+            claim.basis == "observed" and (record.kind != "visual" or record.uncertain)
+        ):
+            converted.append(claim)
+            continue
+        words = claim.source_text.split()
+        if not words:
+            converted.append(claim)
+            continue
+        # A selected record bounds the search. Recover literal spelling only;
+        # numbers, words and scripts cannot be substituted or translated.
+        flags = 0 if claim.kind == "quantity" or any(c.isdigit() for c in claim.source_text) else re.I
+        pattern = re.compile(r"(?<!\w)" + r"\s+".join(map(re.escape, words)) + r"(?!\w)", flags)
+        matches = [
+            match for match in pattern.finditer(record.text)
+            if not (match.end() < len(record.text)
+                    and unicodedata.category(record.text[match.end()]).startswith("M"))
+        ]
+        # A repeated quote has ambiguous timing. Keep it unresolved rather than
+        # choosing an arbitrary occurrence (the model may use precise legacy IDs).
+        if len(matches) != 1:
+            converted.append(claim)
+            continue
+        literal = matches[0].group()
+        if len(literal) > 600 or " ".join(literal.split()).casefold() != " ".join(words).casefold():
+            converted.append(claim)
+            continue
+        quote = re.compile(rf"(?<!\w){re.escape(literal)}(?!\w)")
+        if record.kind == "visual" or not any(ref.excerpt for ref in record.evidence):
+            ids = [ref.id for ref in record.evidence]
+        else:
+            # Keep only the shortest contiguous evidence span supporting the
+            # literal. No search beyond the chosen speech record.
+            spans = []
+            for start in range(len(record.evidence)):
+                excerpts = []
+                for end in range(start, min(start + 24, len(record.evidence))):
+                    ref = record.evidence[end]
+                    if not ref.excerpt:
+                        break
+                    excerpts.append(ref.excerpt)
+                    joined = " ".join(excerpts)
+                    if quote.search(joined):
+                        spans.append([item.id for item in record.evidence[start:end + 1]])
+                        break
+                    if len(joined) > len(literal) + 600:
+                        break
+            if not spans:
+                converted.append(claim)
+                continue
+            ids = min(spans, key=len)
+        if len(ids) > 24 or not record.supports(quote, set(ids)):
+            converted.append(claim)
+            continue
+        converted.append(ClaimDraft.model_validate({
+            **claim.model_dump(), "source_text": literal, "evidence_ids": ids,
+        }))
+    return ModelDraft(claims=converted)

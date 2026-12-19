@@ -19,7 +19,13 @@ def main():
     parser.add_argument("--input", required=True, type=Path)
     parser.add_argument("--allow-external-ai", action="store_true")
     parser.add_argument("--confirm-free-tier", action="store_true")
+    parser.add_argument("--retry-incomplete", action="store_true",
+                        help="Use the source-selector version after an earlier incomplete run.")
+    parser.add_argument("--recover-once", action="store_true",
+                        help="Allow one extra extraction call only when the first draft fails validation.")
     args = parser.parse_args()
+    if args.recover_once and not args.allow_external_ai:
+        parser.error("Recovery requires external extraction consent.")
     if args.allow_external_ai != args.confirm_free_tier:
         parser.error("Both switches are required for external extraction.")
     data = args.input.read_bytes()
@@ -36,6 +42,15 @@ def main():
     if (folder / "failure.json").is_file() and not (folder / "extraction.json").exists():
         folder = folder.with_name(folder.name + "-grounding-v2")
     saved = folder / "extraction.json"
+    if args.retry_incomplete:
+        previous = ExtractionOutcome.model_validate_json(saved.read_bytes()) if saved.exists() else None
+        if previous is not None and previous.status != "partial":
+            print("Existing complete extraction will be reused.")
+        elif previous is not None or (folder / "failure.json").is_file():
+            folder = folder.with_name(folder.name + "-source-selectors")
+            saved = folder / "extraction.json"
+        elif (folder / "attempt.lock").exists():
+            parser.error("A previous attempt is interrupted; inspect its folder first.")
     print("Video:", outcome.job.source_video_id, "Evidence:", len(refs),
           "Groups:", len(outcome.alignment.aligned_events), "Unresolved:", len(outcome.unresolved))
     print("Model:", model, "Output:", folder)
@@ -54,9 +69,9 @@ def main():
             parser.error("Check Gemini provider, model and key.")
         folder.mkdir(exist_ok=True)
         settings = Settings(ai_provider="gemini", gemini_model=model, gemini_api_key=os.environ["GEMINI_API_KEY"])
-        service = ExtractionService(aws_config=settings, config=ExtractionConfig(max_recovery_attempts=0))
+        service = ExtractionService(aws_config=settings, config=ExtractionConfig(max_recovery_attempts=int(args.recover_once)))
         with (folder / "attempt.lock").open("x") as lock:
-            lock.write("One live attempt started. Inspect results before intentionally retrying.")
+            lock.write("Bounded live replay started. Inspect results before intentionally retrying.")
         result = service.extract(outcome, external_ai_consent=True)
         print("Attempts:", result.attempts, "Status:", result.status)
         if result.status not in {"draft", "partial"} or not result.claims:
