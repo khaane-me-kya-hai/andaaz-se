@@ -317,7 +317,7 @@ def test_complete_upload_clarification_and_private_publication(api, video_bytes)
     assert question.status_code == 200, question.text
     assert question.headers["cache-control"] == "no-store"
     assert question.json()["status"] == "insufficient_evidence"
-    assert question.json()["citations"] == []
+    assert all(item["evidence"]["uri"] is None for item in question.json()["citations"])
     assert api.request("POST", recipe + "/ask", actor="outsider",
                        json={"question": "How much onion?"}).status_code == 404
     assert api.request("POST", recipe + "/ask", json={

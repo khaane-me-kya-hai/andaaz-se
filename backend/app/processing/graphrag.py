@@ -152,6 +152,19 @@ def answer_question(
             "session": {"action"},
         }.get(intent)
         ranked = _rank(question, claims, kinds)
+        if intent == "quantity":
+            # Resolve named ingredients through the canonical has_quantity graph edges.
+            ingredient_matches = _rank(question, claims, {"ingredient"})
+            if len(ingredient_matches) == 1:
+                ingredient_node = "claim:" + ingredient_matches[0].id
+                quantity_ids = {
+                    edge.target.removeprefix("claim:")
+                    for edge in document.edges
+                    if edge.source == ingredient_node and edge.relation == "has_quantity"
+                }
+                linked_quantities = [item for item in claims if item.id in quantity_ids and item.kind == "quantity"]
+                if linked_quantities:
+                    ranked = linked_quantities
         if not ranked:
             answer = "I couldn't confirm that from the published recipe evidence. This does not establish that the ingredient or detail was absent."
         else:
