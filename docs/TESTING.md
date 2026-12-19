@@ -175,3 +175,5 @@ The CookSync tests mock camera inference and exercise deterministic assessment o
 ## Contextual GraphRAG quality coverage
 
 backend/tests/test_graphrag_quality.py evaluates 120 offline question cases across five independent synthetic CookGraph fixtures. It checks localized supported answers, graph citations, abstention for unsupported details, compound-ingredient handling, scaling, follow-up claim binding, and read-only session behavior. Benchmark fixtures contain no real user recipes or video. The hosted CI workflow runs the backend suite and a dedicated GraphRAG browser journey through the existing fake AWS integration environment. No live AWS or inference provider is called.
+
+Hosted CI run #50 passed for commit b187f5fa8554f60a43e2ebdd3e37a556f819b63d. It reported 469 backend tests passing, frontend tests passing, TypeScript checking and production build succeeding, and all three browser regression scenarios passing.

@@ -199,9 +199,9 @@ Prompt 20R synthetic evaluation result: the deterministic intent suite passed 32
 
 The canonical question route now uses Unicode-aware normalization, selected multilingual aliases, compound-ingredient safeguards, graph-backed intent handlers, and claim-level evidence citations. Quantity answers reuse Translator output and confirmed utensil calibration with bounded scale values. Session queries resolve the exact pinned publication/revision/graph and read progress without mutation. A related claim can be supplied for one follow-up when it belongs to that graph. Question text is not persisted.
 
-The offline answer benchmark contains 120 cases across five synthetic CookGraph fixtures, with supported answers, citations, abstentions, and language categories. Hosted CI is the verification authority for this remote-only change. Results and final branch SHA are recorded in the development log after CI completes. This synthetic benchmark does not establish performance on real recipes, noisy transcripts, or live video.
+The offline answer benchmark contains 120 cases across five synthetic CookGraph fixtures, with supported answers, citations, abstentions, and language categories. Hosted CI run #50 passed on commit b187f5fa8554f60a43e2ebdd3e37a556f819b63d. It verified 469 backend tests, frontend tests, TypeScript checking, production build, and all three browser scenarios. The dedicated browser journey covered GraphRAG citation rendering and source-video seeking. This synthetic benchmark does not establish performance on real recipes, noisy transcripts, or live video.
 
-**Readiness.** Deterministic graph-grounded answers are implemented for the supported intents and validated by hosted CI when the current run passes. Optional language-model synthesis remains disabled. No paid inference, live AWS calls, deployment, or external question transmission is part of this change. Broader language alias coverage and real-world recipe evaluation remain future work.
+**Readiness.** Deterministic graph-grounded answers are implemented for the supported intents and validated by hosted CI run #50. Optional language-model synthesis remains disabled. No paid inference, live AWS calls, deployment, or external question transmission is part of this change. Broader language alias coverage and real-world recipe evaluation remain future work.
 
 ### Prompt 21 handoff
 
