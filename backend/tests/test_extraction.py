@@ -437,5 +437,6 @@ def test_strands_model_provider_is_explicit_and_keeps_bedrock_default():
     )
     assert gemini.config["model_id"] == "gemini-3.5-flash-lite"
     assert gemini.client_args["http_options"]["timeout"] == 60_000
+    assert gemini.client_args["http_options"]["retry_options"] == {"attempts": 1}
     with pytest.raises(Exception, match="API key"):
         create_strands_model(Settings(ai_provider="gemini"), 256)

@@ -1,0 +1,108 @@
+name: Bounded Amazon Transcribe smoke test
+
+on:
+  workflow_dispatch:
+    inputs:
+      s3_key:
+        description: Existing private original video key under videos/ (must be no longer than 60 seconds)
+        type: string
+        required: true
+      video_id:
+        description: Opaque smoke-test ID used to scope deterministic artifacts
+        type: string
+        required: true
+      approve_aws_and_paid_transcription:
+        description: I authorize access to this video and one billable Amazon Transcribe test, after reviewing cost and consent
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: transcribe-smoke-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: github.ref == 'refs/heads/vineet'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Require explicit AWS and paid-job approval
+        env:
+          APPROVED: ${{ inputs.approve_aws_and_paid_transcription }}
+          SOURCE_KEY: ${{ inputs.s3_key }}
+          SMOKE_ID: ${{ inputs.video_id }}
+          ROLE_ARN: ${{ vars.AWS_TRANSCRIBE_SMOKE_ROLE_ARN }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$REPOSITORY" == "khaane-me-kya-hai/andaaz-se" ]] || { echo "This smoke workflow is restricted to the team repository."; exit 1; }
+          [[ "$APPROVED" == "true" ]] || { echo "AWS and billable Transcribe operation was not authorized."; exit 1; }
+          [[ "$SOURCE_KEY" =~ ^videos/[A-Za-z0-9._/-]+$ && "$SOURCE_KEY" != *..* ]] || { echo "Source key must be a safe videos/ object key."; exit 1; }
+          [[ "$SMOKE_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "Smoke ID must contain 1-64 letters, digits, underscores or hyphens."; exit 1; }
+          [[ "$ROLE_ARN" =~ ^arn:aws:iam::[0-9]{12}:role/.+$ ]] || { echo "Set repository variable AWS_TRANSCRIBE_SMOKE_ROLE_ARN."; exit 1; }
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install FFmpeg and FFprobe
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ffmpeg
+          ffmpeg -version
+          ffprobe -version
+
+      - name: Install backend dependencies
+        run: python -m pip install -e ./backend
+
+      - name: Assume the branch-scoped AWS role
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_TRANSCRIBE_SMOKE_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
+          role-session-name: AndaazSeTranscribeSmoke
+          mask-aws-account-id: true
+
+      - name: Download, validate, and transcribe one existing video
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
+          AWS_S3_BUCKET: ${{ vars.AWS_S3_BUCKET || 'andaaz-se-hackathon-first-s3-bucket' }}
+          AWS_EC2_METADATA_DISABLED: "true"
+          SOURCE_KEY: ${{ inputs.s3_key }}
+          SMOKE_ID: ${{ inputs.video_id }}
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/transcribe-report.json"
+          # The report contains transcript text. Keep it on the ephemeral runner and never print or upload it.
+          if python scripts/transcribe_smoke.py --s3-key "$SOURCE_KEY" --video-id "$SMOKE_ID" --allow-aws --allow-paid-transcription --output-dir "$RUNNER_TEMP/media" --report "$report" >/dev/null; then
+            python - "$report" <<'PY'
+          import json, sys
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          print("Transcribe smoke succeeded; transcript content was kept off the workflow log.")
+          print(f"Status={report.get('status')} Region={report.get('aws_region')} VideoSeconds={report.get('video_metadata', {}).get('duration_seconds')} AudioSeconds={report.get('audio', {}).get('duration_seconds')}")
+          PY
+          else
+            python - "$report" <<'PY'
+          import json, sys
+          try:
+              report = json.load(open(sys.argv[1], encoding="utf-8"))
+              error = report.get("error") or "unknown"
+              category = error.split(":", 1)[0][:80]
+              print(f"Transcribe smoke failed. Status={report.get('status')} ErrorCategory={category}")
+          except Exception:
+              print("Transcribe smoke failed. Detailed output was suppressed to protect media and credentials.")
+          PY
+            exit 1
+          fi
+          rm -f "$report"

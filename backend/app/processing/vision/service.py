@@ -184,7 +184,11 @@ class VisionService:
                 raise VisionConfigurationError("Install the optional Gemini provider dependencies") from exc
             self._gemini_client_instance = genai.Client(
                 api_key=self.config.gemini_api_key.get_secret_value(),
-                http_options={"timeout": int(self.timeout_seconds * 1000)},
+                http_options={
+                    "timeout": int(self.timeout_seconds * 1000),
+                    # Keep SDK retries aligned with the service's explicit retry budget.
+                    "retry_options": {"attempts": 1},
+                },
             )
         return self._gemini_client_instance
 

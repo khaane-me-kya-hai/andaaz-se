@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import re
 import struct
 import tempfile
 import zlib
@@ -12,6 +13,19 @@ import zlib
 from app.core.config import Settings
 from app.processing.sampling import SampledFrame, SamplingResult, SamplingStatistics
 from app.processing.vision import VisionService
+
+
+def _safe_error_code(exc: Exception) -> str:
+    """Return only a stable error category, never provider text or request data."""
+    name = type(exc).__name__
+    status = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if re.search(r"quota|resourceexhausted|ratelimit", name, re.IGNORECASE) or status == 429:
+        return "quota_exhausted"
+    if re.search(r"credential|unauthori[sz]ed|permission|authenticat|unauthenticated", name, re.IGNORECASE) or status in {401, 403}:
+        return "authentication_or_permission_error"
+    if re.search(r"timeout", name, re.IGNORECASE):
+        return "timeout"
+    return "provider_request_failed"
 
 
 def _chunk(kind: bytes, data: bytes) -> bytes:
@@ -49,41 +63,47 @@ def main() -> int:
     if not os.getenv("GEMINI_API_KEY"):
         parser.error("GEMINI_API_KEY is required")
 
-    with tempfile.TemporaryDirectory(prefix="andaaz-gemini-smoke-") as directory:
-        image_path = Path(directory) / "synthetic.png"
-        image_path.write_bytes(_synthetic_png())
-        frame = SampledFrame(
-            source_video_id="synthetic-smoke", requested_seconds=0.0, actual_seconds=0.0,
-            frame_path=str(image_path), frame_id="synthetic-frame", importance_score=0.0,
-            selection_reason="beginning",
-        )
-        sampling = SamplingResult(
-            source_video_id="synthetic-smoke", frames=[frame],
-            statistics=SamplingStatistics(
-                duration_seconds=1.0, requested_interval_seconds=1.0, effective_interval_seconds=1.0,
-                candidate_count=1, selected_count=1, frame_budget=1, baseline_count=1,
-                scene_transition_count=0, near_duplicate_suppressed_count=0, mean_importance_score=0,
-                cache_hit=False, analysis_window_start_seconds=0.0, analysis_window_end_seconds=1.0,
-            ),
-        )
-        config = Settings(
-            ai_provider="gemini", gemini_api_key=os.environ["GEMINI_API_KEY"],
-            gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
-            aws_bedrock_max_frames=1, aws_bedrock_batch_size=1, aws_bedrock_max_requests=1,
-            aws_bedrock_max_retries=0, aws_bedrock_max_output_tokens=128,
-        )
-        service = VisionService(
-            config=config, external_ai_consent=True, max_frames=1, batch_size=1,
-            max_requests=1, max_retries=0, max_output_tokens=128,
-            cache_dir=Path(directory) / "cache",
-        )
-        result = service.analyze_sampling_result(sampling)
-        print(
-            f"Provider={result.model_provider} model={result.model_id} "
-            f"requests={result.request_count} frames={result.frames_analyzed} "
-            f"observations={len(result.observations)}"
-        )
-    return 0
+    try:
+        with tempfile.TemporaryDirectory(prefix="andaaz-gemini-smoke-") as directory:
+            image_path = Path(directory) / "synthetic.png"
+            image_path.write_bytes(_synthetic_png())
+            frame = SampledFrame(
+                source_video_id="synthetic-smoke", requested_seconds=0.0, actual_seconds=0.0,
+                frame_path=str(image_path), frame_id="synthetic-frame", importance_score=0.0,
+                selection_reason="beginning",
+            )
+            sampling = SamplingResult(
+                source_video_id="synthetic-smoke", frames=[frame],
+                statistics=SamplingStatistics(
+                    duration_seconds=1.0, requested_interval_seconds=1.0, effective_interval_seconds=1.0,
+                    candidate_count=1, selected_count=1, frame_budget=1, baseline_count=1,
+                    scene_transition_count=0, near_duplicate_suppressed_count=0, mean_importance_score=0,
+                    cache_hit=False, analysis_window_start_seconds=0.0, analysis_window_end_seconds=1.0,
+                ),
+            )
+            config = Settings(
+                ai_provider="gemini", gemini_api_key=os.environ["GEMINI_API_KEY"],
+                gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+                aws_bedrock_max_frames=1, aws_bedrock_batch_size=1, aws_bedrock_max_requests=1,
+                aws_bedrock_max_retries=0, aws_bedrock_max_output_tokens=128,
+            )
+            service = VisionService(
+                config=config, external_ai_consent=True, max_frames=1, batch_size=1,
+                max_requests=1, max_retries=0, max_output_tokens=128,
+                cache_dir=Path(directory) / "cache",
+            )
+            result = service.analyze_sampling_result(sampling)
+            if result.request_count != 1 or result.frames_analyzed != 1:
+                print("Gemini smoke failed: provider did not complete exactly one frame request.")
+                return 1
+            print(
+                f"Gemini smoke succeeded. Provider={result.model_provider} model={result.model_id} "
+                f"requests=1 frames=1 observations={len(result.observations)}"
+            )
+        return 0
+    except Exception as exc:  # Never print SDK exception text, which may contain sensitive details.
+        print(f"Gemini smoke failed. Error category={_safe_error_code(exc)}")
+        return 1
 
 
 if __name__ == "__main__":

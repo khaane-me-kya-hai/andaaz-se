@@ -1,6 +1,6 @@
 # AWS setup
 
-See [durable persistence and private publication](PERSISTENCE.md) for the configured DynamoDB table, private artifact layout, and repository permissions. guide
+See [durable persistence and private publication](PERSISTENCE.md) for the configured DynamoDB table, private artifact layout, and repository permissions.
 
 AWS calls are optional for local tests. This repository does not create buckets, IAM policies, roles, budgets, or other AWS resources. The commands below never ask for AWS access keys. Configure IAM Identity Center (SSO) access with an administrator if the `andaaz-se` profile is not already available.
 
@@ -15,15 +15,15 @@ AWS calls are optional for local tests. This repository does not create buckets,
 [
   {
     "AllowedOrigins": ["http://localhost:3000"],
-    "AllowedMethods": ["POST", "GET"],
+    "AllowedMethods": ["POST", "GET", "HEAD"],
     "AllowedHeaders": ["*"],
-    "ExposeHeaders": ["ETag"],
+    "ExposeHeaders": ["ETag", "Accept-Ranges", "Content-Range", "Content-Length"],
     "MaxAgeSeconds": 3000
   }
 ]
 ```
 
-5. Do not make the bucket public. The API returns short-lived signed requests and the Transcribe output is stored under `transcriptions/`. Current media URL APIs are deliberately restricted to local loopback development until public authentication/ownership is implemented.
+5. Do not make the bucket public. The authenticated API returns short-lived signed requests and Transcribe output is stored under `transcriptions/`. Allow only the actual app origin and the methods/headers the browser uses. CORS does not grant object access. Keep bucket policy, ownership checks, and private object ACL/ownership settings enabled.
 
 ## 2. IAM permissions
 
@@ -111,26 +111,13 @@ aws s3api head-object --bucket andaaz-se-hackathon-first-s3-bucket --key $Object
 
 Expected `aws s3 cp` output ends in `upload: ... to s3://...`. `head-object` prints JSON with content length/type and metadata. Keep the object private. Before any processing, download the object and use FFprobe/media preprocessing to validate actual content. Do not use a recursive `aws s3 cp` for the dataset.
 
-### Application upload (local development only)
+### Authenticated application uploads
 
-Run `uvicorn app.main:app --app-dir backend --reload` with root `.env`. The API media routes are intentionally loopback-only and disabled outside `APP_ENV=development` until authentication and object ownership checks exist. The root endpoint accepts a declared length and returns a presigned POST with an enforced length range. PowerShell request example:
-
-```powershell
-$VideoPath = "C:\data\TacitBench\dish.mp4"
-$Video = Get-Item -LiteralPath $VideoPath
-$Payload = @{ filename = $Video.Name; content_type = "video/mp4"; file_size_bytes = $Video.Length } | ConvertTo-Json
-$Upload = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/videos/upload-url" -ContentType "application/json" -Body $Payload
-$FormArgs = @()
-$Upload.fields.PSObject.Properties | ForEach-Object { $FormArgs += @("-F", "$($_.Name)=$($_.Value)") }
-$FormArgs += @("-F", "file=@$($Video.FullName);type=video/mp4", $Upload.url)
-& curl.exe @FormArgs
-```
-
-Expected upload-intent response has `source_video_id`, `object_key`, `url`, `fields`, and `expires_in_seconds`. A successful form upload returns HTTP `204`. An authenticated confirmation request then verifies the staged object, seals it under the original-media key, registers it to the verified owner, and creates the processing job before the worker runs.
+Private upload, confirmation, job, recipe, and media playback endpoints are implemented with bearer authentication and owner checks. See [API.md](API.md) for the complete request flow. For local development, run `uvicorn app.main:app --app-dir backend --reload`, configure an `API_TOKEN_HASHES` entry and matching server-side token privately, and use the frontend's signed-in upload flow. A successful upload obtains a size-limited presigned POST, sends the object directly to private S3, then confirms it through FastAPI. The backend verifies and seals the object to the authenticated owner before creating the processing job. Do not upload directly to a guessed original key or treat an S3 object key as proof of ownership. For production, terminate TLS, keep bearer tokens in a secret manager, restrict app origins, and configure the corresponding bucket CORS origin. Local dev CORS is not a production allowlist.
 
 ## 6. Amazon Transcribe configuration
 
-The integration uses batch transcription from S3. The selected region is `ap-southeast-2`. AWS lists that region for batch Transcribe. Indian English (`en-IN`) and Hindi (`hi-IN`) are supported batch languages. Automatic identification is configured with these two language choices. Verify AWS feature/region availability before use. [Regions](https://docs.aws.amazon.com/transcribe/latest/dg/), [supported languages](https://docs.aws.amazon.com/transcribe/latest/dg/supported-languages.html), [batch language identification](https://docs.aws.amazon.com/transcribe/latest/dg/lang-id-batch.html).
+The integration uses batch transcription from S3. The selected region is `ap-southeast-2`. Indian English (`en-IN`) and Hindi (`hi-IN`) are supported batch languages. Automatic identification is configured with these two language choices. Verify AWS feature/region availability before use. [Regions](https://docs.aws.amazon.com/transcribe/latest/dg/), [supported languages](https://docs.aws.amazon.com/transcribe/latest/dg/supported-languages.html), [batch language identification](https://docs.aws.amazon.com/transcribe/latest/dg/lang-id-batch.html).
 
 In the AWS Console, open **Amazon Transcribe → Transcription jobs → Create job** to inspect the workflow without submitting it. Batch jobs read media from S3 and can place output in a selected bucket. The application instead submits jobs programmatically, polls until terminal status or timeout, and uses deterministic job names and result keys to avoid repeat paid work. [Console walkthrough](https://docs.aws.amazon.com/transcribe/latest/dg/getting-started-console.html).
 
@@ -145,7 +132,52 @@ AWS_TRANSCRIBE_TIMEOUT_SECONDS=900
 AWS_TRANSCRIBE_MAX_AUDIO_DURATION_SECONDS=300
 ```
 
-The `transcribe_video()` entry point locally extracts a synchronized WAV through FFmpeg, uploads the audio, and then uses Transcribe. For the first live application test, use media with no more than 60 seconds of audio. Live jobs incur charges and have not been executed as part of repository tests.
+The `transcribe_video()` entry point locally extracts a synchronized WAV through FFmpeg, uploads the audio, and then uses Transcribe. The optional hosted workflow below accepts only an existing `videos/` key, validates both video and audio duration at no more than 60 seconds before Transcribe, and reuses deterministic audio/result keys and job names. A repeated identical job is looked up and reused. Live jobs incur charges and have not been executed as part of repository tests.
+
+### Bounded GitHub Actions Transcribe check
+
+This manual action does not create buckets or tables and is not part of CI. An AWS administrator can prepare it in the console:
+
+1. In **IAM → Identity providers**, confirm `token.actions.githubusercontent.com` exists with audience `sts.amazonaws.com`. If it already exists for the persistence smoke workflow, reuse it.
+2. Open **IAM → Roles → Create role → Web identity**, select the GitHub provider and `sts.amazonaws.com`, then create a role such as `AndaazSeTranscribeSmoke`.
+3. Edit its trust relationship to allow only this repository's `vineet` branch. Replace the AWS account ID and check the repository's configured GitHub OIDC subject format before saving.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": {"Federated": "arn:aws:iam::ACCOUNT_ID:oidc-provider/token.actions.githubusercontent.com"},
+    "Action": "sts:AssumeRoleWithWebIdentity",
+    "Condition": {"StringEquals": {
+      "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+      "token.actions.githubusercontent.com:sub": "repo:khaane-me-kya-hai/andaaz-se:ref:refs/heads/vineet"
+    }}
+  }]
+}
+```
+
+4. Attach a narrowly scoped permissions policy for the existing bucket. Replace the account ID; review object prefix permissions and Transcribe's supported resource scoping for the account.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::andaaz-se-hackathon-first-s3-bucket/videos/*"},
+    {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": [
+      "arn:aws:s3:::andaaz-se-hackathon-first-s3-bucket/audio/*",
+      "arn:aws:s3:::andaaz-se-hackathon-first-s3-bucket/transcriptions/*"
+    ]},
+    {"Effect": "Allow", "Action": ["transcribe:StartTranscriptionJob", "transcribe:GetTranscriptionJob"], "Resource": "arn:aws:transcribe:ap-southeast-2:ACCOUNT_ID:transcription-job/andaaz-se-*"}
+  ]
+}
+```
+
+The Transcribe service must also be able to read the uploaded WAV and write the requested output object. Confirm the account's existing Transcribe service-linked role and bucket/KMS policy before testing. Do not add a broad permission or auto-create resources to work around a missing role. This workflow does not need DynamoDB or IAM administration.
+
+5. In GitHub **Settings → Secrets and variables → Actions → Variables**, set `AWS_TRANSCRIBE_SMOKE_ROLE_ARN`, `AWS_REGION=ap-southeast-2`, and the existing `AWS_S3_BUCKET`. The role uses short-lived GitHub OIDC credentials, not access keys. Restrict Actions access to trusted maintainers.
+
+To run, open **Actions → Bounded Amazon Transcribe smoke test → Run workflow**, select `vineet`, enter the exact existing private `videos/.../original.mp4` key and a unique opaque smoke ID, and check the approval only after verifying the owner consents to processing and reviewing the current AWS cost. The workflow downloads one object to an ephemeral GitHub runner, uses FFmpeg, rejects video or audio over 60 seconds, uploads only the extracted WAV, and starts/reuses one deterministic Transcribe job. The transcript report remains on the runner and is deleted without being logged or uploaded as an artifact. Expect a short status summary only. A duration, authorization, region, or quota error is reported by category. The workflow has not been triggered. The app's actual account access, IAM role, existing input, and billing are unverified.
 
 ## 7. TacitBench data handling
 
@@ -167,8 +199,8 @@ datasets/tacitbench-manifest.csv  tracked header-only metadata template
 - `LimitExceededException` or throttling: account concurrency/rate quotas are reached. The client retries transient throttles and reports persistent errors; avoid resubmission loops.
 - `TranscriptionTimeoutError`: bounded polling expired. Inspect Transcribe job status in the selected region before a manual retry.
 - Unsupported media/codec errors: use the existing FFmpeg path to produce the expected 16 kHz mono, 16-bit PCM WAV.
-- Media endpoint `403`/`503`: expected for remote callers or non-development `APP_ENV`. Public authentication/ownership is not implemented.
-- Media endpoint `429`: local loopback request rate is capped at 30 per minute per process. Wait for the `Retry-After` interval.
+- Media endpoint `401`/`403`/`404`: check that a configured bearer token matches its server-side hash and that the caller owns or has an explicit grant for that resource. Private resources may intentionally appear as `404`.
+- Media endpoint `429`/`503`: respect `Retry-After`, inspect worker capacity, and avoid duplicate upload/job starts. Confirming the same upload is idempotent; a job must be explicitly retryable before retrying.
 
 ## 5. Amazon Bedrock vision and GitHub OIDC smoke role
 

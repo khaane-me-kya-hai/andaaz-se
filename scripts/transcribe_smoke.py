@@ -108,6 +108,10 @@ def run_smoke(
 
             metadata = probe_video(local_video)
             report["video_metadata"] = metadata.model_dump(mode="json")
+            if metadata.duration_seconds > SMOKE_MAX_DURATION_SECONDS:
+                raise ValueError(
+                    f"Smoke test requires video duration no longer than {SMOKE_MAX_DURATION_SECONDS:g} seconds"
+                )
             if not metadata.has_audio:
                 raise ValueError("Video has no audio stream to transcribe")
             audio_path = extract_audio(local_video, output_dir)

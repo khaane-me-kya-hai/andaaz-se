@@ -51,7 +51,7 @@ python -m compileall -q backend/app backend/tests scripts
 cd frontend; npm ci; npm run build
 ```
 
-The workflow is `.github/workflows/ci.yml`, triggered by pushes to `vineet` and pull requests targeting `vineet` or `main`. Pull-request jobs check out GitHub's synthetic merge commit. It does not receive AWS or Gemini credentials and tests do not contact external inference APIs. The local WinGet install used for the current verification is:
+The workflow is `.github/workflows/ci.yml`, triggered by pushes to `vineet` and pull requests targeting `vineet` or `main`. Pull-request jobs check out GitHub's proposed merge commit. It does not receive AWS or Gemini credentials and tests do not contact external inference APIs. CI installs test-only `playwright-core`, Chromium, and runs both browser scenarios against a loopback FastAPI fixture with synthetic media and fake cloud/model clients. The scenarios cover authentication, private upload, processing progress, expert clarification/revalidation, private publication, original playback, Translator, manual CookSync, session reload recovery, and cross-owner restrictions. TypeScript checks and production builds run with the backend checks. The local WinGet install used for media verification is:
 
 ```powershell
 winget install --id Gyan.FFmpeg.Shared --exact --source winget --silent --accept-package-agreements --accept-source-agreements
@@ -87,7 +87,11 @@ ffprobe -version
 
 `Get-Command` prints each executable path and both version commands print build information. The WinGet package is published as [`Gyan.FFmpeg.Shared`](https://github.com/microsoft/winget-pkgs/tree/master/manifests/g/Gyan/FFmpeg/Shared); check the package source and license before installing. If WinGet is unavailable, use the Windows build link from [ffmpeg.org/download](https://ffmpeg.org/download.html), extract the archive, add its `bin` folder to the user PATH, then open a fresh terminal. `backend/tests/test_media_preprocessing.py` creates a synthetic variable-frame-rate video with offset audio and tests metadata, timestamps, near-EOF fallback, audio, and requested frames when both binaries are available. No TacitBench media is used for that test.
 
-## Optional AWS smoke test
+## Browser regression tests
+
+Install the test-only browser dependency with `npm ci`, then install Chromium with `npx playwright-core install chromium` from `frontend/`. Follow the existing fixture steps above; the scripts now resolve `playwright-core` from the frontend dependency tree by default. `browser.mjs` exercises upload through private publication and access controls. `browser-translator.mjs` exercises measurement translation, calibration ownership, manual CookSync, original voice playback, corrections, completion, and session reload recovery. Both use synthetic video and the test fixture's fake AWS/AI services. No browser workflow uploads screenshots or media artifacts. Routine CI and these browser scripts make no external requests to AWS or model providers.
+
+## Optional AWS smoke tests
 
 Dry-run a local TacitBench item first. It uses FFmpeg only, produces a JSON report, and makes no AWS calls:
 
@@ -107,11 +111,11 @@ For an already uploaded original use its exact object key:
 python scripts/transcribe_smoke.py --s3-key "videos/dish-001/unique/original.mp4" --video-id dish-001 --language auto-multi --allow-aws --allow-paid-transcription --report ".cache\dish-001-report.json"
 ```
 
-Both opt-ins are required for paid transcription; `--allow-aws` alone downloads/validates an S3 input and uploads its extracted audio but does not start a paid job. The script writes a local JSON result report. A successful paid report has status `transcription_succeeded`, S3 keys, cache status, word timestamps, segmented speech events, and source evidence. Repeat only if a fresh paid run is intended. AWS smoke tests are not run by this repository suite and remain unverified. Never include keys, tokens, credentials, or signed URLs in shared logs.
+Both opt-ins are required for paid transcription; `--allow-aws` alone downloads/validates an S3 input and uploads its extracted audio but does not start a paid job. The script writes a local JSON result report. A successful paid report has status `transcription_succeeded`, S3 keys, cache status, word timestamps, segmented speech events, and source evidence. The hosted equivalent is `.github/workflows/transcribe-smoke.yml`. Configure `AWS_TRANSCRIBE_SMOKE_ROLE_ARN`, region, and bucket GitHub repository variables, then manually run only after confirming object owner consent and Transcribe costs. The hosted run accepts one existing private `videos/` key, validates that video and extracted audio are each at most 60 seconds, suppresses transcript text and raw errors from logs, and never uploads the report artifact. Deterministic keys/job names reuse an existing job for an identical audio hash/settings. The workflow has not been run; AWS smoke tests are not part of this repository suite. Never include keys, tokens, credentials, signed URLs, or transcript text in shared logs.
 
 ## Skipped tests and limitations
 
-The synthetic media tests skip when FFmpeg or FFprobe is absent locally. CI installs both tools, so an unexpected skip there should be investigated. All Transcribe unit tests are mock-only. Live IAM permissions, regional job quotas, bucket policy, transcription quality, and charges have not been verified. Adaptive sampling tests are local and make no Bedrock calls.
+The synthetic media tests skip when FFmpeg or FFprobe is absent locally. CI installs both tools, so an unexpected skip there should be investigated. All Transcribe unit tests are mock-only. Live IAM permissions, regional job quotas, bucket policy, transcription quality, and charges have not been verified. Adaptive sampling tests are local and make no Bedrock calls. The manually triggered Gemini smoke uses synthetic pixels only, and has not been run. No free-tier quota is verified by CI. The complete production pipeline has no deployed endpoint configured in this repository. See [First authorized real-video validation](REAL_VIDEO_VALIDATION.md) for the bounded path and its prerequisites.
 
 ## Bedrock vision tests and optional live workflow
 

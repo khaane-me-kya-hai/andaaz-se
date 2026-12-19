@@ -90,6 +90,8 @@ class CookingSpeech(FakeTranscribe):
 
 class APIHarness:
     def __init__(self, root):
+        # Browser/API tests must remain deterministic even when a developer's root .env selects Gemini.
+        self.pipeline_config = Settings(ai_provider="bedrock", gemini_api_key=None)
         self.media = MediaS3()
         self.dynamo = FakeDynamo()
         self.transcribe = CookingSpeech(self.media, fail=False, barrier=None)
@@ -99,9 +101,15 @@ class APIHarness:
         self.workspace = root / "workspace"
         self.workspace.mkdir()
         self.runner = ProcessingOrchestrator(
-            storage=self.storage, transcription=TranscriptionService(storage=self.storage, transcribe_client=self.transcribe),
-            vision_factory=lambda: VisionService(storage=self.storage, bedrock_client=self.bedrock, cache_dir=root / "vision"),
-            workspace_root=self.workspace,
+            storage=self.storage,
+            transcription=TranscriptionService(
+                storage=self.storage, transcribe_client=self.transcribe, config=self.pipeline_config,
+            ),
+            vision_factory=lambda: VisionService(
+                storage=self.storage, bedrock_client=self.bedrock, config=self.pipeline_config,
+                cache_dir=root / "vision",
+            ),
+            workspace_root=self.workspace, config=self.pipeline_config,
         )
         self.extraction_calls = 0
         self.model_failure = False
@@ -116,7 +124,11 @@ class APIHarness:
         self.client = TestClient(app, client=("192.0.2.1", 45123))
 
     def new_workflow(self):
-        return Workflow(self.storage, self.table, self.runner, ExtractionService(agent_factory=lambda _: self.agent))
+        return Workflow(
+            self.storage, self.table, self.runner,
+            ExtractionService(agent_factory=lambda _: self.agent, aws_config=self.pipeline_config),
+            config=self.pipeline_config,
+        )
 
     def agent(self, message, *, limits):
         self.extraction_calls += 1

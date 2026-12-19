@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, Response
 from test_pipeline_api import APIHarness
 from app.api.auth import get_api_settings
 from app.api.workflow import get_workflow
+from app.core.config import settings
 from app.main import app
 
 ORIGIN = "http://127.0.0.1:8108"
@@ -26,11 +27,14 @@ app.add_middleware(
 
 
 def run(root: Path, *, translator: bool):
+    # This fixture uses only fake Bedrock responses; ignore provider values from a developer's root .env.
+    settings.ai_provider = "bedrock"
     harness = APIHarness(root)
     harness.bedrock.responses = ["empty", "supported"]
     harness.extra_quantity = translator
     app.dependency_overrides[get_api_settings] = lambda: harness.config
     app.dependency_overrides[get_workflow] = lambda: harness.pipeline
+
     issue = harness.media.generate_presigned_post
     intents = {}
     signatures = {}
@@ -96,5 +100,8 @@ if __name__ == "__main__":
     parser = ArgumentParser()
     parser.add_argument("--translator", action="store_true", help="Enable the two-measurement family translation journey")
     args = parser.parse_args()
-    with TemporaryDirectory(prefix="andaaz-browser-") as directory:
+    temporary_root = Path(__file__).resolve().parents[2] / ".cache"
+    temporary_root.mkdir(parents=True, exist_ok=True)
+    # Keep nested FFmpeg paths short on Windows, where the system temp path can exceed MAX_PATH.
+    with TemporaryDirectory(prefix="browser-", dir=temporary_root) as directory:
         run(Path(directory), translator=args.translator)

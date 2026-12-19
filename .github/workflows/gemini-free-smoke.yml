@@ -1,0 +1,71 @@
+name: Gemini free-tier smoke test
+
+on:
+  workflow_dispatch:
+    inputs:
+      authorize_external_inference:
+        description: I authorize one synthetic image request to Google Gemini
+        type: boolean
+        required: true
+        default: false
+      confirm_free_tier_quota:
+        description: I checked the selected model and account quota, and confirm no paid billing or fallback
+        type: boolean
+        required: true
+        default: false
+      model_id:
+        description: Gemini model ID verified as free for this account
+        type: string
+        required: true
+        default: gemini-3.5-flash-lite
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gemini-free-smoke-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: github.ref == 'refs/heads/vineet'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require explicit authorization and validate model ID
+        env:
+          AUTHORIZED: ${{ inputs.authorize_external_inference }}
+          FREE_TIER_CONFIRMED: ${{ inputs.confirm_free_tier_quota }}
+          GEMINI_MODEL: ${{ inputs.model_id }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$REPOSITORY" == "khaane-me-kya-hai/andaaz-se" ]] || { echo "This smoke workflow is restricted to the team repository."; exit 1; }
+          [[ "$AUTHORIZED" == "true" ]] || { echo "External inference was not authorized."; exit 1; }
+          [[ "$FREE_TIER_CONFIRMED" == "true" ]] || { echo "Free-tier quota was not confirmed."; exit 1; }
+          [[ "$GEMINI_MODEL" =~ ^gemini-[A-Za-z0-9._-]+$ ]] || { echo "Invalid Gemini model identifier."; exit 1; }
+          [[ ${#GEMINI_MODEL} -le 128 ]] || { echo "Gemini model identifier is too long."; exit 1; }
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install only backend Gemini dependencies
+        run: python -m pip install -e "./backend[gemini]"
+
+      - name: Run one synthetic Gemini request
+        working-directory: backend
+        env:
+          AI_PROVIDER: gemini
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ inputs.model_id }}
+          GEMINI_SMOKE_FREE_TIER_CONFIRMED: "1"
+        run: |
+          test -n "$GEMINI_API_KEY" || { echo "Repository secret GEMINI_API_KEY is not configured."; exit 1; }
+          python ../scripts/gemini_smoke.py --allow-external-ai --confirm-free-tier

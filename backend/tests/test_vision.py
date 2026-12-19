@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from types import ModuleType, SimpleNamespace
 from pathlib import Path
 from typing import Any
 
@@ -333,6 +334,24 @@ def test_gemini_visual_inference_preserves_provider_and_timestamp_evidence(tmp_p
     assert result.visual_events[0].evidence[0].id == "frame-0"
     assert len(client.models.requests) == 1
     assert client.models.requests[0]["model"] == "gemini-3.5-flash-lite"
+
+
+def test_gemini_sdk_client_disables_internal_retries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    captured: dict[str, Any] = {}
+    sentinel = object()
+    google = ModuleType("google")
+    google.genai = SimpleNamespace(Client=lambda **kwargs: captured.update(kwargs) or sentinel)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "google", google)
+    service = VisionService(
+        external_ai_consent=True,
+        config=_config(ai_provider="gemini", gemini_api_key="test-key"),
+        cache_dir=tmp_path / "sdk-retries",
+        max_retries=0,
+    )
+    assert service._gemini_client() is sentinel
+    assert captured["http_options"]["retry_options"] == {"attempts": 1}
 
 
 def test_gemini_requires_consent_and_credentials_before_any_request(tmp_path: Path) -> None:

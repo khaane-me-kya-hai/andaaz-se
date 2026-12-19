@@ -58,7 +58,10 @@ def create_strands_model(
         return GeminiModel(
             client_args={
                 "api_key": config.gemini_api_key.get_secret_value(),
-                "http_options": {"timeout": int(config.aws_bedrock_timeout_seconds * 1000)},
+                "http_options": {
+                    "timeout": int(config.aws_bedrock_timeout_seconds * 1000),
+                    "retry_options": {"attempts": 1},
+                },
             },
             model_id=config.gemini_model,
             params={"temperature": 0.0, "max_output_tokens": max_output_tokens},

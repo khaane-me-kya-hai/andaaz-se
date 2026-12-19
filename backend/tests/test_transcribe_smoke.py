@@ -21,7 +21,7 @@ def write_wav(path: Path, duration: int) -> None:
 
 def configure_local_media(monkeypatch: pytest.MonkeyPatch, audio_path: Path) -> None:
     source_metadata = VideoMetadata(
-        duration_seconds=75,
+        duration_seconds=5,
         width=640,
         height=360,
         frame_rate=30,
@@ -89,6 +89,30 @@ def test_smoke_refuses_audio_longer_than_sixty_seconds(tmp_path: Path, monkeypat
     )
     assert report["status"] == "failed"
     assert "60 seconds" in report["error"]
+
+
+def test_smoke_refuses_video_longer_than_sixty_seconds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    video = tmp_path / "dish.mp4"
+    video.write_bytes(b"video placeholder")
+    audio = tmp_path / "dish.wav"
+    write_wav(audio, 5)
+    configure_local_media(monkeypatch, audio)
+    monkeypatch.setattr(
+        transcribe_smoke,
+        "probe_video",
+        Mock(return_value=VideoMetadata(
+            duration_seconds=61, width=640, height=360, frame_rate=30, has_audio=True,
+            video_codec="h264", audio_codec="aac",
+        )),
+    )
+    report = transcribe_smoke.run_smoke(
+        video_path=video,
+        s3_key=None,
+        output_dir=tmp_path / "artifacts",
+        report_path=tmp_path / "report.json",
+    )
+    assert report["status"] == "failed"
+    assert "video duration" in report["error"]
 
 
 def test_paid_transcription_requires_two_opt_ins(tmp_path: Path) -> None:

@@ -62,6 +62,96 @@ jobs:
         working-directory: frontend
         run: npm test
 
+      - name: Type-check frontend
+        working-directory: frontend
+        run: npm run typecheck
+
       - name: Build frontend
         working-directory: frontend
         run: npm run build
+
+  browser-regression:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [recipe-privacy-publication, translator-cooksync]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install FFmpeg and FFprobe
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ffmpeg
+
+      - name: Install backend test dependencies
+        run: python -m pip install -e "./backend[test]"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend and browser dependencies
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+          npx playwright-core install --with-deps chromium
+
+      - name: Create synthetic cooking-video fixture
+        run: ffmpeg -y -f lavfi -i testsrc2=size=640x360:rate=30 -f lavfi -i sine=frequency=500:sample_rate=44100 -t 4 -c:v libx264 -pix_fmt yuv420p -c:a aac "$RUNNER_TEMP/synthetic-cooking.mp4"
+
+      - name: Start mocked API fixture
+        env:
+          PYTHONPATH: backend/tests:backend
+        run: |
+          python frontend/tests/browser_fixture.py ${{ matrix.scenario == 'translator-cooksync' && '--translator' || '' }} > "$RUNNER_TEMP/browser-api.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/browser-api.pid"
+          for attempt in {1..60}; do
+            if curl --silent --fail http://127.0.0.1:8108/api/health > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/browser-api.log"
+          exit 1
+
+      - name: Start frontend
+        working-directory: frontend
+        env:
+          ANDAAZ_API_ORIGIN: http://127.0.0.1:8108
+        run: |
+          npm run start -- --hostname 127.0.0.1 --port 3108 > "$RUNNER_TEMP/browser-web.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/browser-web.pid"
+          for attempt in {1..60}; do
+            if curl --silent --fail http://127.0.0.1:3108 > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/browser-web.log"
+          exit 1
+
+      - name: Run authenticated recipe and privacy journey
+        if: matrix.scenario == 'recipe-privacy-publication'
+        run: node frontend/tests/browser.mjs "$RUNNER_TEMP/synthetic-cooking.mp4"
+
+      - name: Run Translator and CookSync recovery journey
+        if: matrix.scenario == 'translator-cooksync'
+        run: node frontend/tests/browser-translator.mjs "$RUNNER_TEMP/synthetic-cooking.mp4"
+
+      - name: Show sanitized fixture logs on failure
+        if: failure()
+        run: |
+          for file in "$RUNNER_TEMP/browser-api.log" "$RUNNER_TEMP/browser-web.log"; do
+            if [ -f "$file" ]; then tail -n 100 "$file"; fi
+          done

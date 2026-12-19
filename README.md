@@ -98,9 +98,10 @@ The script writes an actual local JSON report under `.cache/transcription-smoke-
 - [Cost management](docs/COST_MANAGEMENT.md)
 - [Testing](docs/TESTING.md)
 - [Persistence](docs/PERSISTENCE.md)
+- [First authorized real-video validation](docs/REAL_VIDEO_VALIDATION.md)
 - [Development log](docs/DEVELOPMENT_LOG.md)
 
-The reported live Bedrock response `ValidationException: Operation not allowed` remains an AWS access blocker. The implementation remains available for mocked tests. Neither provider selection nor quota errors trigger model switching. CI uses mocked external providers. See [AI provider setup](docs/AI_PROVIDERS.md) for the Gemini free-tier caveats, consent, data handling, and an opt-in bounded smoke test.
+The reported live Bedrock response `ValidationException: Operation not allowed` remains an AWS access blocker. Gemini account quota and AWS service readiness have not been live-tested. Neither provider selection nor quota errors trigger model switching. CI uses mocked external providers and synthetic media. See [AI provider setup](docs/AI_PROVIDERS.md) for account-specific free-tier checks, consent, data handling, and the manually triggered, one-request hosted Gemini check. See [AWS setup](docs/AWS_SETUP.md) for private S3/DynamoDB/Transcribe configuration and the separately gated, at-most-60-second hosted Transcribe check. Hosted browser regression uses synthetic media and mock cloud/AI clients.
 ## RecipeAlign
 
 `app.processing.alignment` deterministically joins segmented speech with selected visual events. It keeps raw word evidence, original narration, actual frame timestamps, unmatched events, uncertainty and rejected semantic pairings. Hindi, common Hinglish and English terms are recognized through a small local vocabulary. The output includes evidence sufficiency decisions and suggested time windows. Different actions stay separate unless their semantics support a match.

@@ -1,5 +1,22 @@
 # Implementation status
 
+## Infrastructure and free-model readiness review
+
+This review prepares optional operator-run checks. It did not contact AWS or Google, inspect account configuration, provision resources, or enable billing. “Configured” below distinguishes repository defaults/workflow inputs from verified account settings.
+
+| Service or control | Implemented | Configuration prepared | Live verified | Current blocker or limitation |
+| --- | --- | --- | --- | --- |
+| Private S3 storage and presigned upload/playback | Yes, owner-scoped API and storage adapters | Bucket/region defaults, CORS and IAM instructions; actual account settings unknown | No | Existing bucket policy, CORS origin, encryption and permissions not inspected live |
+| DynamoDB persistence | Yes, PK/SK repository and owner-scoped records | Table name and manual schema instructions; actual table unknown | No | No table describe/read/write attempted |
+| Amazon Transcribe | Yes, cached deterministic job service and 60-second manual hosted validation workflow | OIDC workflow/policy procedure; GitHub role variables need operator setup | No | Live test intentionally unrun because it incurs AWS charges and needs owner authorization |
+| Runtime IAM / GitHub OIDC | Application credential-chain support and existing manual persistence workflow; Transcribe smoke role workflow added | Branch-scoped role trust and least-privilege examples documented | No | AWS console policies and GitHub variables are not verified/configured here |
+| Application authentication | Yes, bearer-token hash registry, ownership checks and private APIs | `API_TOKEN_HASHES` must be supplied to the runtime; example is intentionally empty | No deployed endpoint checked | No production deployment or account-issued identity configured/verified |
+| Gemini visual inference and Strands provider | Yes, explicit provider with shared contracts, consent and bounded budgets | Model default and one-request hosted synthetic smoke workflow; backend secret required | No | Account availability/quota is unknown; external call requires explicit operator authorization |
+| Amazon Bedrock | Yes, existing provider support retained | Region/model/role configuration and prior smoke workflow documented | No | Prior live response remains `ValidationException: Operation not allowed` |
+| Browser regression | Existing journeys extended into CI with a test-only Playwright dependency | CI installs Chromium and uses local fake AWS/AI fixture | Local/hosted run pending this commit | Synthetic/mock coverage does not prove live service readiness |
+
+The normal CI never receives AWS/Gemini secrets and does not run any live service. For a real end-to-end video run, the app must be deployed with an authenticated API, the owner must upload through the private app flow, and separate consent/cost checks are required before starting a Gemini/Transcribe processing job. No deployed app URL or configured production owner identity was found in this repository, so the complete real-video run is blocked pending those operator-managed prerequisites. See [First authorized real-video validation](REAL_VIDEO_VALIDATION.md). This change prepares bounded service-level workflows and CI only. It does not claim the full production path has been live verified.
+
 ## Configurable visual and Strands model provider
 
 The integration adds an explicit `AI_PROVIDER` setting while preserving Bedrock as the default and the existing Strands extraction pipeline. Google Gemini support uses the official Google GenAI SDK for visual inference and the official Strands Gemini model provider for structured `ModelDraft` extraction. Existing evidence/event contracts remain compatible and include additive provider/model provenance. The owner must explicitly consent before each job sends family-derived text or images to Google. Consent and provider identity are persisted with the job; workers verify the selection. Request/frame/token caps, bounded retries/concurrency, and provider-specific caching remain enforced. Quota exhaustion never triggers fallback. All provider calls in automated tests are mocked.
@@ -95,7 +112,7 @@ FastAPI resolves verified identities to owner scopes or explicit per-recipe revi
 
 The access key uses FastAPI's existing bearer contract. The client keeps the key in tab memory for the active session. A browser reload requires sign-in. Next.js forwards authorized API requests to the server-only `ANDAAZ_API_ORIGIN` setting, which defaults to `http://127.0.0.1:8000`. S3 receives its presigned POST fields or GET URL. Configure the app's origin in the bucket's CORS rules for deployment. [Private API](API.md)
 
-The browser fixture runs the real FastAPI and processing workflow on loopback with the existing stateful test fakes and a synthetic MP4. It is opt-in and separate from the app. To repeat it on PowerShell from the repository root, run the fixture and Next.js in separate terminals. Supply a local Chromium executable and the path to an external `playwright-core` installation for the browser command.
+The browser fixture runs the real FastAPI and processing workflow on loopback with the existing stateful test fakes and a synthetic MP4. It is opt-in and separate from the app. Install test dependencies with `npm ci` and Chromium with `npx playwright-core install chromium` from `frontend/`. The test-only `playwright-core` package is now part of the lockfile. To repeat it on PowerShell from the repository root, run the fixture and Next.js in separate terminals as shown below.
 
 ```powershell
 # Terminal 1, from the repository root
@@ -110,9 +127,8 @@ npm run start -- -H 127.0.0.1 -p 3108
 # Terminal 3, from the repository root
 $testVideo = Join-Path ([IO.Path]::GetTempPath()) 'andaaz-fixture.mp4'
 ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i testsrc2=size=96x64:rate=10:duration=4 -f lavfi -i sine=frequency=440:duration=4 -pix_fmt yuv420p -y $testVideo
-$env:ANDAAZ_PLAYWRIGHT_MODULE = 'C:/path/to/node_modules/playwright-core'
-$env:ANDAAZ_BROWSER_EXE = 'C:/path/to/chrome.exe'
 node frontend/tests/browser.mjs $testVideo
+node frontend/tests/browser-translator.mjs $testVideo
 ```
 
 ## Andaaz Translator
