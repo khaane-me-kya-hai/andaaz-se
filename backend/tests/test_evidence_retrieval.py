@@ -291,3 +291,97 @@ def test_synthetic_sampler_vision_alignment_flow(tmp_path: Path):
     assert client.calls == outcome.inference_requests_used == 1
     assert all(frame_time <= 2 for frame_time in outcome.attempts[0].actual_timestamps_seconds)
     assert outcome.model_validate_json(outcome.model_dump_json()) == outcome
+
+
+def test_merged_windows_prioritize_unseen_speech_and_pairs_for_actions(tmp_path):
+    sampler = FakeSampler([5.1], tmp_path)
+    speeches = [_speech("a", "slice almonds", 2), _speech("b", "peel potatoes", 5),
+                _speech("c", "crush garlic", 8)]
+    outcome = _run(tmp_path, speeches, sampler, FakeVision([None]),
+                   config=EvidenceRetrievalConfig(frames_per_attempt=4, max_attempts=1))
+    assert len(outcome.attempts[0].windows) == 1
+    targets = sampler.calls[0]["target_seconds"]
+    assert len(targets) == 4
+    assert targets[:2] == pytest.approx([4.65, 5.65])
+    assert all(0 <= t <= 12 for t in targets)
+
+
+def test_merged_vision_preserves_gemini_provenance_and_rejects_provider_switch():
+    from app.processing.evidence.retrieval import _merge_vision
+    original = _vision(frames=3, requests=1).model_copy(update={"model_provider": "gemini", "model_id": "model-a"})
+    extra = original.model_copy(update={"frames_analyzed": 2})
+    merged = _merge_vision(original, [extra])
+    assert (merged.model_provider, merged.model_id) == ("gemini", "model-a")
+    assert (merged.frames_analyzed, merged.request_count) == (5, 2)
+    for other in [_vision(), extra.model_copy(update={"model_id": "model-b"})]:
+        with pytest.raises(ValueError, match="provider and model"):
+            _merge_vision(original, [other])
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="FFmpeg required")
+def test_clip_preview_then_one_mocked_gemini_batch(tmp_path, monkeypatch, capsys):
+    import hashlib
+    import sys
+    from types import SimpleNamespace
+
+    from app.processing.media import extract_audio
+    from app.processing.sampling import SamplingConfig, sample_video
+    from scripts import recipealign_replay as replay
+
+    monkeypatch.chdir(tmp_path)
+    clip = tmp_path / "clip.mp4"
+    subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "testsrc=size=96x64:rate=8:duration=8", "-f", "lavfi", "-i",
+                    "sine=duration=8", "-pix_fmt", "yuv420p", str(clip)], check=True, timeout=30)
+    sampled = sample_video(clip, "video-1", tmp_path / "first", config=SamplingConfig(frame_budget=2))
+    audio = extract_audio(clip, tmp_path / "audio")
+    speech = _transcription([_speech("a", "chop carrots", 2), _speech("b", "slice almonds", 5)])
+    speech.audio_sha256 = hashlib.sha256(Path(audio).read_bytes()).hexdigest()
+    initial = _vision(frames=2, requests=1).model_copy(update={"model_provider": "gemini", "model_id": "test-model"})
+    Path("speech.json").write_text(json.dumps({"status": "transcription_succeeded",
+                                             "transcription": speech.model_dump(mode="json")}))
+    Path("vision.json").write_text(initial.model_dump_json())
+    Path("frames.json").write_text(sampled.model_dump_json())
+    argv = ["replay", "--video-id", "video-1", "--clip", str(clip), "--sampling", "frames.json",
+            "--transcript", "speech.json", "--vision", "vision.json"]
+    monkeypatch.setattr(sys, "argv", argv)
+    calls = []
+
+    def generate(**kwargs):
+        calls.append(kwargs)
+        texts = [p["text"] for p in kwargs["contents"][0]["parts"] if isinstance(p, dict) and
+                 p.get("text", "").startswith("Frame ID:")]
+        ids = [line.split(";")[0].removeprefix("Frame ID: ") for line in texts]
+        assert len(ids) == 4
+        return SimpleNamespace(text=json.dumps({"observations": [
+            {"kind": "action", "description": "cutting carrots", "confidence": .95,
+             "certainty": "visible", "supporting_frame_ids": ids[:2]},
+            {"kind": "action", "description": "slicing almonds", "confidence": .95,
+             "certainty": "visible", "supporting_frame_ids": ids[2:]},
+        ]}))
+
+    monkeypatch.setattr(VisionService, "_gemini_client",
+                        lambda self: SimpleNamespace(models=SimpleNamespace(generate_content=generate)))
+    assert replay.main() == 0
+    assert "Local preview only" in capsys.readouterr().out
+    assert not calls
+    live = argv + ["--allow-external-ai", "--confirm-free-tier", "--retrieval-output", "result.json"]
+    monkeypatch.setattr(sys, "argv", live)
+    monkeypatch.setenv("AI_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy")
+    monkeypatch.setenv("GEMINI_MODEL", "test-model")
+    monkeypatch.delenv("GEMINI_SMOKE_FREE_TIER_CONFIRMED", raising=False)
+    with pytest.raises(SystemExit):
+        replay.main()
+    assert not calls
+    monkeypatch.setenv("GEMINI_SMOKE_FREE_TIER_CONFIRMED", "1")
+    assert replay.main() == 0
+    assert len(calls) == 1
+    result = json.loads(Path("result.json").read_text())
+    assert len(result["alignment"]["matches"]) == 2
+    assert result["vision"]["model_provider"] == "gemini"
+    assert result["inference_requests_used"] == 2 and result["frames_used"] == 6
+    assert len(result["attempts"]) == 1
+    with pytest.raises(SystemExit):
+        replay.main()
+    assert len(calls) == 1

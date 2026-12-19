@@ -19,7 +19,9 @@ from app.schemas import (
     SpeechEvent, VisualEvent,
 )
 
-from .vocabulary import ACTIONS, INGREDIENTS, STATES, TOOLS, concepts, negated, parse
+from .vocabulary import (
+    ACTIONS, INGREDIENTS, STATES, TOOLS, concepts, mentions_label, negated, object_labels, parse, tokens,
+)
 
 
 class AlignmentError(ValueError):
@@ -109,8 +111,29 @@ def _id(source: str, speech_ids: Sequence[str], visual_ids: Sequence[str]) -> st
     return "aligned-" + hashlib.sha256(payload.encode()).hexdigest()[:24]
 
 
+def _observation_labels(
+    visual: Sequence[VisualEvent], observations: Sequence[VisionObservation],
+) -> dict[str, tuple[tuple[str, ...], ...]]:
+    # Bind a typed name to the exact description AND its real frame IDs.
+    labels = {
+        (obs.description, frozenset(obs.supporting_frame_ids)): object_labels(obs.description)
+        for obs in observations
+        if obs.kind in {"ingredient", "utensil"} and obs.certainty == "visible"
+    }
+    return {
+        event.id: labels.get((event.description, frozenset(
+            ref.id for ref in event.evidence if ref.source_kind.value == "visual"
+        )), ())
+        for event in visual
+    }
+
+
+_PARTIAL = "partial support: "
+
+
 def _relationship(
     spoken: set[str], seen: set[str], *, uncertain: bool, negative: bool, unknown_target: bool,
+    exact_label: bool, simultaneous: bool,
 ) -> tuple[str, float, str]:
     shared = spoken & seen
     foods = shared & INGREDIENTS
@@ -130,6 +153,14 @@ def _relationship(
     if actions and (spoken & INGREDIENTS) - foods and (seen & INGREDIENTS) - foods:
         return "unknown", 0.0, "partial ingredient overlap with different action targets"
     if not foods:
+        if not uncertain and simultaneous:
+            if exact_label and not (spoken | seen) & INGREDIENTS:
+                return "compatible", 0.60, _PARTIAL + "literal object name in this observation"
+            # The action is independently visible with an implement, but its
+            # target may be obscured. Do not infer the food, duration or result.
+            if (actions - {"pour", "heat", "cook"} and seen & TOOLS and not seen & INGREDIENTS
+                    and spoken & INGREDIENTS and not ((spoken & TOOLS) - seen)):
+                return "compatible", 0.60, _PARTIAL + "visible action with tool: " + ", ".join(sorted(actions))
         if unknown_target and (actions or shared & TOOLS):
             return "unknown", 0.0, "unrecognized narration cannot be linked by action or tool alone"
         if actions and spoken & INGREDIENTS:
@@ -177,6 +208,7 @@ def align_events(
     matches: list[MatchExplanation] = []
     rejected: list[MatchExplanation] = []
     candidates: dict[str, list[MatchExplanation]] = defaultdict(list)
+    labels = _observation_labels(visual, observations)
     visual_terms = {v.id: _visual_terms(v) for v in visual}
     visual_negative = {v.id for v in visual if negated(v.description) or any(map(negated, v.objects))}
     # A forward window limits comparisons for long videos while retaining simultaneous matches.
@@ -184,6 +216,7 @@ def align_events(
     for s in speech:
         spoken, unknown_target = parse(s.original_text)
         negative = negated(s.original_text)
+        words = tokens(s.original_text)
         while left < len(visual) and visual[left].end_seconds < s.start_seconds - cfg.tolerance_seconds:
             left += 1
         for i in range(left, len(visual)):
@@ -205,6 +238,7 @@ def align_events(
             relation, semantic, reason = _relationship(
                 spoken, visual_terms[v.id], uncertain=uncertain,
                 negative=negative or v.id in visual_negative, unknown_target=unknown_target,
+                exact_label=mentions_label(words, labels[v.id]), simultaneous=distance == 0,
             )
             if relation == "compatible" and semantic < cfg.minimum_semantic_score:
                 reason += "; below semantic threshold"
@@ -228,6 +262,15 @@ def align_events(
     for vid, pairs in candidates.items():
         # A still object cannot tie consecutive instructions into a single
         # action. Keep only a unique nearest narration for static evidence.
+        if len(pairs) > 1 and any(pair.reason.startswith(_PARTIAL) for pair in pairs):
+            # A weak association must not merge multiple independent steps.
+            strong = [pair for pair in pairs if not pair.reason.startswith(_PARTIAL)]
+            for pair in pairs:
+                if pair.reason.startswith(_PARTIAL):
+                    rejected.append(pair.model_copy(update={
+                        "relationship": "unknown", "reason": "ambiguous partial support",
+                    }))
+            pairs = strong
         if len(pairs) > 1 and not visual_terms[vid] & ACTIONS:
             nearest = max(pair.temporal_score for pair in pairs)
             tied = sum(pair.temporal_score == nearest for pair in pairs) > 1
@@ -302,7 +345,11 @@ def assess_evidence_sufficiency(result: AlignmentResult, *, speech_events: Seque
     assessments: list[EvidenceSufficiencyResult] = []
     recommendations: list[RetrievalRecommendation] = []
     supported = defaultdict(set)
+    partial = set()
     for match in result.matches:
+        if match.reason.startswith(_PARTIAL):
+            partial.add(match.speech_event_id)
+            continue
         supported[match.speech_event_id].update(_visual_terms(visual[match.visual_event_id]))
     for event in result.aligned_events:
         text = " ".join(speech[sid].original_text for sid in event.speech_event_ids)
@@ -314,7 +361,7 @@ def assess_evidence_sufficiency(result: AlignmentResult, *, speech_events: Seque
         elif not event.visual_event_ids and any(terms & (ACTIONS | INGREDIENTS) for terms in spoken):
             issues.append(("missing visual evidence", "visual", "high"))
         elif event.visual_event_ids and any(
-            (terms & (ACTIONS | INGREDIENTS | STATES)) - supported[sid]
+            (sid in partial and not supported[sid]) or (terms & (ACTIONS | INGREDIENTS | STATES)) - supported[sid]
             for sid, terms in zip(event.speech_event_ids, spoken, strict=True)
         ):
             issues.append(("partial visual support for narrated ingredients, states or actions", "visual", "high"))

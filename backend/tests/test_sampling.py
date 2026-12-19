@@ -348,3 +348,35 @@ def test_small_budget_reserves_distinct_middle_frame_even_when_edge_scores_highe
     selected, _ = _choose_candidates(candidates, frame_budget=3, baseline_fraction=.25,
                                      duplicate_distance=2, min_timestamp_separation_seconds=.05)
     assert selected == [(0, "beginning"), (3, "temporal_coverage"), (4, "ending")]
+
+
+def test_narration_targets_are_cache_scoped_and_inside_the_window(tmp_path):
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"targeted video")
+    candidates = [candidate(float(i)) for i in range(1, 10)]
+
+    def extract(_source, timestamps, output_dir, **kwargs):
+        frames = []
+        for t in timestamps:
+            path = output_dir / f"{t}.jpg"
+            path.write_bytes(b"jpeg")
+            frames.append(ExtractedFrame(path=str(path), requested_seconds=t, actual_seconds=t))
+        return frames
+
+    def select(targets):
+        return sample_timestamp_window(source, "test", tmp_path / "out", 1, 9, frame_budget=2,
+                                       target_seconds=targets, exclude_timestamps_seconds=[4])
+
+    with (
+        patch("app.processing.sampling.sampler.probe_video", return_value=metadata(10)),
+        patch("app.processing.sampling.sampler._analyze_candidates", return_value=(candidates, 1., 60)),
+        patch("app.processing.sampling.sampler.extract_frames", side_effect=extract),
+    ):
+        first = select([3, 5])
+        assert [f.actual_seconds for f in first.frames] == [3, 5]
+        assert select([3, 5]).statistics.cache_hit
+        second = select([4, 8])
+        assert not second.statistics.cache_hit
+        assert [f.actual_seconds for f in second.frames] == [3, 8]
+        with pytest.raises(ValueError):
+            select([12])

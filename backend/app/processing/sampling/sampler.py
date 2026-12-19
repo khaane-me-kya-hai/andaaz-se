@@ -35,6 +35,7 @@ def _cache_key(
     excluded_timestamps: Sequence[float],
     excluded_frame_ids: Sequence[str],
     output_dir: Path,
+    targets: Sequence[float] = (),
 ) -> str:
     payload = {
         "schema": 2,
@@ -47,6 +48,8 @@ def _cache_key(
         "excluded_frame_ids": sorted(excluded_frame_ids),
         "output_dir": str(output_dir),
     }
+    if targets:
+        payload["retrieval_targets"] = list(targets)
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -132,6 +135,7 @@ def _sample(
     ffprobe_bin: str | Path | None,
     timeout_seconds: float,
     cache_dir: str | Path | None,
+    target_seconds: Sequence[float] = (),
 ) -> SamplingResult:
     source = Path(video_path).expanduser().resolve()
     if not source.is_file():
@@ -168,6 +172,7 @@ def _sample(
             end_seconds=window_end,
             excluded_timestamps=excluded_times,
             excluded_frame_ids=exclude_frame_ids,
+            targets=target_seconds,
             output_dir=Path(output_dir).expanduser().resolve(),
         )[:32]
         + ".json"
@@ -208,13 +213,32 @@ def _sample(
             filtered.append(candidate)
         candidates = filtered
 
-    selected, suppressed = _choose_candidates(
-        candidates,
-        frame_budget=config.frame_budget,
-        baseline_fraction=config.baseline_fraction,
-        duplicate_distance=config.near_duplicate_hamming_distance,
-        min_timestamp_separation_seconds=config.min_timestamp_separation_seconds,
-    )
+    if target_seconds and candidates:
+        # A merged retrieval window can span most of a clip. Use the nearest
+        # available decoded candidates to the narrated gaps, not its edges.
+        selected = []
+        suppressed = 0
+        for target in target_seconds:
+            for i in sorted(range(len(candidates)), key=lambda i: (
+                abs(candidates[i].requested_seconds - target), -candidates[i].importance_score, i
+            )):
+                if abs(candidates[i].requested_seconds - target) > effective_interval + 1e-6:
+                    break
+                if all(abs(candidates[i].requested_seconds - candidates[j].requested_seconds)
+                       > config.min_timestamp_separation_seconds for j, _ in selected):
+                    selected.append((i, "temporal_coverage"))
+                    break
+            if len(selected) == config.frame_budget:
+                break
+        selected.sort()
+    else:
+        selected, suppressed = _choose_candidates(
+            candidates,
+            frame_budget=config.frame_budget,
+            baseline_fraction=config.baseline_fraction,
+            duplicate_distance=config.near_duplicate_hamming_distance,
+            min_timestamp_separation_seconds=config.min_timestamp_separation_seconds,
+        )
     if not selected:
         result = _build_result(
             source_video_id=source_video_id,
@@ -327,6 +351,7 @@ def sample_timestamp_window(
     frame_budget: int = 8,
     exclude_frame_ids: Sequence[str] = (),
     exclude_timestamps_seconds: Sequence[float] = (),
+    target_seconds: Sequence[float] = (),
     config: SamplingConfig | None = None,
     ffmpeg_bin: str | Path | None = None,
     ffprobe_bin: str | Path | None = None,
@@ -340,6 +365,8 @@ def sample_timestamp_window(
         raise ValueError("sampling window timestamps must be finite")
     if start_seconds < 0 or end_seconds < start_seconds:
         raise ValueError("sampling window must be nonnegative and ordered")
+    if any(not math.isfinite(t) or not start_seconds <= t <= end_seconds for t in target_seconds):
+        raise ValueError("Targets must be finite and inside the window")
     if frame_budget < 1:
         raise ValueError("frame_budget must be at least one")
     if any(not math.isfinite(timestamp) or timestamp < 0 for timestamp in exclude_timestamps_seconds):
@@ -358,6 +385,7 @@ def sample_timestamp_window(
         end_seconds=end_seconds,
         exclude_frame_ids=exclude_frame_ids,
         exclude_timestamps_seconds=exclude_timestamps_seconds,
+        target_seconds=target_seconds,
         ffmpeg_bin=ffmpeg_bin,
         ffprobe_bin=ffprobe_bin,
         timeout_seconds=timeout_seconds,

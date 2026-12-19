@@ -1,4 +1,4 @@
-"""Connect RecipeAlign recommendations to sparse sampling and Bedrock vision.
+"""Connect RecipeAlign recommendations to sparse sampling and the configured vision provider.
 
 The caller supplies an already analyzed video and a VisionService. This module
 never creates AWS clients or substitutes generated observations on failure.
@@ -17,6 +17,7 @@ from app.processing.alignment import (
     AlignmentConfig, AlignmentResult, RetrievalRecommendation,
     align_results, reassess_after_evidence,
 )
+from app.processing.alignment.vocabulary import ACTIONS, concepts
 from app.processing.sampling import SampledFrame, SamplingResult, sample_timestamp_window
 from app.processing.transcription.service import TranscriptionResult
 from app.processing.vision import VisionAccessBlockedError, VisionAnalysisResult, VisionService
@@ -106,6 +107,38 @@ def _windows(recommendations: Sequence[RetrievalRecommendation], duration: float
     return sorted(merged, key=lambda item: (_PRIORITY[item.priority], item.start_seconds, item.end_seconds))
 
 
+def _target_times(
+    window: RetrievalWindow, alignment: AlignmentResult, transcription: TranscriptionResult,
+    seen: set[float], budget: int,
+) -> list[float]:
+    """Spread the budget over unanswered speech, farthest from existing frames first."""
+    targets = set(window.target_aligned_event_ids)
+    speech_ids = {sid for event in alignment.aligned_events if event.id in targets
+                  for sid in event.speech_event_ids}
+    centers = {}
+    for event in transcription.speech_events:
+        if event.id in speech_ids:
+            middle = (event.start_seconds + event.end_seconds) / 2
+            centers[middle] = centers.get(middle, False) or bool(concepts(event.original_text) & ACTIONS)
+    remaining = sorted(t for t in centers if window.start_seconds <= t <= window.end_seconds)
+    chosen: list[float] = []
+    anchors = seen or {window.start_seconds, window.end_seconds}
+    gaps = {t: min(abs(t - existing) for existing in anchors) for t in remaining}
+    while gaps and len(chosen) < budget:
+        best = max(gaps, key=gaps.get)
+        # A still cannot substantiate motion. Prefer a short ordered pair
+        # around action narration when there is room in this batch.
+        if centers[best] and len(chosen) + 2 <= budget:
+            points = [max(window.start_seconds, best - 0.5), min(window.end_seconds, best + 0.5)]
+        else:
+            points = [best]
+        chosen.extend(points)
+        del gaps[best]
+        for t in gaps:
+            gaps[t] = min(gaps[t], *(abs(t - pt) for pt in points))
+    return chosen
+
+
 def _merge_by_id(original: Sequence[VisualEvent], additions: Sequence[VisualEvent]) -> list[VisualEvent]:
     merged = {event.id: event for event in original}
     for event in additions:
@@ -116,6 +149,9 @@ def _merge_by_id(original: Sequence[VisualEvent], additions: Sequence[VisualEven
 
 
 def _merge_vision(original: VisionAnalysisResult, additions: Sequence[VisionAnalysisResult]) -> VisionAnalysisResult:
+    if any((item.model_provider, item.model_id) != (original.model_provider, original.model_id)
+           for item in additions):
+        raise ValueError("Retrieved evidence must use the original vision provider and model")
     events = _merge_by_id(original.visual_events, [event for result in additions for event in result.visual_events])
     observations = {item.model_dump_json(): item for item in original.observations}
     for result in additions:
@@ -124,6 +160,7 @@ def _merge_vision(original: VisionAnalysisResult, additions: Sequence[VisionAnal
     keys = [original.cache_key, *(item.cache_key for item in additions)]
     return VisionAnalysisResult(
         source_video_id=original.source_video_id, visual_events=events,
+        model_provider=original.model_provider, model_id=original.model_id,
         observations=list(observations.values()),
         frames_analyzed=original.frames_analyzed + sum(item.frames_analyzed for item in additions),
         request_count=original.request_count + sum(item.request_count for item in additions),
@@ -251,9 +288,11 @@ def run_adaptive_retrieval(
                              vision_service.max_requests // retry_cost * vision_service.batch_size,
                              request_room // retry_cost * vision_service.batch_size)
             attempted_windows.append(window)
+            targets = _target_times(window, current, transcription, seen_times, allocation)
             sampling = sample_window(
                 video_path, source_id, output_dir, window.start_seconds, window.end_seconds,
                 interval_seconds=cfg.interval_seconds / number, frame_budget=allocation,
+                target_seconds=targets,
                 exclude_frame_ids=sorted(seen_ids), exclude_timestamps_seconds=sorted(seen_times),
             )
             if sampling.source_video_id != source_id:

@@ -277,3 +277,45 @@ def test_shared_verb_cannot_hide_unknown_foods_but_clear_pronouns_still_work():
     for text in ("chop kohlrabi", "chop turnip"):
         assert not align_events("video-1", [speech(text=text)], [visual(text="chopping rutabaga")]).matches
     assert align_events("video-1", [speech(text="इन्हें काटेंगे")], [visual(text="chopping nuts")]).matches
+
+
+def test_occluded_target_can_link_to_simultaneous_tool_action_but_is_not_verified():
+    narration = speech(text="अब हम सब्जी और आलू को ढक कर दस मिनट पकने देंगे", start=5.38, end=9.64)
+    lid = visual(text="metal lid covering the pan", time=6)
+    result = align_events("video-1", [narration], [lid])
+    assert len(result.matches) == 1
+    assert "partial support" in result.matches[0].reason
+    assert not result.sufficiency[0].sufficient
+    assert result.retrieval_recommendations[0].missing_evidence_type == "visual"
+    for text in ("metal lid on the pan", "lid covering chicken in a pan", "pan"):
+        assert not align_events("video-1", [narration], [visual(text=text, time=6)]).matches
+    assert not align_events("video-1", [narration], [visual(text=lid.description, time=5)]).matches
+
+
+@pytest.mark.parametrize("kind,name,utterance", [
+    ("ingredient", "Quinoa (किनोआ)", "अब किनोआ डालें"),
+    ("ingredient", "Kohlrabi", "chop kohlrabi"),
+    ("utensil", "Mandoline", "use the mandoline"),
+    ("utensil", "Stone grinder", "use the stone grinder"),
+])
+def test_event_local_names_can_link_unlisted_objects_without_global_learning(kind, name, utterance):
+    obj = VisionObservation(kind=kind, description=name, supporting_frame_ids=["frame-v1"],
+                            confidence=.9, certainty="visible")
+    s = speech(text=utterance)
+    v = visual(text=name)
+    r = align_events("video-1", [s], [v], observations=[obj])
+    assert r.matches and not r.sufficiency[0].sufficient
+    assert not align_events("video-1", [s], [v]).matches
+    assert not align_events("video-1", [s], [v], observations=[obj.model_copy(
+        update={"supporting_frame_ids": ["unrelated"]})]).matches
+    assert not align_events("video-1", [s], [v], observations=[obj.model_copy(
+        update={"certainty": "uncertain"})]).matches
+    assert not align_events("video-1", [speech(text="do not " + utterance)], [v], observations=[obj]).matches
+
+
+def test_local_name_does_not_match_substrings_or_connect_unrelated_steps():
+    name = "Stone grinder"
+    obj = VisionObservation(kind="utensil", description=name, supporting_frame_ids=["frame-v1"],
+                            confidence=.9, certainty="visible")
+    for text in ["grinder", "stone grinders", "stone"]:
+        assert not align_events("video-1", [speech(text=text)], [visual(text=name)], observations=[obj]).matches

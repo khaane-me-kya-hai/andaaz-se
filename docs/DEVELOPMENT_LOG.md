@@ -285,3 +285,25 @@ For an offline PowerShell comparison, use reports from the same clip and the ori
 Expect counts, matching times, rejected-pair reasons and recommendations. Exit zero means replay succeeded, including when no pair is supported. Use --output with a new path under .cache to save private evidence. Review matched times against the original clip. This command performs no sampling, transcription, inference, retrieval or publishing. Replaying old evidence cannot fill unsampled intervals.
 
 Local verification passed with 530 backend tests including FFmpeg, a 50-case synthetic positive/negative language matrix, provenance, retrieval and replay regressions, Python compilation, 13 frontend tests, type checking and the production build. No live AWS or Gemini calls. The vocabulary is finite and negation handling is conservative. These synthetic examples do not measure accuracy on unseen recipes.
+
+## RecipeAlign local object names and targeted retrieval — 2026-12-19
+
+The earlier offline replay preserved all events but made zero links. RecipeAlign now recognizes partial support when a simultaneous visible action uses a tool and the named food is obscured. Short literal ingredient and utensil labels (including a parenthesized translation) can be matched without a global vocabulary entry. They must be bound to the same visible observation and frame IDs. The Gemini prompt requests concise names without expanding the response schema or sending narration. Partial support requires further evidence or review. Unknown words, negation, ambiguous targets and unseen actions remain limitations.
+
+The production adaptive retrieval loop prioritizes unobserved narration within merged windows and selects nearby pairs for motion when budget permits. It preserves the original provider and model, rejecting mixed batches. Existing cumulative budgets and the two-attempt ceiling remain. A replay can optionally exercise one batch on a local clip of up to 60 seconds. Use original reports from the same clip, including the initial sampling report. Never overwrite them. From the repository root in PowerShell run
+
+```powershell
+$py = ".\\.venv\\Scripts\\python.exe"
+$clipArgs = @("scripts/recipealign_replay.py", "--video-id", "gajar-halwa-test-001", "--transcript", ".cache/transcription-smoke-report.json", "--vision", ".cache/halwa/vision-result.json", "--sampling", ".cache/halwa/sampling.json", "--clip", ".cache/test-videos/gajar_halwa_45s.mp4")
+& $py @clipArgs
+```
+
+The default local preview validates audio and frame identity and prints selected timestamps and image paths if retrieval is needed. Keep the clip and cached frames unchanged. Only with permission to share these images and after verifying project quota, set AI_PROVIDER, GEMINI_MODEL, GEMINI_API_KEY and GEMINI_SMOKE_FREE_TIER_CONFIRMED as for the Gemini smoke. To authorize at most one new request (four frames, no retry, up to 2048 output tokens) run
+
+```powershell
+& $py @clipArgs --allow-external-ai --confirm-free-tier --retrieval-output .cache/halwa/retrieval-check.json
+```
+
+Expect Before, After, NewRequests and Status. An existing file is protected. The private output contains merged vision, alignment, attempts and unresolved candidates. An attempt limit can leave genuine gaps. No AWS request or repeat transcription is needed. This check does not invoke extraction or publication.
+
+Local checks passed with 540 backend tests, FFmpeg, Python compilation, 13 frontend tests, type checking and production build. An initial single-image motion test failed until pairing was implemented. A synthetic CLI test caught the old report lookup after retrieval and now passes using the merged events. No live provider calls were made. Real improvement requires manual review of the clip and retrieved frames.

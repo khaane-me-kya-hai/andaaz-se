@@ -366,7 +366,7 @@ class VisionService:
             "schema": 1, "source_video_id": frames[0].source_video_id if frames else None,
             "images": image_items, "provider": self.provider, "model": self.model_id,
             "region": self.config.aws_bedrock_region if self.provider == "bedrock" else None,
-            "prompt_version": PROMPT_VERSION + ("-compact-v2" if self.provider == "gemini" else ""), "batch_size": self.batch_size,
+            "prompt_version": PROMPT_VERSION + ("-compact-v3" if self.provider == "gemini" else ""), "batch_size": self.batch_size,
             "max_tokens": self.max_output_tokens, "temperature": 0,
             "prompt_context": prompt_context, "checkpoint_ids": sorted(checkpoint_ids),
         }
@@ -506,6 +506,9 @@ class VisionService:
                         config=types.GenerateContentConfig(
                             system_instruction=_SYSTEM_PROMPT + (
                                 " Use only the schema's kind values. Omit inapplicable optional fields."
+                                " For a clearly identified ingredient or utensil, prefer a concise object"
+                                " name with its Hindi equivalent in parentheses when known. Never guess."
+                                " Describe actions separately. Reference only the frames showing each observation."
                                 " For an unrelated image with"
                                 " no cooking evidence, return an empty observations array."
                             ),

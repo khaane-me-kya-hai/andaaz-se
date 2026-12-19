@@ -206,3 +206,31 @@ def concepts(text: str) -> set[str]:
 
 def negated(text: str) -> bool:
     return any(word in _NEGATION or word.endswith("n't") for word in tokens(text))
+
+
+def object_labels(description: str) -> tuple[tuple[str, ...], ...]:
+    """Read short, literal object names, optionally paired across scripts.
+
+    These labels are scoped to one observation. Never extend the global index
+    from a provider response or accept individual words from a longer phrase.
+    """
+    match = re.fullmatch(r"([^()\n]{1,60})(?:\s*\(([^()\n]{1,60})\))?", description.strip())
+    if not match or negated(description):
+        return ()
+    labels = []
+    for part in match.groups():
+        if not part:
+            continue
+        words = tuple(tokens(part))
+        if not 1 <= len(words) <= 4 or any(w in _CONNECTORS for w in words):
+            return ()
+        if any(char.isdigit() for char in part) or concepts(part) & (ACTIONS | STATES):
+            return ()
+        if len("".join(words)) >= 3 and not concepts(part):
+            labels.append(words)
+    return tuple(labels)
+
+
+def mentions_label(words: list[str], labels: tuple[tuple[str, ...], ...]) -> bool:
+    return any(tuple(words[i:i + len(label)]) == label
+               for label in labels for i in range(len(words) - len(label) + 1))
