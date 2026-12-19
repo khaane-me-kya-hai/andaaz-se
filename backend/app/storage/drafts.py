@@ -221,7 +221,7 @@ class DynamoClarificationRepository:
             body=writes[0][0], graph=writes[1][0], validation=writes[2][0],
         ), writes
 
-    def _check_cases(self, draft: ClarificationDraft, previous: dict, current: dict) -> None:
+    def _check_cases(self, draft: ClarificationDraft, previous: dict, current: dict, relay_case=None) -> None:
         if len(current) != len(draft.cases) or not previous.keys() <= current.keys():
             raise PersistenceConflict("Clarification history cannot be removed or duplicated")
         requests = {request.id: request for request in draft.current_revision.validation.clarification_requests}
@@ -231,6 +231,8 @@ class DynamoClarificationRepository:
             before = previous.get(case.id)
             after = current[case.id]
             if before is None:
+                if relay_case is not None and case == relay_case:
+                    continue
                 if (case.status != Status.PENDING or case.revision_id != draft.current_revision_id
                     or case.submission is not None or case.review is not None or requests.get(case.request.id) != case.request):
                     raise PersistenceConflict("A new case must be a pending request from the current validation")
@@ -286,6 +288,23 @@ class DynamoClarificationRepository:
             raise PersistenceConflict("The revision changes more than its approved corrections")
 
     def save(self, draft: ClarificationDraft, *, expected_version: int | None) -> None:
+        self._save(draft, expected_version=expected_version)
+
+    def append_relay(self, draft, case, publication, version):
+        """Only this entry point can append a submitted proposal, guarded by live consent."""
+        if (draft.id != publication.draft_id or draft.current_revision_id != publication.revision_id
+                or draft.current_revision.graph.id != publication.graph_id
+                or case.revision_id != draft.current_revision_id or case.status != Status.ANSWERED
+                or not case.request.id.startswith("relay:") or case.review or not case.submission
+                or not case.request.evidence):
+            raise PersistenceConflict("Invalid proposal")
+        guard = self.owner.table.check(self.owner.pk, "RELAY#" + token(publication.id),
+            "write_version = :v AND relay_enabled = :on", {":v": version, ":on": True})
+        draft.cases.append(case)
+        draft.version += 1
+        self._save(draft, expected_version=draft.version - 1, relay_case=case, guard=guard)
+
+    def _save(self, draft, *, expected_version, relay_case=None, guard=None):
         if draft.version != (expected_version or 0) + 1 or not draft.revisions:
             raise ConcurrentDraftUpdate("The submitted draft version is invalid")
         ordered = draft.revisions
@@ -319,7 +338,7 @@ class DynamoClarificationRepository:
             raise PersistenceConflict("Only one successor of the current revision may be saved")
 
         index = _case_index(draft.cases)
-        self._check_cases(draft, head["case_index"] if head else {}, index)
+        self._check_cases(draft, head["case_index"] if head else {}, index, relay_case)
         self._check_corrections(draft, head)
         self.owner.check_evidence(source_id, source_key, *draft.cases, *new)
         item = {
@@ -344,7 +363,7 @@ class DynamoClarificationRepository:
         if not head or head["cases"] != cases_ref.model_dump(mode="json"):
             self.owner.write(cases_ref, case_data)
         try:
-            table.commit(*writes)
+            table.commit(*writes, *([guard] if guard else []))
         except PersistenceConflict as exc:
             observed = self._head(draft.id)
             if not observed or observed["write_version"] != draft.version or observed["fingerprint"] != fingerprint:

@@ -1,5 +1,6 @@
 "use client";
 
+import { ReproductionSummary } from "../../../components/recipe-relay";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -168,6 +169,7 @@ function Session({ sessionId }: { sessionId: string }) {
       {busy && <Notice>Saving cooking progress…</Notice>}
       {failure && <Notice error>{failure}</Notice>}
     </div>
+    {!open && <ReproductionSummary key={session.id} session={session} />}
     <div className="editor-grid">
       <div className="stack">
         <section className="stack">

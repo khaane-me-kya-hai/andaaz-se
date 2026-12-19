@@ -91,6 +91,14 @@ export function createApi(token: string, onUnauthorized: () => void = () => {}, 
     publish: (id: string, revision: string, approval: string, signal?: AbortSignal) =>
       request<Published>(revisionPath(id, revision) + "/publish", signal, { body: { approval_id: approval } }),
     published: (id: string, signal?: AbortSignal) => request<Published>(recipePath(id) + "/published", signal),
+    relay: (id: string, signal?: AbortSignal) =>
+      request<{ publication_id: string; revision_id: string; version: number; owner: boolean; enabled: boolean;
+        current: boolean; choices: { id: string; kind: string; text: string }[] }>(recipePath(id) + "/relay", signal),
+    inviteRelay: (id: string, publication_id: string, version: number, enabled: boolean) =>
+      request<{ version: number }>(recipePath(id) + "/relay/invitation", undefined, { body: { publication_id, version, enabled } }),
+    proposeRelay: (id: string, body: { publication_id: string; session_id: string; claim_id: string;
+        text: string; reason: string; consent: boolean }) =>
+      request<{ id: string; status: string }>(recipePath(id) + "/relay/proposals", undefined, { body }),
     askRecipe: (id: string, body: {
       question: string; revision_id?: string; session_id?: string; language?: "en" | "hi" | "hinglish" | "auto";
       quantity_scale?: number; related_claim_id?: string; target_utensil?: { utensil_id: string; version: number };

@@ -244,3 +244,12 @@ Implemented as a refinement of the existing CookGraph and recipe-question path o
 The offline answer benchmark exercises 120 question cases over five synthetic graphs and checks supported answer text, citations, abstention, and intent/language behavior. Hosted CI run #50 passed on commit b187f5fa8554f60a43e2ebdd3e37a556f819b63d. The workflow reported 469 backend tests passing, plus frontend tests, type-check, build, and the recipe privacy/publication, Translator/CookSync, and GraphRAG browser scenarios. No provider inference, paid API, live AWS call, or deployment is used. This does not validate real-world semantic coverage or actual video recognition.
 
 Prompt 21 handoff preserves the existing session record and tracker model. Corrections should flow through approved draft mutation and revalidation before a new immutable publication. Camera suggestions require user confirmation, and no Prompt 21 behavior is included here.
+
+## 21R · Private reproduction summaries and opt-in Recipe Relay
+
+Extended the CookSync and Recipe Overview views. Relay uses existing authenticated
+reviewer grants, an owner-scoped invitation per publication, and answered cases
+in the current Recipe Studio review workflow. Added independent review,
+duplicate protection, consent checks and tests through successor publication
+with an older pinned session. Extended browser tests for reviewer submission
+and GraphRAG citation playback. Local fixtures only. Live AWS remains pending.

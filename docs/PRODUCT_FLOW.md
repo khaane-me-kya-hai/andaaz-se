@@ -53,7 +53,7 @@ The selected production application is the connected PKS stack from main plus th
 
 The pipeline uses FFmpeg/FFprobe, sparse OpenCV frame sampling, Transcribe, configurable Bedrock/Gemini vision and Strands extraction, RecipeAlign, bounded adaptive evidence retrieval, deterministic CookGraph and TacitVerify, expert clarification, durable S3/DynamoDB artifacts, and private publication. Bedrock remains the default. Gemini requires per-job explicit consent before external processing. Google AI Studio unpaid-service terms allow provider use of submitted content for product improvement and possible human review. Automated tests use synthetic media and mocks. Bedrock live access remains blocked by ValidationException: Operation not allowed. Gemini account access is unverified. No live AWS calls or external inference were run for this integration.
 
-The CookSync view includes optional local camera preview and sparse, consented camera-frame perception. Prompt 18R adds read-only deterministic assessments tied to active graph checkpoints and cautious prerequisite warnings for explicit visible action findings. Assessments retain original evidence references and can seek the existing reference player. They remain proposals. The API marks findings uncertain, and only the cook's existing manual controls change progress. The assessment uses graph wording and current-session findings, not direct image-to-image comparison. Prompt 19R adds action-aware reference playback and confirmed-quantity scaling. Remaining gaps include camera recognition validation and optional gated automatic advancement, image comparison against authorized original frames, contextual GraphRAG answers, a reproduction summary, and Recipe Relay. Relay is not a completed sharing feature. Keep five views and all 12 journey stages as the target. See IMPLEMENTATION_STATUS.md for readiness and the reuse-first 19R–22R sequence.
+The CookSync view includes optional local camera preview and sparse, consented camera-frame perception. Prompt 18R adds read-only deterministic assessments tied to active graph checkpoints and cautious prerequisite warnings for explicit visible action findings. Assessments retain original evidence references and can seek the existing reference player. They remain proposals. The API marks findings uncertain, and only the cook's existing manual controls change progress. The assessment uses graph wording and current-session findings, not direct image-to-image comparison. Prompt 19R adds action-aware reference playback and confirmed-quantity scaling. Camera recognition needs live evaluation. Automatic advancement and direct image comparison remain optional future work. See the 20.1R and 21R sections below for question answering and Relay.
 
 ## Reuse-first roadmap and extension points
 
@@ -63,7 +63,7 @@ The CookSync view includes optional local camera preview and sparse, consented c
 | 18R | Tracker in backend/app/processing/cooksync/tracker.py, pinned CookGraph queries, session event history, and the existing CookSync camera/player components | Implemented as read-only, graph-grounded checkpoint assessment and cautious prerequisite warnings. No camera-driven state advancement. Remaining work is recognition validation, authorized reference-image comparison, and any separately approved auto-advance mode. |
 | 19R | Existing CookSync action references in `frontend/app/cooksync/[sessionId]/page.tsx` and `frontend/components/evidence.tsx`, plus `backend/app/processing/translation.py` | Implemented. Playback focus follows an active confirmed action and then the next available action, with manual reference previews. A bounded 1×–4× display scale applies only to confirmed numeric quantities and preserves source wording and original audio. |
 | 20R | Bounded graph/evidence queries in backend/app/processing/graph/queries.py, validated recipe and clarification artifacts, existing authorized recipe routes | Add evidence-grounded GraphRAG retrieval with citations and abstention when authorized evidence is insufficient. |
-| 21R | Durable event history in backend/app/storage/cooking_sessions.py, CookSync UI and the locked Recipe Relay view | Add reproduction summaries and opt-in proposals. Require expert approval and revalidation before publication. |
+| 21R | Durable event history in backend/app/storage/cooking_sessions.py, CookSync UI and the locked Recipe Relay view | Implemented as inline panels with separate consent, independent review and revalidation in Recipe Studio. |
 | 22R | Existing .github/workflows/ci.yml, current private storage/auth boundaries and deployment documentation | Final deployment and evaluation. Check cost, privacy, access control, recovery, and the full 12-stage journey. |
 
 All future work must reuse existing contracts and tests before adding modules. Provider selection must be explicit and configurable. Keep Bedrock and Strands in the architecture, do not switch providers automatically, and do not send private family media to any external provider without explicit authorization. The AI_PROVIDER setting selects one provider for vision and extraction. Gemini account free-tier eligibility is not guaranteed and no paid fallback is allowed. Do not provision AWS resources or execute inference as routine verification.
@@ -78,3 +78,41 @@ From Recipe Overview and an active CookSync session, the user can ask a bounded 
 The recipe page and active CookSync page share the existing RecipeQuestion component and authenticated ask route. The user can select a response language and, for quantities, a scale from one to four. Confirmed personal utensil calibrations are offered through the existing calibration service. A question about a cited fact can provide one graph-bound claim as follow-up context. Citation controls seek to source evidence in the existing video player.
 
 CookSync answers use the session’s pinned publication and revision and summarize only read-only, recorded progress. The answer does not claim an unconfirmed action was skipped. Invalid context, unsupported details, and missing evidence produce clarification or abstention. Questions are transient and are not stored. Answers are deterministic and do not call a model provider.
+
+## 21R · Reproduction summary and Recipe Relay
+
+Finish or end a CookSync session to see a private summary derived from the
+pinned session and replayed events. It separates manual progress and corrections,
+excluded records, open checks and tentative camera findings. The selected
+utensil comes from the session snapshot. The display multiplier is transient,
+so it cannot establish what the cook used.
+
+In Recipe Overview, open Recipe Relay and allow suggestions for the current
+publication. The owner and reviewers already invited through recipe grants
+can use it. This opt-in grants no additional media rights. Closing suggestions
+blocks future submissions and leaves submitted reviews intact. Every new
+publication starts closed.
+
+In the summary, select a sourced detail, enter replacement wording and an
+observation, then explicitly consent to sharing. The review team sees the
+author, outcome category, original evidence, proposed text and reason.
+The session log, camera frames and personal utensil are not shared.
+Original references describe the earlier recipe. They do not verify the
+proposed change.
+
+Use Recipe Studio for independent review. A rejection closes the proposal.
+The owner applies approved corrections to a new draft, which rebuilds the graph
+and runs TacitVerify. Resolve any outstanding issues before separate owner
+approval and private publication. The earlier publication remains usable,
+including by sessions pinned to it.
+
+### Authenticated recipe routes
+
+Under `/api/recipes/{recipe_id}/relay`, GET returns the current publication,
+versioned invitation state and eligible claim choices. POST to `/invitation`
+with publication_id, version and enabled as the owner. POST to `/proposals`
+with publication_id, session_id, claim_id, text, reason and consent set to true.
+Only the latest published revision matching the current draft accepts proposals.
+Updates conditionally check the invitation in the same DynamoDB transaction as
+the draft write. Repeating the same proposal returns the existing case while
+that revision remains current and open. Refresh after a conflict.

@@ -116,6 +116,21 @@ try {
   assert.ok(await page.getByText("one katori", { exact: true }).count() > 0);
   await page.getByRole("link", { name: "Start cooking" }).waitFor();
   const questionPanel = page.locator('section[aria-label="Ask about this recipe"]');
+  const citationResponse = page.waitForResponse(r => r.url().endsWith("/ask") && r.request().method() === "POST");
+  await questionPanel.getByLabel("Ask in English, Hindi, or Hinglish").fill("Show me where she stirred onion in the video");
+  await questionPanel.getByRole("button", { name: "Ask", exact: true }).click();
+  const answerBody = await (await citationResponse).json();
+  const cited = answerBody.citations.find(c => c.evidence.start_seconds !== null &&
+    !["human", "external"].includes(c.evidence.source_kind));
+  assert.ok(cited);
+  const originalPlayer = page.getByLabel("Original cooking video");
+  await page.waitForFunction(() => document.querySelector('video[aria-label="Original cooking video"]')?.readyState >= 1);
+  await originalPlayer.evaluate((v, seconds) => { v.currentTime = seconds > 1 ? 0 : 2; }, cited.evidence.start_seconds);
+  await questionPanel.getByRole("button", { name: "Watch source" }).first().click();
+  await page.waitForFunction(expected => {
+    const v = document.querySelector('video[aria-label="Original cooking video"]');
+    return !v.seeking && Math.abs(v.currentTime - expected) < 0.15;
+  }, cited.evidence.start_seconds);
   await questionPanel.getByLabel("Ask in English, Hindi, or Hinglish").fill("How much onion?");
   await questionPanel.getByRole("button", { name: "Ask", exact: true }).click();
   const questionAnswer = questionPanel.locator('div[aria-live="polite"] p').first();

@@ -3,6 +3,7 @@
 from fastapi import APIRouter, HTTPException
 
 from app.api.auth import Authenticated
+from app.api.relay import router as relay_router
 from app.api.contracts import (
     AnswerRequest, ApiId, ApplyRequest, ApprovalReceipt, ApprovePublicationRequest, CookingAction,
     CookingInstructions, DraftRevisionResponse, EvidenceItem, PublishedSummary, PublishRequest,
@@ -208,3 +209,6 @@ def ask_recipe(recipe_id: ApiId, request: RecipeQuestion, actor: Authenticated, 
         request.question, recipe_id, revision_id, graph, session=session, tracker=tracker if session else None,
         language=request.language, translation=translation, related_claim_id=request.related_claim_id,
     ))
+
+
+router.include_router(relay_router)

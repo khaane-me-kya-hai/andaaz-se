@@ -76,6 +76,9 @@ try {
   await owner.waitForURL(origin + "/recipes/*");
   await owner.getByRole("heading", { level: 1, name: "Family onions" }).waitFor();
 
+  await owner.getByText("Recipe Relay", { exact: true }).click();
+  await owner.getByRole("button", { name: "Allow suggestions from invited reviewers" }).click();
+  await owner.getByRole("button", { name: "Close suggestions" }).waitFor();
   // Change and delete the owner's mapping after publication.
   await owner.getByRole("link", { name: "My utensils" }).click();
   await owner.getByRole("button", { name: "Edit " + source }).click();
@@ -203,6 +206,14 @@ try {
   await family.getByRole("button", { name: "Finish session" }).click();
   await family.getByRole("heading", { name: "Session completed", exact: true }).waitFor();
   await snapshot(family, "cooksync-completed");
+  await family.getByRole("heading", { name: "How this cook went" }).waitFor();
+  await family.getByText("Recipe Relay", { exact: true }).click();
+  await family.getByLabel("Original detail").selectOption("stir");
+  await family.getByLabel("Proposed replacement").fill("Stir the onions gently");
+  await family.getByLabel("What did you observe?").fill("Gentle stirring helped");
+  await family.getByRole("checkbox", { name: /Share my identity/ }).check();
+  await family.getByRole("button", { name: "Send suggestion for review" }).click();
+  await family.getByText(/Suggestion sent for independent review/).waitFor();
   await owner.goto(sessionUrl);
   await owner.getByLabel("Family access key").fill("owner".repeat(12));
   await owner.getByRole("button", { name: "Sign in" }).click();

@@ -180,11 +180,14 @@ class ClarificationService:
         if case.status != Status.ANSWERED or case.submission is None:
             raise InvalidClarificationTransition("Only a submitted answer can be reviewed")
         when = self._now()
+        relay = case.request.id.startswith("relay:")
+        if relay and case.submission.expert_id == actor_id:
+            raise PermissionError("An independent reviewer is required")
         if when < case.submission.submitted_at:
             raise ValueError("A review cannot precede submission")
         case.review = AnswerReview(reviewer_id=actor_id, reviewed_at=when, approved=approved, reason=reason)
         case.status = Status.APPROVED if approved else Status.REJECTED
-        if not approved:
+        if not approved and not relay:
             draft.cases.append(_case_for(draft.current_revision, case.request, case.attempt + 1))
         self._store(draft)
         return case

@@ -1,5 +1,6 @@
 "use client";
 
+import { RecipeRelay } from "../../../components/recipe-relay";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useRef, useState } from "react";
@@ -63,6 +64,7 @@ export default function RecipeOverview() {
       <p>Added {dateLabel(recipe.published_at)}</p>
       <Link className="primary" href={"/cooksync/start/" + encodeURIComponent(recipeId)}>Start cooking</Link>
     </PageHeading>
+    <RecipeRelay key={recipe.revision_id} recipeId={recipeId} revision={recipe.revision_id} />
     <div className="editor-grid overview-grid">
       <div className="stack">
         <RecipeMeasurements key={recipe.recipe_id + recipe.revision_id} recipe={recipe}

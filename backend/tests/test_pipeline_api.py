@@ -413,6 +413,59 @@ def test_complete_upload_clarification_and_private_publication(api, video_bytes)
     assert api.request("POST", "/media/download-url", actor="expert", json={"recipe_id": source}).status_code == 200
     assert api.media.signatures[-1] == api.media.copies[0][1]
     assert api.request("POST", "/media/download-url", json={**playback, "evidence_id": "forged"}).status_code == 404
+    # Relay is opt-in, publication bound, and never publishes during review.
+    relay = recipe + "/relay"
+    state = api.request("GET", relay).json()
+    assert not state["enabled"]
+    assert api.request("GET", relay, actor="outsider").status_code == 404
+    invitation = {"version": 0, "publication_id": state["publication_id"], "enabled": True}
+    change = {"session_id": str(session_id), "publication_id": state["publication_id"],
+              "claim_id": quantity_id, "text": "2 cups", "reason": "Measured during cooking", "consent": True}
+    def send(**updates):
+        return api.request("POST", relay + "/proposals", json={**change, **updates})
+    assert send().status_code == 403
+    assert api.request("POST", relay + "/invitation", actor="expert", json=invitation).status_code == 403
+    assert api.request("POST", relay + "/invitation", json=invitation).status_code == 200
+    assert api.request("POST", relay + "/invitation", json=invitation).status_code == 409
+    assert send().status_code == 409
+    ended = api.request("POST", "/cooking-sessions/" + str(session_id) + "/observations", json={
+        "event_id": str(uuid4()), "version": version_before,
+        "observation": {"source": "manual_confirmation", "value": {"kind": "abandon"}}})
+    assert ended.status_code == 200, ended.text
+    assert send(consent=False).status_code == 403
+    assert send(claim_id="missing").status_code == 422
+    assert send(publication_id="stale").status_code == 409
+    assert api.request("POST", relay + "/proposals", actor="expert", json=change).status_code == 404
+    proposal = send()
+    assert proposal.status_code == 200, proposal.text
+    assert send().json() == proposal.json()
+    review_path = final + "/clarifications/" + proposal.json()["id"] + "/review"
+    decision = {"approved": False, "reason": "Please clarify"}
+    assert api.request("POST", review_path, json=decision).status_code == 403
+    assert api.request("POST", review_path, actor="expert", json=decision).json()["status"] == "rejected"
+    assert not api.request("GET", recipe + "/clarifications").json()
+    key = send(reason="Verified with the family").json()["id"]
+    accepted = api.request("POST", final + "/clarifications/" + key + "/review", actor="expert",
+                           json={"approved": True, "reason": "Checked"})
+    assert accepted.json()["status"] == "approved"
+    applied = api.request("POST", final + "/corrections", json={"case_ids": [key]})
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["parent_id"] == corrected["id"]
+    assert applied.json()["validation"]["graph_id"] == applied.json()["graph"]["id"]
+    assert api.request("GET", recipe + "/published").json() == published
+    assert send().status_code == 409
+    assert api.request("POST", relay + "/invitation", json={**invitation, "version": 1, "enabled": False}).is_success
+    assert send().status_code == 403
+    successor = recipe + "/revisions/" + applied.json()["id"]
+    assert applied.json()["validation"]["status"] == "passed"
+    assert api.request("POST", successor + "/publish", json=publish).status_code == 409
+    receipt = api.request("POST", successor + "/publication-approval", json={"title": "Onion update"})
+    assert receipt.is_success, receipt.text
+    updated = api.request("POST", successor + "/publish", json={"approval_id": receipt.json()["id"]})
+    assert updated.json()["revision_id"] == applied.json()["id"]
+    assert not api.request("GET", relay).json()["enabled"]
+    old = api.request("GET", "/cooking-sessions/" + str(session_id)).json()
+    assert old["revision_id"] == corrected["id"]
 
 
 def test_duplicate_start_with_a_distinct_worker_while_request_is_running(api, video_bytes):
