@@ -3,20 +3,20 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CookAction } from "../../../components/cook-action";
-import { CookSyncCamera } from "../../../components/cooksync-camera";
-import { EvidenceList, OriginalVideo, type SeekRequest } from "../../../components/evidence";
-import { RecipeQuestion } from "../../../components/recipe-question";
-import { useApi } from "../../../components/session";
-import { Empty, Notice, PageHeading } from "../../../components/ui";
-import { ApiError, errorMessage } from "../../../lib/api";
+import { CookAction } from "../../../../components/cook-action";
+import { CookSyncCamera } from "../../../../components/cooksync-camera";
+import { EvidenceList, OriginalVideo, type SeekRequest } from "../../../../components/evidence";
+import { RecipeQuestion } from "../../../../components/recipe-question";
+import { useApi } from "../../../../components/session";
+import { Empty, Notice, PageHeading } from "../../../../components/ui";
+import { ApiError, errorMessage } from "../../../../lib/api";
 import {
   conditionLabels, eventDescription, type ActionState, type ConditionValue, type CookingSession,
   type ObservationRequest, type SessionObservation,
-} from "../../../lib/cooksync";
-import { formatMeasurement, adaptationReasons } from "../../../lib/translation";
-import { useLoad } from "../../../lib/use-load";
-import { evidenceTime } from "../../../lib/workflow";
+} from "../../../../lib/cooksync";
+import { formatMeasurement, adaptationReasons } from "../../../../lib/translation";
+import { useLoad } from "../../../../lib/use-load";
+import { evidenceTime } from "../../../../lib/workflow";
 
 export default function CookingPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
