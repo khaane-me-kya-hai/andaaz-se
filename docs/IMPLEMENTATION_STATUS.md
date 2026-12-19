@@ -194,3 +194,15 @@ The offline synthetic intent benchmark contains 32 English, Hindi and Hinglish e
 
 
 Prompt 20R synthetic evaluation result: the deterministic intent suite passed 32 of 32 cases (100% intent classification accuracy). End-to-end supported-answer accuracy, citation correctness, unsupported-claim count, abstention correctness, session-context correctness and model-call count were not independently benchmarked by this intent-only fixture. The implementation uses no question-answering model calls by construction.
+
+## Prompt 20.1R contextual GraphRAG refinement
+
+The canonical question route now uses Unicode-aware normalization, selected multilingual aliases, compound-ingredient safeguards, graph-backed intent handlers, and claim-level evidence citations. Quantity answers reuse Translator output and confirmed utensil calibration with bounded scale values. Session queries resolve the exact pinned publication/revision/graph and read progress without mutation. A related claim can be supplied for one follow-up when it belongs to that graph. Question text is not persisted.
+
+The offline answer benchmark contains 120 cases across five synthetic CookGraph fixtures, with supported answers, citations, abstentions, and language categories. Hosted CI is the verification authority for this remote-only change. Results and final branch SHA are recorded in the development log after CI completes. This synthetic benchmark does not establish performance on real recipes, noisy transcripts, or live video.
+
+**Readiness.** Deterministic graph-grounded answers are implemented for the supported intents and validated by hosted CI when the current run passes. Optional language-model synthesis remains disabled. No paid inference, live AWS calls, deployment, or external question transmission is part of this change. Broader language alias coverage and real-world recipe evaluation remain future work.
+
+### Prompt 21 handoff
+
+Future cooking-session work should extend the existing CookingSessions, SessionRecord, tracker, and manual observation/correction flows. A session is pinned to its publication, immutable revision, graph, and confirmed target utensil. Apply corrections through the approved draft correction and revalidation path before producing a new immutable publication. Keep camera findings as suggestions until the user confirms them. Do not persist question history or treat an unconfirmed action as missed. Do not create a second GraphRAG pipeline or introduce Prompt 21 product behavior as part of this refinement.

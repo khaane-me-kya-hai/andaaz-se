@@ -142,6 +142,36 @@ class ProceduralCookGraph:
         current = set(current_state_ids)
         return [item for item in transitions if item.prior_state_id in current]
 
+    def quantities_for_ingredient(self, ingredient_id: str) -> list[ExtractedClaim]:
+        """Return only quantity claims linked through the canonical has_quantity edge."""
+        if self._claim(ingredient_id).kind != "ingredient":
+            raise ValueError("Expected an ingredient claim ID")
+        return self._claims(edge.target for edge in self._edges(
+            claim_node_id(ingredient_id), relation="has_quantity",
+        ))
+
+    def ingredient_for_quantity(self, quantity_id: str) -> ExtractedClaim | None:
+        """Return the ingredient attached to one quantity, if the graph declares it."""
+        if self._claim(quantity_id).kind != "quantity":
+            raise ValueError("Expected a quantity claim ID")
+        sources = self._edges(claim_node_id(quantity_id), incoming=True, relation="has_quantity")
+        return self._claims(edge.source for edge in sources)[0] if sources else None
+
+    def actions_for_ingredient(self, ingredient_id: str) -> list[ExtractedClaim]:
+        """Return actions explicitly linked to an ingredient by uses_ingredient."""
+        if self._claim(ingredient_id).kind != "ingredient":
+            raise ValueError("Expected an ingredient claim ID")
+        return self._claims(edge.source for edge in self._edges(
+            claim_node_id(ingredient_id), incoming=True, relation="uses_ingredient",
+        ))
+
+    def dependent_actions(self, action_id: str) -> list[ExtractedClaim]:
+        """Return actions that explicitly depend on the supplied action."""
+        self._action(action_id)
+        return self._claims(edge.target for edge in self._edges(
+            claim_node_id(action_id), relation="dependency",
+        ))
+
     def ingredient_states(self, ingredient_id: str) -> list[ExtractedClaim]:
         if self._claim(ingredient_id).kind != "ingredient":
             raise ValueError("Expected an ingredient claim ID")

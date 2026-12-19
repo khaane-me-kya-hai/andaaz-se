@@ -91,13 +91,17 @@ export function createApi(token: string, onUnauthorized: () => void = () => {}, 
     publish: (id: string, revision: string, approval: string, signal?: AbortSignal) =>
       request<Published>(revisionPath(id, revision) + "/publish", signal, { body: { approval_id: approval } }),
     published: (id: string, signal?: AbortSignal) => request<Published>(recipePath(id) + "/published", signal),
-    askRecipe: (id: string, body: { question: string; revision_id?: string; session_id?: string }, signal?: AbortSignal) =>
+    askRecipe: (id: string, body: {
+      question: string; revision_id?: string; session_id?: string; language?: "en" | "hi" | "hinglish" | "auto";
+      quantity_scale?: number; related_claim_id?: string; target_utensil?: { utensil_id: string; version: number };
+    }, signal?: AbortSignal) =>
       request<{ status: "answered" | "insufficient_evidence" | "clarification_required"; intent: string; answer: string;
-        recipe_id: string; revision_id: string; session_id: string | null;
+        recipe_id: string; revision_id: string; session_id: string | null; language: "en" | "hi" | "hinglish"; composition_mode: "deterministic";
+        measurement_context: string | null;
         citations: { claim_id: string; attribution: string; evidence: {
           id: string; source_kind: string; source_id: string; start_seconds: number | null; end_seconds: number | null;
           uri: null; excerpt: string | null;
-        } }[]; related_claim_ids: string[]; uncertainties: string[] }>(recipePath(id) + "/ask", signal, { body }),
+        } }[]; related_claim_ids: string[]; uncertainties: string[]; session_event_ids: string[] }>(recipePath(id) + "/ask", signal, { body }),
     graph: (id: string, revision: string, signal?: AbortSignal) =>
       request<Graph>(recipePath(id) + "/graph" + revisionQuery(revision), signal),
     instructions: (id: string, signal?: AbortSignal) => request<Instructions>(recipePath(id) + "/instructions", signal),

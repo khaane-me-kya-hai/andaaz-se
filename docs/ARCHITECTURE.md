@@ -170,3 +170,13 @@ The question route reuses `RecipeAccess.published`, the stored validated CookGra
 Intent interpretation supports deterministic English, Hindi and Hinglish cues for quantities, steps, next actions, states/checkpoints, source lookup, ingredients and session progress. Evidence is sufficient only when a certain published claim has an authorized graph-supported source. Inferred, unresolved, unobservable, unsupported or ambiguous details abstain or request clarification. Absence of a claim is not evidence that an ingredient or step was absent. Session progress uses read-only replay of manual confirmations and corrections, which excludes camera-only events.
 
 The frontend contract is `POST /api/recipes/{recipe_id}/ask` and the shared `RecipeQuestion` component. It displays source attribution and routes timestamp clicks into the existing video seek callback. Quantity answers use published source wording. CookSync scaling remains served by the existing translation endpoint and is not recalculated by question answering.
+
+## Contextual GraphRAG refinement
+
+Recipe questions remain on the canonical ProceduralCookGraph and /recipes/{recipe_id}/ask path. Unicode NFKC normalization retains Devanagari characters and marks, and a bounded alias map supports selected English, Hindi, and Hinglish ingredient names. Compound modifiers are checked to avoid resolving a request for a specific ingredient form to a generic ingredient claim. Intent handlers query existing graph relationships for quantities, ingredient use, action dependencies, checkpoints, and source evidence.
+
+The question route and CookSync route share published-context loading. It verifies the exact published revision, passed validation, and graph identity. Session access also binds owner, recipe, publication, revision, and graph. Related-claim context is a single graph-validated claim reference on the request and is not persisted.
+
+Quantities flow through the existing Translator and owner-confirmed utensil calibration records. Scaling happens once in Translator output. Contextual answer composition does not rescale durations, temperatures, or qualitative descriptions. User-confirmed progress events are attributed separately from source citations. Camera observations remain suggestions and never count as progress confirmation.
+
+Composition is deterministic. Model synthesis is disabled, and recipe questions make no external inference calls. This preserves privacy and avoids paid inference while leaving a future opt-in integration point outside the current implementation.

@@ -115,10 +115,17 @@ try {
   await page.getByRole("heading", { name: "Confirmed by an expert" }).waitFor();
   assert.ok(await page.getByText("one katori", { exact: true }).count() > 0);
   await page.getByRole("link", { name: "Start cooking" }).waitFor();
+  await page.getByLabel("Ask in English, Hindi, or Hinglish").fill("How do I stir onion?");
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  await page.getByText("Stir some onion", { exact: true }).waitFor();
+  assert.ok(await page.getByRole("button", { name: "Watch source" }).count() > 0);
   const recipeUrl = page.url();
   const video = page.getByLabel("Original cooking video");
   await page.waitForFunction(() => document.querySelector('video[aria-label="Original cooking video"]')?.readyState >= 1);
   const original = await video.getAttribute("src");
+  await page.getByRole("button", { name: "Watch source" }).click();
+  await page.waitForFunction(() => document.querySelector('video[aria-label="Original cooking video"]').currentTime > 0);
+  assert.equal(await video.evaluate((element) => element.muted), false);
   const step = page.getByRole("button", { name: /Watch step/ }).first();
   await step.click();
   await page.waitForFunction(() => document.querySelector('video[aria-label="Original cooking video"]').currentTime > 0);

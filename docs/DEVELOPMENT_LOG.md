@@ -236,3 +236,11 @@ Validation scope includes a synthetic 32-example multilingual intent regression 
 
 
 Prompt 20R hosted verification measured 344 passing backend tests, successful Python compilation, 13 passing frontend tests, successful TypeScript checking and production build, and passing recipe-privacy-publication plus translator-cooksync browser journeys. The synthetic intent benchmark passed 32/32 cases (100%). This does not measure end-to-end answer factuality or citation correctness. No live AWS or paid inference was used.
+
+## Prompt 20.1R — evidence-grounded contextual GraphRAG
+
+Implemented as a refinement of the existing CookGraph and recipe-question path on vineet. The work covers Unicode-aware English/Hindi/Hinglish interpretation, guarded ingredient aliases, graph relationship queries, validated claim follow-ups, shared immutable publication context, session-pinned context checks, read-only progress attribution, deterministic localized responses, and Translator-backed quantity scaling with confirmed utensil calibrations. The shared RecipeQuestion surface adds language, scale, calibration, follow-up, and citation seeking while cancelling stale requests.
+
+The offline answer benchmark exercises 120 question cases over five synthetic graphs and checks supported answer text, citations, abstention, and intent/language behavior. Hosted CI results must be added with the final commit SHA after the run. No provider inference, paid API, live AWS call, or deployment is used. This does not validate real-world semantic coverage or actual video recognition.
+
+Prompt 21 handoff preserves the existing session record and tracker model. Corrections should flow through approved draft mutation and revalidation before a new immutable publication. Camera suggestions require user confirmation, and no Prompt 21 behavior is included here.

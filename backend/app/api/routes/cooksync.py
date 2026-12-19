@@ -22,6 +22,7 @@ from app.core.config import Settings
 from app.processing.cooksync.contracts import CameraFinding, CameraObservation, CameraPerception, ManualCorrection, ManualObservation, SessionRecord, SessionView, Version
 from app.processing.cooksync.service import append_camera_observation, append_observation, reserve_camera_usage, session_view, settle_camera_usage
 from app.processing.cooksync.tracker import InvalidProgress, Tracker
+from app.processing.cooksync.context import published_context
 from app.processing.graph import CookGraphDocument
 from app.processing.translation import translate_recipe
 from app.processing.vision import VisionService
@@ -100,16 +101,8 @@ def _decode_camera_image(encoded: str, config) -> tuple[bytes, np.ndarray]:
 
 
 def _context(access: RecipeAccess, publication: PublishedRecipeMetadata) -> tuple[Tracker, CookGraphDocument]:
-    graph = access.drafts.get_graph(publication.draft_id, publication.revision_id)
-    validation = access.drafts.get_validation(publication.draft_id, publication.revision_id)
-    if (graph is None or graph.id != publication.graph_id or validation is None
-            or validation.status != "passed" or validation.graph_id != graph.id):
-        raise PersistenceError("The pinned published procedure is unavailable")
-    checkpoints = {item.claim_id for item in validation.checkpoints
-                   if item.classification in {"visually_observable", "user_confirmation"}}
-    visual_checkpoints = {item.claim_id for item in validation.checkpoints
-                          if item.classification == "visually_observable"}
-    return Tracker(graph, checkpoints, camera_observable_checkpoints=visual_checkpoints), graph
+    graph, _, tracker = published_context(access, publication)
+    return tracker, graph
 
 
 def _pinned(actor: Actor, pipeline: Workflow, record: SessionRecord) -> tuple[PublishedRecipeMetadata, Tracker, CookGraphDocument]:

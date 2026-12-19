@@ -17,8 +17,12 @@ from app.processing.graph.contracts import ClaimNode, EvidenceNode
 from app.processing.verification import TacitVerifyResult
 from app.storage.drafts import DynamoClarificationRepository
 from app.storage.cooking_sessions import CookingSessions
-from app.processing.cooksync.tracker import Tracker
-from app.processing.graphrag import RecipeQuestion, RecipeAnswer, answer_question
+from app.storage.calibrations import CalibrationRepository
+from app.processing.cooksync.context import published_context
+from app.processing.translation import translate_recipe
+from app.schemas.calibration import CalibrationBasis
+from app.storage.dynamodb import PersistenceError
+from app.processing.graphrag import RecipeQuestion, RecipeAnswer, answer_question, interpret, requested_quantity_scale
 
 router = APIRouter(prefix="/recipes", tags=["recipes"], route_class=PrivateRoute, responses=PRIVATE_ERRORS)
 
@@ -160,28 +164,47 @@ def publish_recipe(
 
 @router.post("/{recipe_id}/ask", response_model=RecipeAnswer)
 def ask_recipe(recipe_id: ApiId, request: RecipeQuestion, actor: Authenticated, pipeline: Pipeline):
-    """Answer against the exact authorized published revision with no model/provider call."""
-    access = recipe_access(pipeline, actor, recipe_id)
-    publication = access.published(request.revision_id)
-    revision_id = publication.revision_id
-    graph = access.drafts.get_graph(recipe_id, revision_id)
-    validation = access.drafts.get_validation(recipe_id, revision_id)
-    if (graph is None or graph.id != publication.graph_id or validation is None
-            or validation.status != "passed" or validation.graph_id != graph.id):
-        raise HTTPException(409, "The published recipe evidence is unavailable.")
+    """Answer against a validated published revision and optional owner session."""
     session = None
-    tracker = None
     if request.session_id is not None:
         try:
             session = CookingSessions(pipeline.owner(actor.id)).get(request.session_id)
         except KeyError:
             raise HTTPException(404, "Cooking session not found.") from None
-        if session.recipe_id != recipe_id or session.revision_id != revision_id or session.graph_id != graph.id:
-            raise HTTPException(409, "The cooking session is pinned to a different recipe revision.")
-        checkpoints = {item.claim_id for item in validation.checkpoints
-                       if item.classification in {"visually_observable", "user_confirmation"}}
-        visual = {item.claim_id for item in validation.checkpoints if item.classification == "visually_observable"}
-        tracker = Tracker(graph, checkpoints, camera_observable_checkpoints=visual)
+        if session.recipe_id != recipe_id:
+            raise HTTPException(404, "Cooking session not found.")
+    requested_revision = request.revision_id or (session.revision_id if session else None)
+    access = recipe_access(pipeline, actor, recipe_id)
+    publication = access.published(requested_revision)
+    revision_id = publication.revision_id
+    if session is not None and (
+        session.recipe_id != recipe_id or session.revision_id != revision_id
+        or session.publication_id != publication.id or session.graph_id != publication.graph_id
+    ):
+        raise HTTPException(409, "The cooking session is pinned to a different published recipe.")
+    try:
+        graph, _, tracker = published_context(access, publication)
+    except PersistenceError:
+        raise HTTPException(409, "The published recipe evidence is unavailable.") from None
+    target = session.target if session else None
+    if target is None and request.target_utensil is not None:
+        try:
+            calibration = CalibrationRepository(pipeline.owner(actor.id)).current(
+                request.target_utensil.utensil_id, request.target_utensil.version,
+            )
+        except KeyError:
+            raise HTTPException(404, "Utensil calibration not found.") from None
+        try:
+            target = CalibrationBasis.from_confirmed(calibration, actor.id)
+        except ValueError:
+            raise HTTPException(409, "The utensil calibration is not confirmed.") from None
+    translation = None
+    if interpret(request.question) == "quantity":
+        scale = requested_quantity_scale(request.question) or request.quantity_scale
+        translation = translate_recipe(
+            revision_id, graph, publication.source_utensils, target, quantity_scale=scale,
+        )
     return private_response(answer_question(
-        request.question, recipe_id, revision_id, graph, session=session, tracker=tracker,
+        request.question, recipe_id, revision_id, graph, session=session, tracker=tracker if session else None,
+        language=request.language, translation=translation, related_claim_id=request.related_claim_id,
     ))

@@ -280,3 +280,11 @@ DynamoClarificationRepository(owner: OwnerStorage)
 ### Duplicate and compatibility boundary
 
 Use only `app.agents.extraction.ExtractionService` for the production Strands extraction path, `app.processing.graph` for CookGraph, `app.processing.verification` for TacitVerify, `app.processing.clarification` for revision-bound expertise, `app.processing.orchestration` for multimodal processing, and `app.storage` for persistence/publication. The integration commit `0b33748` selected the connected PKS contracts represented by commit `59491a5`. Superseded Vineet source implementations remain in Git history and are not production modules. Preserve useful behavior through compatible changes and regression tests within the selected modules. Do not duplicate module responsibilities under new package or class names.
+
+## Recipe question refinement
+
+POST /recipes/{recipe_id}/ask supports question, optional revision_id, session_id, language, quantity_scale (1–4), related_claim_id, and an authorized target utensil reference. Language can be en, hi, hinglish, or auto. The response includes localized deterministic answer text, answer status, intent, revision, claim-level evidence citations, related claim IDs, measurement context when available, and session event IDs when progress is discussed. Citation timestamps continue to use the existing source-video seek interface.
+
+The route validates the publication, validation result, graph identity, and session publication/revision/graph binding before reading context. A session can supply its pinned revision when the request omits one. related_claim_id is accepted only when it belongs to the authorized graph. Session questions are read-only and do not persist question history. Unsupported, ambiguous, absent, or uncertain claims are abstained from or clarified.
+
+Language-model synthesis is disabled and no inference provider is invoked. Recipe questions use deterministic composition over graph facts and verified session progress.

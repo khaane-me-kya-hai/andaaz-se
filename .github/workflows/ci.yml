@@ -77,7 +77,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [recipe-privacy-publication, translator-cooksync]
+        scenario: [recipe-privacy-publication, translator-cooksync, graphrag]
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -141,8 +141,8 @@ jobs:
           cat "$RUNNER_TEMP/browser-web.log"
           exit 1
 
-      - name: Run authenticated recipe and privacy journey
-        if: matrix.scenario == 'recipe-privacy-publication'
+      - name: Run authenticated recipe, privacy, and GraphRAG journey
+        if: matrix.scenario == 'recipe-privacy-publication' || matrix.scenario == 'graphrag'
         run: node frontend/tests/browser.mjs "$RUNNER_TEMP/synthetic-cooking.mp4"
 
       - name: Run Translator and CookSync recovery journey

@@ -72,3 +72,9 @@ All future work must reuse existing contracts and tests before adding modules. P
 ## Prompt 20R recipe questions
 
 From Recipe Overview and an active CookSync session, the user can ask a bounded natural-language question. The API binds the question to an authorized published graph revision. Session context is optional and owner-scoped, and must pin the same revision. Answers use supported claim text and cite graph-linked source evidence. Original video timestamps use the existing seek interaction. If evidence is missing, uncertain, or ambiguous, the answer abstains or asks which detail the user means. Camera suggestions never establish cooking progress. Questions do not mutate sessions or persist as chat history.
+
+## Contextual recipe questions
+
+The recipe page and active CookSync page share the existing RecipeQuestion component and authenticated ask route. The user can select a response language and, for quantities, a scale from one to four. Confirmed personal utensil calibrations are offered through the existing calibration service. A question about a cited fact can provide one graph-bound claim as follow-up context. Citation controls seek to source evidence in the existing video player.
+
+CookSync answers use the session’s pinned publication and revision and summarize only read-only, recorded progress. The answer does not claim an unconfirmed action was skipped. Invalid context, unsupported details, and missing evidence produce clarification or abstention. Questions are transient and are not stored. Answers are deterministic and do not call a model provider.

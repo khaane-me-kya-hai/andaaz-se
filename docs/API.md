@@ -112,3 +112,11 @@ The optional `language` accepts `en`, `hi`, or `hinglish`. The answer path is de
 ```
 
 Clients can seek the existing original video player using a citation timestamp. Camera observations are not treated as confirmations. A session answer describes recorded confirmations and unconfirmed work without claiming that unrecorded work was physically missed. Questions are limited to 500 characters and are not persisted.
+
+## Graph-grounded recipe questions
+
+The authenticated recipe-question route accepts a question, optional language (en, hi, hinglish, or auto), quantity scale (1–4), revision, session, and a bounded related claim ID. A session pins its publication, revision, graph, and confirmed target utensil. When a session is supplied without a revision, the route resolves the pinned revision. Every request verifies the immutable publication and its passed validation against the exact graph before answering.
+
+Answers are composed deterministically from supported CookGraph claims. Citations identify claim-level speech, visual, or expert-clarification evidence and preserve source-video timestamps for playback. Uncertain or unsupported details return an abstention or clarification. Session context is read-only and reports recorded confirmations without treating missing confirmation as a missed action. Questions and answers are not stored as conversation history. User-confirmed session event IDs are returned separately from graph citations.
+
+Quantity scaling reuses the Translator output and existing confirmed source and target utensil calibrations. A scale is applied once. Time, temperature, and qualitative answers are not scaled. A missing compatible calibration leaves the published wording intact and explains the limitation. The optional language-model synthesis path is disabled. This implementation makes no inference-provider calls.

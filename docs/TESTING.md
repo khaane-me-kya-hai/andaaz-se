@@ -171,3 +171,7 @@ The clarification suite uses synthetic evidence and caller-supplied identity fix
 # CookSync procedural assessment
 
 The CookSync tests mock camera inference and exercise deterministic assessment over the pinned synthetic CookGraph. Run `python -m pytest backend/tests/test_cooksync.py -q` for the focused suite and `python -m pytest backend/tests -q` for all backend tests. Assessment fixtures verify graph-linked visible checkpoint proposals, evidence timestamps, unsupported candidate rejection, low-certainty handling, premature action and ingredient-addition warnings, correction replay, and that camera assessment never changes tracker progress. No live AWS or external model requests are made. Synthetic assessment fixtures do not validate real food recognition. The local Playwright package exists, but its Chromium executable was unavailable on this host; CI installs Chromium and runs both browser journeys.
+
+## Contextual GraphRAG quality coverage
+
+backend/tests/test_graphrag_quality.py evaluates 120 offline question cases across five independent synthetic CookGraph fixtures. It checks localized supported answers, graph citations, abstention for unsupported details, compound-ingredient handling, scaling, follow-up claim binding, and read-only session behavior. Benchmark fixtures contain no real user recipes or video. The hosted CI workflow runs the backend suite and a dedicated GraphRAG browser journey through the existing fake AWS integration environment. No live AWS or inference provider is called.
