@@ -318,3 +318,11 @@ Reviewed the 187-path vineet inventory against the five-view journey. Static che
 - Recipe Relay remains private by default with human review and revalidation. No sharing, permission, provider or request-budget changes.
 
 Local checks passed with 553 backend tests including FFmpeg and API coverage, Python compilation, 13 frontend tests, type-checking, production build and diff checks. A new invalid-scale API test initially returned 500. Annotated query validation now rejects it with 422. The local Chromium launcher lacks its binary, so the browser checks run in hosted CI. No live provider requests. Real recordings still need review for ASR errors, evidence coverage, recipe grounding, checkpoint timing and camera accuracy. Zero corroborating frames is a valid outcome when evidence is missing.
+
+## Gemini extraction and saved evidence replay
+
+Reproduced invalid_output offline through the real Strands event loop with a simulated Gemini structured tool stream. A valid ModelDraft can finish with tool_use. The previous plain-text stop check dropped it before grounding. The exact historical live response was unavailable. Only Gemini with a typed draft may pass this additional finish path. Grounding and claim links remain mandatory. Failures report bounded categories without exposing model output.
+
+Run python scripts/extraction_replay.py --input PATH_TO_PROCESSING_OUTCOME for an offline check. After reviewing consent and quota, add --allow-external-ai --confirm-free-tier for one extraction attempt using AI_PROVIDER=gemini, GEMINI_MODEL matching the saved vision report and GEMINI_API_KEY. This transmits evidence text. It does not reprocess media or publish a recipe. Results stay beside the input under a content-derived replay directory. Keep them private. The attempt.lock file prevents accidental repeat calls following interruptions or failure. Inspect failure.json before any deliberate retry. A saved extraction takes precedence and can be inspected offline with the same command.
+
+Offline tests cover the structured finish, tool rejection, truncation, unsupported citations, fenced JSON and repeated replay through CookGraph and TacitVerify. No new infrastructure or live provider requests.

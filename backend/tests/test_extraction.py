@@ -440,3 +440,81 @@ def test_strands_model_provider_is_explicit_and_keeps_bedrock_default():
     assert gemini.client_args["http_options"]["retry_options"] == {"attempts": 1}
     with pytest.raises(Exception, match="API key"):
         create_strands_model(Settings(ai_provider="gemini"), 256)
+
+
+def test_real_strands_gemini_structured_tool_finish(source, monkeypatch):
+    from strands.models.gemini import GeminiModel
+
+    calls = []
+
+    async def stream(self, *args, **kwargs):
+        calls.append(1)
+        yield {"messageStart": {"role": "assistant"}}
+        yield {"contentBlockStart": {"contentBlockIndex": 0, "start": {
+            "toolUse": {"name": "ModelDraft", "toolUseId": "draft-1"}}}}
+        yield {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {
+            "toolUse": {"input": json.dumps({"claims": [_cumin()]})}}}}
+        yield {"contentBlockStop": {"contentBlockIndex": 0}}
+        yield {"messageStop": {"stopReason": "tool_use"}}
+        yield {"metadata": {"usage": {"inputTokens": 10, "outputTokens": 20, "totalTokens": 30},
+                            "metrics": {"latencyMs": 1}}}
+
+    monkeypatch.setattr(GeminiModel, "stream", stream)
+    result = ExtractionService(
+        config=ExtractionConfig(max_recovery_attempts=0),
+        aws_config=Settings(ai_provider="gemini", gemini_api_key="test-key"),
+    ).extract(source, external_ai_consent=True)
+    assert len(calls) == 1
+    assert result.status == "draft", result.issue
+    assert result.claims[0].evidence
+
+
+@pytest.mark.parametrize("stop,typed,code", [
+    ("tool_use", False, "missing_structured_draft"),
+    ("max_tokens", True, "truncated"),
+    ("tool_use", True, "unknown_evidence"),
+])
+def test_structured_finish_still_requires_valid_evidence(source, stop, typed, code):
+    from app.agents.contracts import ModelDraft
+
+    bad = dict(_cumin(), evidence_ids=["private-never-echo"])
+    draft = ModelDraft.model_validate({"claims": [bad]})
+    factory = FakeAgentFactory(SimpleNamespace(stop_reason=stop, structured_output=draft if typed else None))
+    result = ExtractionService(
+        agent_factory=factory, config=ExtractionConfig(max_recovery_attempts=0),
+        aws_config=Settings(ai_provider="gemini", gemini_api_key="test-key"),
+    ).extract(source, external_ai_consent=True)
+    assert result.status == "invalid_output" and not result.claims
+    assert code in result.issue and "private-never-echo" not in result.issue
+
+
+def test_single_json_fence_preserves_grounding(source):
+    factory = FakeAgentFactory("```json\n" + json.dumps({"claims": [_cumin()]}) + "\n```")
+    result = ExtractionService(agent_factory=factory, aws_config=Settings(ai_provider="bedrock")).extract(source)
+    assert result.status == "draft" and result.claims[0].evidence
+
+
+def test_saved_replay_does_not_repeat_extraction(source, monkeypatch, tmp_path):
+    import runpy
+    import sys
+    from pathlib import Path
+
+    main = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/extraction_replay.py"))["main"]
+    model = "test-gemini"
+    source.vision = source.vision.model_copy(update={"model_provider": "gemini", "model_id": model})
+    path = tmp_path / "processing-outcome.json"
+    path.write_text(source.model_dump_json(), encoding="utf-8")
+    monkeypatch.setenv("AI_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_MODEL", model)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    factory = FakeAgentFactory({"claims": _claims()})
+    monkeypatch.setattr(ExtractionService, "_new_agent", lambda self, prompt: factory(prompt))
+    monkeypatch.setattr(sys, "argv", ["replay", "--input", str(path)])
+    assert main() == 0 and not factory.calls
+    sys.argv.extend(["--allow-external-ai", "--confirm-free-tier"])
+    main()
+    main()
+    assert len(factory.calls) == 1
+    folder, = tmp_path.glob("replay-*")
+    for name in ("extraction", "cookgraph", "validation"):
+        assert (folder / (name + ".json")).is_file()

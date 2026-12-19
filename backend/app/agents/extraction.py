@@ -9,6 +9,7 @@ from threading import Lock
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
+from pydantic import ValidationError
 from strands import Agent
 from strands.models import BedrockModel, Model
 
@@ -229,22 +230,45 @@ class ExtractionService:
                     )
                     return result
 
+                # Strands completes structured output via its internal schema tool.
+                # An ordinary tool call or a truncated generation is never a draft.
+                stop = getattr(response, "stop_reason", "end_turn")
+                structured = getattr(response, "structured_output", None)
+                typed = isinstance(structured, ModelDraft)
+                if stop != "end_turn" and not (result.model_provider == "gemini" and stop == "tool_use" and typed):
+                    reason = "truncated" if stop == "max_tokens" else (
+                        "missing_structured_draft" if stop == "tool_use" else "unexpected_stop")
+                    continue
                 try:
-                    if getattr(response, "stop_reason", "end_turn") != "end_turn":
-                        raise ValueError("The response did not finish as plain text")
-                    structured = getattr(response, "structured_output", None)
-                    draft = structured if isinstance(structured, ModelDraft) else (
-                        ModelDraft.model_validate(response) if isinstance(response, (dict, ModelDraft))
-                        else ModelDraft.model_validate_json(str(response))
-                    )
+                    if typed:
+                        draft = structured
+                    elif isinstance(response, (dict, ModelDraft)):
+                        draft = ModelDraft.model_validate(response)
+                    else:
+                        text = str(response).strip()
+                        if text.startswith("```json\n") and text.endswith("\n```"):
+                            text = text[8:-4]
+                        draft = ModelDraft.model_validate_json(text)
+                except ValidationError as error:
+                    first = error.errors(include_input=False, include_context=False)[0]
+                    reason = "invalid_json" if first["type"] == "json_invalid" else "invalid_schema"
+                    continue
+                try:
                     result.claims = ground_claims(draft, refs, records)
-                except ValueError:
+                except ValueError as error:
+                    reason = {
+                        "A claim cited an unknown evidence ID": "unknown_evidence",
+                        "A claim linked to an unknown claim ID": "unknown_claim",
+                        "A claim linked to the wrong number or kind of claims": "invalid_links",
+                        "A claim's quote or basis is unsupported by its cited source": "unsupported_quote_or_basis",
+                        "Claim IDs must be unique": "duplicate_claim",
+                    }.get(str(error), "grounding_failed")
                     continue
                 self._remember(cache_key, draft)
                 break
             else:
                 result.status = "invalid_output"
-                result.issue = "The model response failed schema or evidence checks."
+                result.issue = f"The model response failed validation ({reason})."
                 return result
 
         if not result.claims:
