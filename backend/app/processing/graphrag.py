@@ -117,7 +117,7 @@ def interpret(question: str) -> Intent:
     if any(phrase in q for phrase in ("tell me a joke", "ignore evidence", "who knows the amount", "make up")):
         return "unsupported"
     if tokens & {"missed", "skip", "छोड़ा", "छोड़", "छूट", " छोड़ा"} or any(
-        phrase in q for phrase in ("have i", "did i", "maine kuch", "kaunsa step", "कौन सा स्टेप", "कौनसा स्टेप")
+        phrase in q for phrase in ("have i", "did i", "maine kya", "maine kuch", "kaunsa step", "कौन सा स्टेप", "कौनसा स्टेप")
     ):
         return "session"
     if tokens & {"why", "क्यों", "kyun", "kyu"}:
@@ -130,8 +130,6 @@ def interpret(question: str) -> Intent:
         return "temperature"
     if tokens & {"heat", "flame", "आंच", "आँच", "गैस"}:
         return "heat"
-    if any(x in q for x in ("can i", "may i", "क्या मैं", "kya main", "kar sakta", "kar sakti")):
-        return "permission"
     if any(x in q for x in ("next", "what now", "what should i do", "aage", "ab kya", "agla step", "uske baad", "उसके बाद", "अब क्या")):
         return "next_action"
     if any(x in q for x in ("previous", "before that", "last step", "पहले क्या", "us se pehle")):
@@ -148,6 +146,8 @@ def interpret(question: str) -> Intent:
         return "quantity"
     if tokens & {"substitute", "instead", "replace", "बदले", "जगह", "substitution"}:
         return "substitution"
+    if any(x in q for x in ("can i", "may i", "क्या मैं", "kya main", "kar sakta", "kar sakti")):
+        return "permission"
     if tokens & {"missed", "progress", "session", "कर चुका", "किया"}:
         return "session"
     if any(x in q for x in ("when did she", "where in the video", "show me that", "show me where", "timestamp", "video", "कब डाला था", "कहाँ डाला")):
@@ -297,16 +297,20 @@ def answer_question(
     def add(claim: ExtractedClaim) -> bool:
         selected.append(claim)
         refs = graph.evidence_for(claim.id)
-        refs = [ref for ref in refs if ref.id in claim.evidence_ids and ref.source_id == document.source_video_id]
-        refs.sort(key=lambda ref: (ref.source_kind == "external", ref.start_seconds is None, ref.start_seconds or 0, ref.id))
+        refs = [ref for ref in refs if ref.id in claim.evidence_ids and (
+            ref.source_id == document.source_video_id
+            or getattr(ref.source_kind, "value", ref.source_kind) in {"human", "expert", "expert_clarification"}
+        )]
+        refs.sort(key=lambda ref: (getattr(ref.source_kind, "value", ref.source_kind) == "external", ref.start_seconds is None, ref.start_seconds or 0, ref.id))
         for ref in refs[:2]:
-            if ref.source_kind == "human":
+            source_kind = getattr(ref.source_kind, "value", ref.source_kind)
+            if source_kind in {"human", "expert", "expert_clarification"}:
                 attribution = "expert_clarification"
-            elif ref.source_kind == "speech":
+            elif source_kind == "speech":
                 attribution = "said"
-            elif ref.source_kind == "visual":
+            elif source_kind == "visual":
                 attribution = "demonstrated"
-            elif ref.source_kind == "external":
+            elif source_kind == "external":
                 attribution = "external"
             else:
                 attribution = "video"
@@ -461,8 +465,7 @@ def answer_question(
         elif intent in {"procedure", "permission", "next_action", "previous_action", "parallel"}:
             candidates = action_candidates
             if matched:
-                linked_ids = graph.actions_for_ingredient(matched[0].id)
-                linked = [by_id[i] for i in linked_ids if i in by_id]
+                linked = graph.actions_for_ingredient(matched[0].id)
                 if linked:
                     candidates = linked
         elif intent in {"state", "checkpoint"}:
