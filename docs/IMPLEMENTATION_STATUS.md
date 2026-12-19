@@ -191,3 +191,6 @@ Local checks for this integration passed: 281 backend tests, Python compilation,
 Implemented a deterministic recipe question endpoint and shared Recipe Overview/CookSync question panel. The route requires an authorized published revision with a passing validation record and validates optional owner session pinning. It reuses existing CookGraph support edges, session storage and read-only tracker replay. Responses are private/no-store, bounded and omit raw media URIs. No new dependency, database, provider, AWS request or persistent chat state is introduced.
 
 The offline synthetic intent benchmark contains 32 English, Hindi and Hinglish examples and currently checks intent classification only. This is a narrow regression benchmark, not an end-to-end answer-quality or real-world language evaluation. Real-world recognition, multilingual coverage and live services remain unverified.
+
+
+Prompt 20R synthetic evaluation result: the deterministic intent suite passed 32 of 32 cases (100% intent classification accuracy). End-to-end supported-answer accuracy, citation correctness, unsupported-claim count, abstention correctness, session-context correctness and model-call count were not independently benchmarked by this intent-only fixture. The implementation uses no question-answering model calls by construction.
