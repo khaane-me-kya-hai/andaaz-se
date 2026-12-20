@@ -516,7 +516,7 @@ class VisionService:
         if any(item.camera_comparison and item.camera_comparison.checkpoint_id not in checkpoint_ids for item in parsed.observations):
             raise VisionResponseError("Camera comparison referenced a checkpoint outside the pinned context")
         frame_times = {} if camera_frame else {frame.frame_id: frame.actual_seconds for frame in frames}
-        observations = [_enforce_still_uncertainty(item, frame_times) for item in parsed.observations]
+        observations = [_enforce_still_uncertainty(item, frame_times, camera_frame=camera_frame) for item in parsed.observations]
         events = [] if camera_frame else _to_events(source_video_id, observations, frames, key)
         usage = response.get("usage") or {}
         result = VisionAnalysisResult(
@@ -620,7 +620,7 @@ class VisionService:
         if any(item.camera_comparison and item.camera_comparison.checkpoint_id not in checkpoint_ids for item in parsed.observations):
             raise VisionResponseError("Camera comparison referenced a checkpoint outside the pinned context")
         frame_times = {} if camera_frame else {frame.frame_id: frame.actual_seconds for frame in frames}
-        observations = [_enforce_still_uncertainty(item, frame_times) for item in parsed.observations]
+        observations = [_enforce_still_uncertainty(item, frame_times, camera_frame=camera_frame) for item in parsed.observations]
         usage = getattr(response, "usage_metadata", None)
         result = VisionAnalysisResult(
             source_video_id=source_video_id, model_provider="gemini", model_id=self.model_id,
@@ -763,9 +763,9 @@ def _optional_nonnegative_int(value: Any) -> int | None:
 
 
 def _enforce_still_uncertainty(
-    observation: VisionObservation, frame_times: dict[str, float]
+    observation: VisionObservation, frame_times: dict[str, float], *, camera_frame: bool = False
 ) -> VisionObservation:
-    if any(frame_id.startswith("camera-") for frame_id in observation.supporting_frame_ids):
+    if camera_frame or any(frame_id.startswith("camera-") for frame_id in observation.supporting_frame_ids):
         comparison = observation.camera_comparison
         # Static visual attributes only; comparison confidence cannot exceed the source fact.
         unsupported = observation.kind not in {"ingredient_state", "colour_texture", "consistency", "cooking_condition"} or bool(re.search(
