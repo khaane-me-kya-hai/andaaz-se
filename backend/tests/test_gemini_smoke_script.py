@@ -45,7 +45,7 @@ def test_gemini_smoke_structured_generation_and_safe_validation(monkeypatch, cap
     assert schema["required"] == ["observations"]
     item = schema["properties"]["observations"]["items"]
 
-    assert set(item["properties"]) == set(VisionObservation.model_fields)
+    assert set(item["properties"]) == set(VisionObservation.model_fields) - {"camera_hint"}
     assert set(item["required"]) == {"kind", "description", "certainty", "confidence", "supporting_frame_ids"}
     for keyword in ("$defs", "$ref", "anyOf", "minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum"):
         assert keyword not in json.dumps(schema)

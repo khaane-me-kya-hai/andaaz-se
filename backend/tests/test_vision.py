@@ -729,3 +729,5 @@ def test_camera_coach_is_tentative_even_without_checkpoints(tmp_path, kind, conf
     assert result.observations[0].certainty == "uncertain"
     assert result.visual_events == [] and result.request_count == 1
     assert "camera_hint" in client.models.requests[0]["config"].system_instruction
+    schema = client.models.requests[0]["config"].response_json_schema
+    assert "grate" in schema["properties"]["observations"]["items"]["properties"]["camera_hint"]["enum"]
