@@ -27,6 +27,7 @@ function RecipeCard({ recipe }: { recipe: Published }) {
       <p className="eyebrow">Published · Private</p>
       <h3><Link href={"/recipes/" + encodeURIComponent(recipe.recipe_id)}>{displayTitle(recipe.title)}</Link></h3>
       <p className="muted">Added {dateLabel(recipe.published_at)}</p>
+      <Link className="primary" href={"/cooksync/start/" + encodeURIComponent(recipe.recipe_id)}>CookSync · Camera guidance</Link>
     </div>
   </article>;
 }
@@ -46,14 +47,18 @@ export default function Home() {
         <span className="eyebrow">Private family cookbook</span>
         <h1>Recipes worth <em>keeping.</em></h1>
         <p>Keep the recipes, voices, and little cues that make your family’s cooking yours.</p>
-        <Link className="primary" href="/studio">Preserve a family recipe</Link>
+        <div className="button-row">
+          <Link className="primary" href="/studio">Preserve a family recipe</Link>
+          <Link className="primary" href="#cooksync">Cook with CookSync</Link>
+        </div>
       </div>
     </section>
-    <section className="stack">
+    <section id="cooksync" className="stack">
       <div className="method-head"><h2>Family recipes</h2>
         {!!published.length && <input type="search" aria-label="Search recipes" placeholder="Search recipes"
           value={search} onChange={event => setSearch(event.target.value)} />}
       </div>
+      <p>Choose a recipe and select CookSync for step-by-step cooking and optional camera guidance.</p>
       {!!published.length && !matches.length && <Empty>No recipes match this search.</Empty>}
       {recipes.loading && <Notice>Opening your cookbook…</Notice>}
       {recipes.error !== undefined && <><Notice error>{errorMessage(recipes.error)}</Notice><button onClick={recipes.reload}>Try again</button></>}
