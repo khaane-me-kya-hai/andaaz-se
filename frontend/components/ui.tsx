@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { QuantityTip } from "../lib/workflow";
 import type { Job, Stage } from "../lib/contracts";
 
 export function Notice({ children, error = false }: { children: ReactNode; error?: boolean }) {
@@ -40,4 +41,16 @@ export function JobFailure({ job }: { job: Job }) {
     {job.error_code && <> ({job.error_code})</>}
     {job.retryable ? " You can retry this job." : " This job cannot be retried."}
   </Notice>;
+}
+
+export function SuggestedAmount({ tip, language = "en" }: {
+  tip: QuantityTip; language?: "en" | "hi" | "hinglish";
+}) {
+  return <aside className="amount-tip">
+    <span className="tip-label"><span aria-hidden="true">✦ </span>{language === "hi" ? "AI का सुझाव" : "AI suggestion"}</span>
+    <mark>{tip[language]}</mark>
+    <a href={tip.source} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
+      {language === "hi" ? "संदर्भ रेसिपी ↗" : "Reference recipe ↗"}
+    </a>
+  </aside>;
 }

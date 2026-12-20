@@ -323,3 +323,14 @@ dialog::backdrop { background: #24171188; }
 .step-timer [role=timer] { color: var(--clay); font-size: 2rem; font-variant-numeric: tabular-nums; }
 .cook .page-heading { gap: .5rem; }
 .cook .camera-reference-grid { grid-template-columns: 1fr; }
+
+.amount-tip {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .65rem;
+  background: #fff4d4; border-inline-start: 3px solid #bb7516; border-radius: .5rem;
+  color: #61380c; padding: .55rem .75rem; margin-block: .25rem;
+}
+.amount-tip .tip-label { font-size: .8rem; font-weight: 700; }
+.amount-tip mark { color: #492905; background: #ffdf87; padding: .08rem .3rem; border-radius: .25rem; font-weight: 700; }
+.amount-tip a { font-size: .78rem; color: inherit; }
+.ingredient-list .amount-tip { flex: 1 1 15rem; }
+@media (min-width: 48rem) { .method-step > .amount-tip { grid-column: 2 / -1; } }

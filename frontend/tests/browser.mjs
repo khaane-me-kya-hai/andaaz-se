@@ -198,6 +198,39 @@ try {
   await phone.waitForFunction(() => document.querySelector("video").currentTime > 0);
   await phone.evaluate(() => window.scrollTo(0,0));
   await screenshot("recipe-overview-mobile", phone);
+  // Simulate the published Hindi steps without touching stored recipes or calling a model.
+  await phone.route("**/instructions?include_reader=true", async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.reader.recipe.title = "gajar";
+    const texts = ["घी डालें", "गाजर भूनें", "मावा को क्रम्बल करके पैन में डालें", "एक कप दूध डालें", "मावा मिलाएँगे।"];
+    body.actions = texts.map((source_text, index) => ({
+      ...body.actions[0], claim: { ...body.actions[0].claim, id: "demo" + index, source_text, evidence: [] },
+    }));
+    body.step_ingredients = [{ name: "मावा", action_id: "demo2", wording: null }];
+    body.reader.nodes = [];
+    body.reader.edges = [];
+    await route.fulfill({ response, json: body });
+  });
+  await phone.route("**/ask", route => route.fulfill({ json: {
+    status: "insufficient_evidence", language: "hinglish", answer: "Recording mein maatra nahin mili.",
+    citations: [], session_event_ids: [], related_claim_ids: [],
+  }}));
+  await phone.reload();
+  await signIn(phone, owner);
+  const suggested = phone.locator("#step-demo2 .amount-tip");
+  await suggested.getByText(/AI suggestion/).waitFor();
+  assert.match(await suggested.locator("mark").innerText(), /½ cup mawa per 1 kg/);
+  assert.equal(await phone.locator(".steps .amount-tip").count(), 1);
+  assert.equal(await phone.locator(".ingredient-list .amount-tip").count(), 1);
+  await phone.getByRole("button", { name: "Cook’s words" }).click();
+  assert.equal(await phone.locator(".steps .amount-tip").count(), 0);
+  await phone.getByRole("button", { name: "Show short steps" }).click();
+  await phone.getByLabel("Ask in English, Hindi, or Hinglish").fill("kitna mawa dale?");
+  await phone.getByRole("button", { name: "Ask", exact: true }).click();
+  await phone.locator("#ask .amount-tip").getByText(/½ cup mawa/).waitFor();
+  assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await suggested.screenshot({path: screenshotDir ? join(screenshotDir, "mawa-tip.png") : undefined});
   await phone.close();
 
   const stranger = await browser.newPage();

@@ -8,9 +8,9 @@ import { EvidenceList, SourceNotes, OriginalVideo, type SeekRequest } from "../.
 import { RecipeQuestion } from "../../../components/recipe-question";
 import { useApi } from "../../../components/session";
 import { RecipeMeasurements } from "../../../components/translator";
-import { Empty, Notice, PageHeading, dateLabel, label } from "../../../components/ui";
+import { Empty, Notice, PageHeading, SuggestedAmount, dateLabel, label } from "../../../components/ui";
 import { ApiError, errorMessage } from "../../../lib/api";
-import { displayTitle, needsObject, stepText } from "../../../lib/workflow";
+import { displayTitle, needsObject, quantityTips, stepText } from "../../../lib/workflow";
 import { useLoad } from "../../../lib/use-load";
 
 
@@ -63,6 +63,9 @@ export default function RecipeOverview() {
   const quantities = (id: string) => graph.edges.filter((edge) => edge.source === "claim:" + id && edge.relation === "has_quantity")
     .flatMap((edge) => { const claim = lookup.get(edge.target.slice("claim:".length)); return claim ? [claim] : []; });
 
+  const rows = ingredients.map(claim => ({ claim, quantities: quantities(claim.id) }));
+  const tips = quantityTips(recipe.title, instructions, rows);
+
   function claimList(ids: string[]) {
     return ids.flatMap((id) => { const claim = lookup.get(id); return claim ? [claim.source_text] : []; }).join(" · ");
   }
@@ -84,7 +87,7 @@ export default function RecipeOverview() {
     <div className="editor-grid overview-grid">
       <div className="stack">
         <RecipeMeasurements key={recipe.recipe_id + recipe.revision_id} recipe={recipe}
-          hindi={hindi} mentions={instructions.step_ingredients} ingredients={ingredients.map((claim) => ({ claim, quantities: quantities(claim.id) }))}
+          hindi={hindi} mentions={instructions.step_ingredients} ingredients={rows} tips={tips}
           utensils={utensils} onSeek={selectEvidence} onReloadRecipe={reload} />
         <section id="method" className="stack">
           <div className="method-head"><h2>{hindi ? "बनाने की विधि" : "Cooking instructions"}</h2>
@@ -99,6 +102,8 @@ export default function RecipeOverview() {
               <h3>{original ? claim.source_text : stepText(claim.source_text)}</h3>
               {seconds !== null && <button className="watch" aria-label={(hindi ? "चरण देखें " : "Watch step ") + (index + 1)}
                 onClick={() => selectEvidence(seconds)}>▶ {hindi ? "वीडियो देखें" : "Watch step"}</button>}
+              {!original && tips.filter(tip => tip.actionId === claim.id).map(tip =>
+                <SuggestedAmount key={tip.name} tip={tip} language={hindi ? "hi" : "en"} />)}
               {(needsObject(claim.source_text) || ["unresolved", "unobservable"].includes(claim.basis)) &&
                 <p className="notice">{needsObject(claim.source_text) ? "What goes in here? Check with the cook." : "Check this step with the cook."}</p>}
               {!!prerequisites.action_ids.length && <p><strong>After</strong> · {claimList(prerequisites.action_ids)}</p>}
@@ -139,7 +144,7 @@ export default function RecipeOverview() {
         <div ref={reference} id="recording">
           <OriginalVideo key={recipe.recipe_id + recipe.revision_id} recipeId={recipeId} revision={recipe.revision_id} seek={seek} />
         </div>
-        <div id="ask"><RecipeQuestion ingredient={ingredients[0]?.source_text} recipeId={recipeId} revisionId={recipe.revision_id} onSeek={selectEvidence} /></div>
+        <div id="ask"><RecipeQuestion tips={tips} ingredient={tips[0]?.name ?? ingredients[0]?.source_text} recipeId={recipeId} revisionId={recipe.revision_id} onSeek={selectEvidence} /></div>
         <RecipeRelay key={recipe.revision_id} recipeId={recipeId} revision={recipe.revision_id} />
         <details className="panel compact" onToggle={event => setSources(event.currentTarget.open)}>
           <summary>Recording sources</summary>

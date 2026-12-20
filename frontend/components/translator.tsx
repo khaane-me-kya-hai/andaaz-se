@@ -11,7 +11,8 @@ import {
 import { useLoad } from "../lib/use-load";
 import { EvidenceList } from "./evidence";
 import { useApi } from "./session";
-import { Empty, Notice, dateLabel } from "./ui";
+import type { QuantityTip } from "../lib/workflow";
+import { Empty, Notice, SuggestedAmount, dateLabel } from "./ui";
 
 type Ingredient = { claim: Claim; quantities: Claim[] };
 
@@ -52,8 +53,8 @@ function AdaptedQuantity({ result, target, onSeek }: {
   </div>;
 }
 
-export function RecipeMeasurements({ recipe, ingredients, hindi = false, mentions = [], utensils, onSeek, onReloadRecipe }: {
-  recipe: Published; ingredients: Ingredient[]; mentions?: StepIngredient[]; hindi?: boolean; utensils: Claim[];
+export function RecipeMeasurements({ recipe, ingredients, hindi = false, tips = [], mentions = [], utensils, onSeek, onReloadRecipe }: {
+  recipe: Published; ingredients: Ingredient[]; mentions?: StepIngredient[]; tips?: QuantityTip[]; hindi?: boolean; utensils: Claim[];
   onSeek: (seconds: number) => void; onReloadRecipe: () => void;
 }) {
   const api = useApi();
@@ -67,6 +68,13 @@ export function RecipeMeasurements({ recipe, ingredients, hindi = false, mention
   const result = useLoad(adaptation);
   const byClaim = new Map(result.data?.measurements.map((item) => [item.claim_id, item]));
   const choices = saved.data?.filter((item) => item.confirmed) ?? [];
+
+  function missing(name: string, fallback: string) {
+    const tip = tips.find(item => item.matches.test(name));
+    return tip ? <SuggestedAmount tip={tip} language={hindi ? "hi" : "en"} /> : <span className="muted">{fallback}</span>;
+  }
+  const extra = tips.filter(tip => !ingredients.some(row => tip.matches.test(row.claim.source_text)) &&
+    !mentions.some(item => tip.matches.test(item.name)));
 
   return <section className="panel stack">
     <h2>{hindi ? "सामग्री" : "Ingredients"}</h2>
@@ -103,18 +111,21 @@ export function RecipeMeasurements({ recipe, ingredients, hindi = false, mention
             return translation ? <AdaptedQuantity key={quantity.id} result={translation}
               target={result.data?.target ?? null} onSeek={onSeek} /> :
               <p key={quantity.id}><QuantityText claim={quantity} /></p>;
-          }) : <span className="muted">Quantity unspecified</span>}
+          }) : missing(claim.source_text, "Quantity unspecified")}
         </div>
       </li>)}
-    </ul> : !mentions.length && <Empty>No ingredients were documented.</Empty>}
+    </ul> : !mentions.length && !extra.length && <Empty>No ingredients were documented.</Empty>}
     {!!mentions.length && <div>
       <p className="eyebrow">{hindi ? "विधि में बताई गई सामग्री · पहले जाँच लें" : "From the steps · check before cooking"}</p>
       <ul className="ingredient-list">{mentions.map(item => <li key={item.name}>
         <a href={"#step-" + item.action_id}>{item.name}</a>
-        <span>{item.wording ? "“" + item.wording + "”" : hindi ? "मात्रा पूछ लें" : "Check amount with the cook"}</span>
+        {item.wording ? <span>“{item.wording}”</span> : missing(item.name, hindi ? "मात्रा पूछ लें" : "Check amount with the cook")}
       </li>)}</ul>
       {adapted && <small>Only confirmed quantities can be converted.</small>}
     </div>}
+    {extra.map(tip => <SuggestedAmount key={tip.name} tip={tip} language={hindi ? "hi" : "en"} />)}
+    {!!tips.length && <small className="muted">{hindi ? "AI के सुझाव वीडियो में बताई गई मात्रा नहीं हैं।" :
+      "AI suggestions use a reference recipe. The cook’s amounts are unconfirmed."}</small>}
     {!!utensils.length && <><h3>Utensils</h3><ul className="text-list">{utensils.map((claim) => <li key={claim.id}>{claim.source_text}</li>)}</ul></>}
   </section>;
 }

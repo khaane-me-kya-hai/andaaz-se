@@ -5,7 +5,8 @@ import { errorMessage } from "../lib/api";
 import { calibrationRef } from "../lib/translation";
 import type { Calibration } from "../lib/translation";
 import { useApi } from "./session";
-import { Notice } from "./ui";
+import { tipForQuestion, type QuantityTip } from "../lib/workflow";
+import { Notice, SuggestedAmount } from "./ui";
 
 type Answer = {
   status: "answered" | "insufficient_evidence" | "clarification_required";
@@ -18,11 +19,12 @@ type Answer = {
     id: string; source_kind: string; start_seconds: number | null; end_seconds: number | null; excerpt: string | null;
   } }[];
 };
-export function RecipeQuestion({ recipeId, revisionId, sessionId, quantityScale = 1, ingredient, onSeek }: {
-  recipeId: string; revisionId: string; sessionId?: string; quantityScale?: number; ingredient?: string;
+export function RecipeQuestion({ recipeId, revisionId, sessionId, quantityScale = 1, ingredient, tips = [], onSeek }: {
+  recipeId: string; revisionId: string; sessionId?: string; quantityScale?: number; ingredient?: string; tips?: QuantityTip[];
   onSeek: (seconds: number) => void;
 }) {
   const api = useApi();
+  const [submitted, setSubmitted] = useState("");
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState<Answer>();
   const [error, setError] = useState("");
@@ -49,6 +51,7 @@ export function RecipeQuestion({ recipeId, revisionId, sessionId, quantityScale 
     active.current?.abort();
     const controller = new AbortController();
     active.current = controller;
+    setSubmitted(question);
     setBusy(true); setError(""); setAnswer(undefined);
     try {
       const result = await api.askRecipe(recipeId, {
@@ -66,6 +69,7 @@ export function RecipeQuestion({ recipeId, revisionId, sessionId, quantityScale 
       if (!controller.signal.aborted) setBusy(false);
     }
   }
+  const tip = answer && answer.status !== "answered" ? tipForQuestion(submitted, tips) : undefined;
   const suggestions = relatedClaimId
     ? ["Show me that part.", "And after that?", "What about double?"]
     : sessionId
@@ -98,6 +102,7 @@ export function RecipeQuestion({ recipeId, revisionId, sessionId, quantityScale 
     </form>
     {error && <Notice error>{error}</Notice>}
     {answer && <div aria-live="polite" className="stack">
+      {tip && <SuggestedAmount tip={tip} language={answer.language} />}
       <p>{answer.answer}</p>
       {!!answer.session_event_ids.length && <p className="muted">This answer uses {answer.session_event_ids.length} valid recorded session confirmation(s).</p>}
       {!!answer.citations.length && <ul className="evidence-list">{answer.citations.map(item => <li key={item.claim_id + item.evidence.id}>

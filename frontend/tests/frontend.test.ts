@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ApiError, createApi } from "../lib/api";
 import { readExpertAnswer } from "../lib/answers";
-import type { Clarification, Draft, JobDetail, Recipe } from "../lib/contracts";
+import type { Claim, Instructions, Clarification, Draft, JobDetail, Recipe } from "../lib/contracts";
 import { eventDescription } from "../lib/cooksync";
 import { downsampleGrayscale, frameDifferenceFraction, shouldSendFrame } from "../lib/frame-sampling";
 import { formatMeasurement, readCalibration } from "../lib/translation";
 import { needsPlaybackRefresh, restorePlayback, seekVideo } from "../lib/video";
-import { canRequestPublication, evidenceTime, watchJob, needsObject, stepText } from "../lib/workflow";
+import { canRequestPublication, evidenceTime, watchJob, needsObject, stepText, quantityTips, tipForQuestion } from "../lib/workflow";
 
 test("CookSync binds observation retries and corrections to a private session and its version", async () => {
   const calls: unknown[] = [];
@@ -265,4 +265,26 @@ test("step copy retains amounts and flags missing objects instead of guessing", 
   assert.equal(stepText("Do not add more than ½ cup."), "Do not add more than ½ cup.");
   assert.ok(needsObject("डालेंगे और मिला देंगे"));
   assert.ok(!needsObject("नमक डालें"));
+});
+
+test("mawa reference is batch-relative, shown once and subordinate to the cook", () => {
+  const steps = ["घी डालें", "गाजर भूनें", "मावा को क्रम्बल करके पैन में डालें", "एक कप दूध डालें", "मावा मिलाएँगे।"];
+  const instructions = { revision_id: "r", actions: steps.map((source_text, id) => ({
+    claim: { source_text, id: String(id) } as Claim, checkpoint_ids: [], parallel_action_ids: [],
+    prerequisites: { action_ids: [], conditional_ids: [], precondition_ids: [] },
+  })) } satisfies Instructions;
+  const tips = quantityTips("gajar", instructions, []);
+  assert.equal(tips.length, 1);
+  assert.equal(tips[0].actionId, "2");
+  assert.match(tips[0].en, /½ cup mawa per 1 kg/);
+  for (const question of ["kitna mawa dale?", "How much khoya?", "कितना मावा डालें?"]) {
+    assert.equal(tipForQuestion(question, tips), tips[0]);
+  }
+  assert.equal(tipForQuestion("how much milk?", tips), undefined);
+  assert.equal(tipForQuestion("when do I add mawa?", tips), undefined);
+  assert.deepEqual(quantityTips("Kheer", instructions, []), []);
+  assert.deepEqual(quantityTips("gajar", instructions, [{claim: {source_text: "खोया"} as Claim, quantities: [{} as Claim]}]), []);
+  assert.deepEqual(quantityTips("gajar", {...instructions, step_ingredients: [{action_id: "2", name: "मावा", wording: "एक कप"}]}, []), []);
+  instructions.actions[2].claim.source_text = "100 ग्राम मावा डालें";
+  assert.deepEqual(quantityTips("gajar", instructions, []), []);
 });
