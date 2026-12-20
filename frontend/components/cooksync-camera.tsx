@@ -56,7 +56,7 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference }: { ap
       stream.current = input;
       if (video.current) video.current.srcObject = input;
       setActive(true);
-      setMessage("Camera preview is local. Frames are selected sparsely.");
+      setMessage("Camera is on. Use Check current frame for a progress check now.");
     } catch {
       if (mounted.current) setFailure("Camera access is unavailable or was denied. No microphone access is requested.");
     }
@@ -104,9 +104,9 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference }: { ap
   }, [active, paused, allowed, session.version]);
 
   const latest = [...session.events].reverse().find((event) => event.observation.source === "camera");
-  return <section className="panel stack" aria-label="CookSync camera perception">
-    <h2>Camera guidance · optional</h2>
-    <p>Position the pan and hands fully in view. Keep the camera steady near the cooking area. Preview stays on your device until a frame is selected.</p>
+  return <section id="camera-guidance" className="panel stack camera-guidance" aria-labelledby="camera-guidance-title">
+    <h2 id="camera-guidance-title">Camera guidance</h2>
+    <p>Keep the pan and your hands in view. With your permission, CookSync sends selected frames to check your progress against the recipe.</p>
     <p><strong>Current step:</strong> {session.actions.find((item) => item.phase === "active")?.text ?? session.actions.find((item) => item.phase === "available")?.text ?? "No active step"}</p>
     {!!session.actions.find((item) => item.phase === "active")?.checkpoints.length && <p><strong>Expected checkpoint:</strong> {session.actions.find((item) => item.phase === "active")?.checkpoints.filter((item) => item.required).map((item) => item.text).join(" · ") || "Follow the recipe cue and confirm manually."}</p>}
     <p className="muted">{session.camera_provider} · {session.camera_model_id}. Current use {session.camera_usage.frames_used}/{session.camera_max_frames} frames, {session.camera_usage.requests_used}/{session.camera_max_requests} requests, {session.camera_usage.output_tokens_reserved}/{session.camera_max_tokens} output tokens.</p>
@@ -115,7 +115,7 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference }: { ap
     <video ref={video} autoPlay playsInline muted hidden={!active} className="video" aria-label="CookSync camera preview" />
     <canvas ref={canvas} hidden />
     <div className="button-row">
-      {!active ? <button disabled={!session.camera_perception_enabled || !consent} onClick={() => void start()}>Start camera preview</button> : <button onClick={stop}>Stop camera</button>}
+      {!active ? <button className="primary" disabled={!session.camera_perception_enabled || !consent} onClick={() => void start()}>Start camera preview</button> : <button onClick={stop}>Stop camera</button>}
       {active && <button onClick={togglePause}>{paused ? "Resume observation" : "Pause observation"}</button>}
       <button disabled={!allowed || !active || paused || working} onClick={() => void capture(true)}>Check current frame</button>
     </div>

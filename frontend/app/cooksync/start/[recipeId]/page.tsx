@@ -62,13 +62,13 @@ function Setup({ recipeId }: { recipeId: string }) {
 
   return <div className="page-stack cook">
     <Link href={"/recipes/" + encodeURIComponent(recipeId)}>← Recipe Overview</Link>
-    <PageHeading eyebrow="CookSync · Manual cooking mode" title={data?.[0].title ?? "Start cooking"} />
+    <PageHeading eyebrow="CookSync" title={data?.[0].title ?? "Start cooking"} />
     {loading && <Notice>Opening cooking setup…</Notice>}
     {error !== undefined && <div className="stack"><Notice error>{errorMessage(error)}</Notice><button onClick={reload}>Retry setup</button></div>}
     {failure && <Notice error>{failure}</Notice>}
     {data && <form className="panel stack" onSubmit={(event) => { event.preventDefault(); void start(); }}>
       <h2>Set up your session</h2>
-      <p>Follow the published cooking cues and confirm what you observe. Your session keeps this recipe revision and the calibration you choose.</p>
+      <p>Follow the recipe and confirm each step. Where camera guidance is available, you can turn it on in your session to check selected frames as you cook.</p>
       <label>Cook with<select value={utensil} disabled={busy || !!request.current} onChange={(event) => setUtensil(event.target.value)}>
         <option value="">Standard measurements (ml or g)</option>
         {data[1].filter((item) => item.confirmed).map((item) =>

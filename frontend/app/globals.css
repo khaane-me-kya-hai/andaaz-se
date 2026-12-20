@@ -323,6 +323,7 @@ dialog::backdrop { background: #24171188; }
 .step-timer [role=timer] { color: var(--clay); font-size: 2rem; font-variant-numeric: tabular-nums; }
 .cook .page-heading { gap: .5rem; }
 .cook .camera-reference-grid { grid-template-columns: 1fr; }
+.camera-guidance { border-block-start: 3px solid var(--clay); scroll-margin-top: 1.25rem; }
 
 .amount-tip {
   display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .65rem;

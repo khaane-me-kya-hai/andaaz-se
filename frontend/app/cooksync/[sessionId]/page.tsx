@@ -178,13 +178,14 @@ function Session({ sessionId }: { sessionId: string }) {
 
   return <div className="page-stack cook">
     <Link href={"/recipes/" + encodeURIComponent(session.recipe_id)}>← Recipe Overview</Link>
-    <PageHeading eyebrow="CookSync · Manual cooking mode" title={session.title}>
+    <PageHeading eyebrow="CookSync" title={session.title}>
       <p>{finished.length} of {actions.length} steps completed</p>
       {!!actions.length && <progress aria-label="Completed steps" value={finished.length} max={actions.length} />}
     </PageHeading>
     <div className="panel stack">
       <h2 aria-live="polite">{statuses[session.status]}</h2>
       {open && <div className="button-row">
+        {session.camera_perception_enabled && <a className="primary" href="#camera-guidance">Camera guidance</a>}
         {session.status === "paused" ? <button disabled={busy} onClick={() => control("resume")}>Resume cooking</button> :
           <button disabled={busy} onClick={() => control("pause")}>Pause cooking</button>}
         <button className="primary" disabled={busy || !session.can_complete} onClick={() => control("complete")}>Finish session</button>
@@ -240,6 +241,7 @@ function Session({ sessionId }: { sessionId: string }) {
       </div>
       <div className="stack editor-aside" ref={referencePanel}>
         <div className="camera-reference-grid">
+          <CookSyncCamera api={api} session={session} onUpdate={updateCameraSession} onShowReference={seekTo} />
           <div className="stack">
             <h2>Family reference</h2>
             {open && <label><input type="checkbox" checked={follow} disabled={!cooking}
@@ -249,7 +251,6 @@ function Session({ sessionId }: { sessionId: string }) {
               : "No timed clip for this step. Use the video controls to review it."}</p>}
             <OriginalVideo recipeId={session.recipe_id} revision={session.revision_id} seek={seek} />
           </div>
-          <CookSyncCamera api={api} session={session} onUpdate={updateCameraSession} onShowReference={seekTo} />
         </div>
         {reference?.start_seconds != null && <div className="panel stack">
           <button onClick={() => setSeek({

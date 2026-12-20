@@ -159,12 +159,17 @@ try {
       return stream;
     };
   });
-  await family.getByLabel(/I consent to selected camera images/).check();
+  const guidance = family.getByRole("region", { name: "Camera guidance" });
+  await family.getByRole("link", { name: "Camera guidance" }).click();
+  await family.waitForURL(/#camera-guidance$/);
+  assert.equal(await guidance.getByRole("button", { name: "Start camera preview" }).isDisabled(), true);
+  await guidance.getByLabel(/I consent to selected camera images/).check();
   await family.getByRole("button", { name: "Start camera preview" }).click();
   await family.getByText("Camera access is unavailable or was denied.", { exact: false }).waitFor();
   await family.evaluate(() => { window.__denyCamera = false; });
   await family.getByRole("button", { name: "Start camera preview" }).click();
   await family.getByRole("button", { name: "Check current frame" }).waitFor();
+  await family.waitForFunction(() => document.querySelector('#camera-guidance video')?.videoWidth > 0);
   await family.getByRole("button", { name: "Pause observation" }).click();
   assert.equal(await family.getByRole("button", { name: "Check current frame" }).isDisabled(), true);
   await family.getByRole("button", { name: "Resume observation" }).click();
