@@ -11,12 +11,14 @@ import { RecipeMeasurements } from "../../../components/translator";
 import { Empty, Notice, PageHeading, SuggestedAmount, dateLabel, label } from "../../../components/ui";
 import { ApiError, errorMessage } from "../../../lib/api";
 import { displayTitle, needsObject, quantityTips, stepText } from "../../../lib/workflow";
+import type { SuggestionState } from "../../../lib/contracts";
 import { useLoad } from "../../../lib/use-load";
 
 
 export default function RecipeOverview() {
   const { recipeId } = useParams<{ recipeId: string }>();
   const api = useApi();
+  const [generated, setGenerated] = useState<{ revision: string; state: SuggestionState | null }>();
   const [hindi, setHindi] = useState(false);
   const [original, setOriginal] = useState(false);
   const [showReview, setShowReview] = useState(false);
@@ -64,7 +66,8 @@ export default function RecipeOverview() {
     .flatMap((edge) => { const claim = lookup.get(edge.target.slice("claim:".length)); return claim ? [claim] : []; });
 
   const rows = ingredients.map(claim => ({ claim, quantities: quantities(claim.id) }));
-  const tips = quantityTips(recipe.title, instructions, rows);
+  const suggestions = generated?.revision === recipe.revision_id ? generated.state : instructions.reader?.suggestions;
+  const tips = quantityTips(suggestions);
 
   function claimList(ids: string[]) {
     return ids.flatMap((id) => { const claim = lookup.get(id); return claim ? [claim.source_text] : []; }).join(" · ");
@@ -86,6 +89,10 @@ export default function RecipeOverview() {
     </nav>
     <div className="editor-grid overview-grid">
       <div className="stack">
+        {suggestions && <QuantityRequest key={recipe.revision_id} state={suggestions}
+          recipeId={recipeId} revision={recipe.revision_id} hindi={hindi}
+          onResult={state => setGenerated({ revision: recipe.revision_id, state })}
+          onRefresh={() => { setGenerated(undefined); reload(); }} />}
         <RecipeMeasurements key={recipe.recipe_id + recipe.revision_id} recipe={recipe}
           hindi={hindi} mentions={instructions.step_ingredients} ingredients={rows} tips={tips}
           utensils={utensils} onSeek={selectEvidence} onReloadRecipe={reload} />
@@ -154,5 +161,47 @@ export default function RecipeOverview() {
         </details>
       </div>
     </div>
+  </div>;
+}
+
+function QuantityRequest({ state, recipeId, revision, hindi, onResult, onRefresh }: {
+  state: SuggestionState; recipeId: string; revision: string; hindi: boolean;
+  onResult: (state: SuggestionState | null) => void; onRefresh: () => void;
+}) {
+  const api = useApi();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [consent, setConsent] = useState(false);
+  if (state.status === "ready") return state.batch?.estimates.length ? null :
+    <Notice>No reliable starting amounts were suggested. Please check with the cook.</Notice>;
+  if (state.status === "pending" || state.status === "unavailable") return <div className="inset stack">
+    <p>{state.status === "pending" ? "AI estimates are being prepared." : "Unable to load saved estimates."}</p>
+    <button onClick={onRefresh}>Check again</button>
+  </div>;
+  async function request() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      onResult(await api.suggestQuantities(recipeId, revision, state.provider, state.model_id));
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const external = state.provider === "gemini";
+  return <div className="inset stack">
+    <strong>{hindi ? "मात्रा की जानकारी अधूरी है" : "Missing amounts"} · {state.missing.map(item => item.name).join(", ")}</strong>
+    <small>One {external ? "Gemini" : "Bedrock"} request uses the recipe title, ingredients and steps. Estimates are saved separately for this version. Provider charges may apply.</small>
+    {external && <label className="consent-box">
+      <input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} />
+      I authorize Google Gemini ({state.model_id}) to process this recipe text. I can share it and it contains no sensitive or personal information. Unpaid requests may be reviewed and used to improve Google products.
+    </label>}
+    {state.status === "failed" && !busy && <Notice error>AI estimates were unavailable. The original recipe is unchanged.</Notice>}
+    {error && <Notice error>{error}</Notice>}
+    <button disabled={busy || (external && !consent)} onClick={request}>
+      {busy ? "Estimating…" : hindi ? "AI से मात्रा सुझाएँ" : "Suggest missing amounts"}
+    </button>
   </div>;
 }

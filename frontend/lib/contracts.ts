@@ -126,8 +126,16 @@ export interface Approval { id: string; revision_id: string }
 export interface Playback { url: string; expires_in_seconds: number }
 export interface UploadIntent { source_video_id: string; url: string; fields: Record<string, string> }
 export interface EvidenceItem { reference: Evidence; has_media: boolean }
+export interface SuggestionState {
+  status: "available" | "pending" | "ready" | "failed" | "unavailable";
+  provider: string;
+  model_id: string;
+  missing: { name: string; aliases: string[]; action_id: string | null }[];
+  batch: { servings: number; estimates: { index: number; amount: number; unit: string }[] } | null;
+}
+
 export interface Instructions {
-  reader?: (Graph & { recipe: Published }) | null;
+  reader?: (Graph & { recipe: Published; suggestions?: SuggestionState | null }) | null;
   step_ingredients?: StepIngredient[];
   revision_id: string;
   actions: {

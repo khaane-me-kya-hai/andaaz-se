@@ -199,15 +199,33 @@ try {
   await phone.evaluate(() => window.scrollTo(0,0));
   await screenshot("recipe-overview-mobile", phone);
   // Simulate the published Hindi steps without touching stored recipes or calling a model.
+  let batches = 0;
+  const suggestionState = {
+    status: "available", provider: "gemini", model_id: "fixture", batch: null,
+    missing: [
+      { name: "मावा", action_id: "demo2", aliases: ["mawa", "khoya"] },
+      { name: "गाजर", action_id: "demo1", aliases: ["carrot"] },
+    ],
+  };
+  await phone.route("**/quantity-suggestions", async route => {
+    assert.equal(route.request().postDataJSON().consent, true);
+    batches++;
+    suggestionState.status = "ready";
+    suggestionState.batch = { servings: 4, estimates: [
+      {index: 0, unit: "g", amount: 95}, {index: 1, unit: "kg", amount: 1},
+    ] };
+    await route.fulfill({json: suggestionState});
+  });
   await phone.route("**/instructions?include_reader=true", async route => {
     const response = await route.fetch();
     const body = await response.json();
-    body.reader.recipe.title = "gajar";
+    body.reader.recipe.title = "Family dessert";
+    body.reader.suggestions = suggestionState;
     const texts = ["घी डालें", "गाजर भूनें", "मावा को क्रम्बल करके पैन में डालें", "एक कप दूध डालें", "मावा मिलाएँगे।"];
     body.actions = texts.map((source_text, index) => ({
       ...body.actions[0], claim: { ...body.actions[0].claim, id: "demo" + index, source_text, evidence: [] },
     }));
-    body.step_ingredients = [{ name: "मावा", action_id: "demo2", wording: null }];
+    body.step_ingredients = suggestionState.missing.map(({name, action_id}) => ({name, action_id, wording: null}));
     body.reader.nodes = [];
     body.reader.edges = [];
     await route.fulfill({ response, json: body });
@@ -218,19 +236,30 @@ try {
   }}));
   await phone.reload();
   await signIn(phone, owner);
+  const generate = phone.getByRole("button", { name: "Suggest missing amounts" });
+  await generate.waitFor();
+  assert.equal(await generate.isDisabled(), true);
+  await phone.getByLabel(/I authorize Google Gemini/).check();
+  await generate.click();
   const suggested = phone.locator("#step-demo2 .amount-tip");
   await suggested.getByText(/AI suggestion/).waitFor();
-  assert.match(await suggested.locator("mark").innerText(), /½ cup mawa per 1 kg/);
-  assert.equal(await phone.locator(".steps .amount-tip").count(), 1);
-  assert.equal(await phone.locator(".ingredient-list .amount-tip").count(), 1);
+  assert.match(await suggested.locator("mark").innerText(), /95 g · मावा/);
+  assert.equal(await phone.locator(".steps .amount-tip").count(), 2);
+  assert.equal(await phone.locator("#step-demo4 .amount-tip").count(), 0);
+  assert.equal(await phone.locator(".ingredient-list .amount-tip").count(), 2);
   await phone.getByRole("button", { name: "Cook’s words" }).click();
   assert.equal(await phone.locator(".steps .amount-tip").count(), 0);
   await phone.getByRole("button", { name: "Show short steps" }).click();
   await phone.getByLabel("Ask in English, Hindi, or Hinglish").fill("kitna mawa dale?");
   await phone.getByRole("button", { name: "Ask", exact: true }).click();
-  await phone.locator("#ask .amount-tip").getByText(/½ cup mawa/).waitFor();
+  await phone.locator("#ask .amount-tip").getByText(/95 g · मावा/).waitFor();
   assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await suggested.screenshot({path: screenshotDir ? join(screenshotDir, "mawa-tip.png") : undefined});
+  await phone.reload();
+  await signIn(phone, owner);
+  await suggested.waitFor();
+  assert.equal(await generate.count(), 0);
+  assert.equal(batches, 1);
   await phone.close();
 
   const stranger = await browser.newPage();

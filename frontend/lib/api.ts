@@ -1,6 +1,6 @@
 import type {
   Approval, Clarification, Draft, EvidenceItem, ExpertAnswer, Extraction, Graph,
-  Instructions, Job, JobDetail, Playback, Published, Recipe, UploadIntent,
+  Instructions, SuggestionState, Job, JobDetail, Playback, Published, Recipe, UploadIntent,
 } from "./contracts";
 import { uploadContentType } from "./video";
 import type { Calibration, CalibrationInput, CalibrationRef, SourceSelection, Translation } from "./translation";
@@ -112,6 +112,10 @@ export function createApi(token: string, onUnauthorized: () => void = () => {}, 
         } }[]; related_claim_ids: string[]; uncertainties: string[]; session_event_ids: string[] }>(recipePath(id) + "/ask", signal, { body }),
     graph: (id: string, revision: string, signal?: AbortSignal) =>
       request<Graph>(recipePath(id) + "/graph" + revisionQuery(revision), signal),
+    suggestQuantities: (id: string, revision: string, provider: string, model: string, signal?: AbortSignal) =>
+      request<SuggestionState | null>(recipePath(id) + "/quantity-suggestions", signal, {
+        body: { revision_id: revision, provider, model_id: model, consent: true },
+      }),
     instructions: (id: string, signal?: AbortSignal) => request<Instructions>(recipePath(id) + "/instructions?include_reader=true", signal),
     evidence: (id: string, revision: string, signal?: AbortSignal) =>
       request<EvidenceItem[]>(recipePath(id) + "/evidence" + revisionQuery(revision), signal),

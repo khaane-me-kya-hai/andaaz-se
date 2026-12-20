@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ApiError, createApi } from "../lib/api";
 import { readExpertAnswer } from "../lib/answers";
-import type { Claim, Instructions, Clarification, Draft, JobDetail, Recipe } from "../lib/contracts";
+import type { SuggestionState, Clarification, Draft, JobDetail, Recipe } from "../lib/contracts";
 import { eventDescription } from "../lib/cooksync";
 import { downsampleGrayscale, frameDifferenceFraction, shouldSendFrame } from "../lib/frame-sampling";
 import { formatMeasurement, readCalibration } from "../lib/translation";
@@ -267,24 +267,39 @@ test("step copy retains amounts and flags missing objects instead of guessing", 
   assert.ok(!needsObject("नमक डालें"));
 });
 
-test("mawa reference is batch-relative, shown once and subordinate to the cook", () => {
-  const steps = ["घी डालें", "गाजर भूनें", "मावा को क्रम्बल करके पैन में डालें", "एक कप दूध डालें", "मावा मिलाएँगे।"];
-  const instructions = { revision_id: "r", actions: steps.map((source_text, id) => ({
-    claim: { source_text, id: String(id) } as Claim, checkpoint_ids: [], parallel_action_ids: [],
-    prerequisites: { action_ids: [], conditional_ids: [], precondition_ids: [] },
-  })) } satisfies Instructions;
-  const tips = quantityTips("gajar", instructions, []);
-  assert.equal(tips.length, 1);
+test("only returned estimates appear and multilingual questions use recipe aliases", () => {
+  const state: SuggestionState = {
+    provider: "gemini", model_id: "test", status: "ready",
+    missing: [
+      {name: "मावा", aliases: ["khoya", "mawa"], action_id: "2"},
+      {name: "sumac", aliases: [], action_id: "3"},
+      {name: "milk", aliases: [], action_id: null},
+    ],
+    batch: {servings: 3, estimates: [{index: 0, amount: 80, unit: "g"}, {index: 1, amount: 0.5, unit: "tsp"}]},
+  };
+  const tips = quantityTips(state);
+  assert.equal(tips.length, 2);
   assert.equal(tips[0].actionId, "2");
-  assert.match(tips[0].en, /½ cup mawa per 1 kg/);
+  assert.equal(tips[0].amount, 80);
+  assert.equal(tips[1].servings, 3);
   for (const question of ["kitna mawa dale?", "How much khoya?", "कितना मावा डालें?"]) {
     assert.equal(tipForQuestion(question, tips), tips[0]);
   }
+  assert.equal(tipForQuestion("How much sumac?", tips), tips[1]);
   assert.equal(tipForQuestion("how much milk?", tips), undefined);
   assert.equal(tipForQuestion("when do I add mawa?", tips), undefined);
-  assert.deepEqual(quantityTips("Kheer", instructions, []), []);
-  assert.deepEqual(quantityTips("gajar", instructions, [{claim: {source_text: "खोया"} as Claim, quantities: [{} as Claim]}]), []);
-  assert.deepEqual(quantityTips("gajar", {...instructions, step_ingredients: [{action_id: "2", name: "मावा", wording: "एक कप"}]}, []), []);
-  instructions.actions[2].claim.source_text = "100 ग्राम मावा डालें";
-  assert.deepEqual(quantityTips("gajar", instructions, []), []);
+  assert.equal(tipForQuestion("how much sumacs?", tips), undefined);
+  assert.deepEqual(quantityTips({...state, status: "failed"}), []);
+  assert.deepEqual(quantityTips(undefined), []);
+});
+
+test("one opt-in API call requests a revision batch without client-provided ingredients", async () => {
+  const calls: unknown[] = [];
+  const api = createApi("token", undefined, async (path, init) => {
+    calls.push([path, init?.method, JSON.parse(String(init?.body))]);
+    return Response.json(null);
+  });
+  await api.suggestQuantities("recipe", "rev", "gemini", "test");
+  assert.deepEqual(calls, [["/api/recipes/recipe/quantity-suggestions", "POST",
+    {revision_id: "rev", provider: "gemini", model_id: "test", consent: true}]]);
 });
