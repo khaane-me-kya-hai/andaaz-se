@@ -138,6 +138,11 @@ try {
   assert.equal(await family.getByText("1.5 of My cups (360 ml)", { exact: false }).count(), 0);
   await family.getByRole("link", { name: "Start cooking" }).click();
   await family.getByLabel("Cook with").selectOption({ label: "My cups · 240 ml" });
+  const initialReads = [];
+  const watchStart = request => {
+    if (request.method() === "GET" && /\/api\/cooking-sessions\/[^/?]+$/.test(request.url())) initialReads.push(request.url());
+  };
+  family.on("request", watchStart);
   const createdSession = family.waitForResponse(response => response.url().endsWith("/cooking-sessions") && response.request().method() === "POST");
   await family.getByRole("button", { name: "Start cooking session" }).click();
   const initialSession = await (await createdSession).json();
@@ -146,6 +151,8 @@ try {
   await family.waitForURL(/\/cooksync\/[^/]+$/);
   const sessionUrl = family.url();
   await family.getByRole("heading", { name: "Cooking", exact: true }).waitFor();
+  family.off("request", watchStart);
+  assert.equal(initialReads.length, 0, "Starting CookSync should render the POST response without a second session read");
   await family.getByText("Ingredients and quantities", { exact: true }).click();
   await family.getByLabel("Scale confirmed quantities").selectOption("0.5");
   await family.getByText("Adapted · 0.75 of My cups", { exact: true }).waitFor();

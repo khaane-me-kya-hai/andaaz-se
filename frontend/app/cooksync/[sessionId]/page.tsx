@@ -30,7 +30,7 @@ const statuses: Record<CookingSession["status"], string> = {
 
 function Session({ sessionId }: { sessionId: string }) {
   const api = useApi();
-  const load = useCallback((signal: AbortSignal) => api.cookingSession(sessionId, signal), [api, sessionId]);
+  const load = useCallback((signal: AbortSignal) => api.openCooking(sessionId, signal), [api, sessionId]);
   const query = useLoad(load);
   const [updated, setUpdated] = useState<CookingSession>();
   const { data, error, loading } = query;

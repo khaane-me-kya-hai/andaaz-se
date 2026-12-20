@@ -380,3 +380,23 @@ test("Step playback clamps context at media duration and keeps start-only refere
   assert.equal(boundedPlayback(3, undefined, 5), null);
   assert.equal(boundedPlayback(3, 2, 5), null);
 });
+
+test("CookSync opens the POST result once, isolated by login, and restores fresh state later", async () => {
+  const command = { session_id: "s1", recipe_id: "r", revision_id: "v", target: null };
+  const result = { id: "s1", recipe_id: "r", revision_id: "v", actions: [], version: 1 };
+  const calls: string[] = [];
+  const transport: typeof fetch = async (url, init) => {
+    calls.push(String(init?.method));
+    return Response.json({ ...result, version: init?.method === "POST" ? 1 : 2 });
+  };
+  const api = createApi("owner", undefined, transport);
+  const signal = new AbortController().signal;
+  await api.startCooking(command);
+  await assert.rejects(api.openCooking("s1", AbortSignal.abort()));
+  assert.equal((await createApi("other", undefined, transport).openCooking("s1", signal)).version, 2);
+  assert.equal((await api.openCooking("s1", signal)).version, 1);
+  assert.equal((await api.openCooking("s1", signal)).version, 2);
+  assert.deepEqual(calls, ["POST", "GET", "GET"]);
+  await api.startCooking(command);
+  assert.equal((await api.openCooking("other-id", signal)).version, 2);
+});

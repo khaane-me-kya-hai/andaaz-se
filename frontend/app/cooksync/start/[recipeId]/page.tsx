@@ -43,11 +43,15 @@ function Setup({ recipeId }: { recipeId: string }) {
     setBusy(true);
     setFailure("");
     try {
-      const session = await api.startCooking(command, controller.signal);
-      if (!controller.signal.aborted) router.push("/cooksync/" + session.id);
+      const destination = "/cooksync/" + command.session_id;
+      router.prefetch(destination);
+      const session = await api.startCooking(command, AbortSignal.any([controller.signal, AbortSignal.timeout(25000)]));
+      if (!controller.signal.aborted) router.push("/cooksync/" + encodeURIComponent(session.id));
     } catch (problem) {
       if (!controller.signal.aborted) {
-        setFailure(errorMessage(problem));
+        setFailure(problem instanceof Error && problem.name === "TimeoutError"
+          ? "Starting took too long. Retry to open the same session without creating a duplicate."
+          : errorMessage(problem));
         if (problem instanceof ApiError && [404, 409, 422].includes(problem.status)) {
           request.current = undefined;
           setUtensil("");

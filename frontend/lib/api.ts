@@ -27,6 +27,10 @@ const revisionPath = (id: string, revision: string) => recipePath(id) + "/revisi
 const revisionQuery = (id: string) => "?revision_id=" + segment(id);
 
 export function createApi(token: string, onUnauthorized: () => void = () => {}, transport: typeof fetch = fetch) {
+  // A single navigation handoff scoped to this authenticated client. Never
+  // persist a private session in browser storage or reuse it for later reads.
+  let started: { session: CookingSession; expires: number } | undefined;
+
   async function request<T>(path: string, signal?: AbortSignal, write?: { body?: object; method?: "PUT" | "DELETE" }): Promise<T> {
     const headers = new Headers({ Authorization: "Bearer " + token });
     if (write?.body) headers.set("Content-Type", "application/json");
@@ -128,8 +132,25 @@ export function createApi(token: string, onUnauthorized: () => void = () => {}, 
       request<void>("/utensils/" + segment(id) + "?version=" + version, signal, { method: "DELETE" }),
     adapt: (id: string, revision: string, target: CalibrationRef | null, signal?: AbortSignal) =>
       request<Translation>(recipePath(id) + "/adapt-measurements", signal, { body: { revision_id: revision, target } }),
-    startCooking: (body: StartCooking, signal?: AbortSignal) =>
-      request<CookingSession>("/cooking-sessions", signal, { body }),
+    startCooking: async (body: StartCooking, signal?: AbortSignal) => {
+      started = undefined;
+      const session = await request<CookingSession>("/cooking-sessions", signal, { body });
+      if (!signal?.aborted && session.id === body.session_id && session.recipe_id === body.recipe_id &&
+          session.revision_id === body.revision_id && Array.isArray(session.actions)) {
+        started = { session, expires: Date.now() + 30000 };
+      }
+      return session;
+    },
+    openCooking: async (id: string, signal: AbortSignal) => {
+      // Let React's discarded Strict Mode effect abort before consuming the handoff.
+      await Promise.resolve();
+      signal.throwIfAborted();
+      const pending = started;
+      started = undefined;
+      if (pending && pending.session.id === id && pending.expires > Date.now()) return pending.session;
+      return request<CookingSession>("/cooking-sessions/" + segment(id),
+        AbortSignal.any([signal, AbortSignal.timeout(25000)]));
+    },
     cookingSession: (id: string, signal?: AbortSignal, quantityScale = 1) =>
       request<CookingSession>("/cooking-sessions/" + segment(id) +
         (quantityScale === 1 ? "" : "?quantity_scale=" + quantityScale), signal),
