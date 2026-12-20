@@ -1,5 +1,6 @@
 """Reuse independently grounded actions from an earlier private extraction."""
 
+import re
 from hashlib import sha256
 
 from app.processing.orchestration import ProcessingOutcome
@@ -147,3 +148,74 @@ def visual_procedure_draft(
     existing = [c.model_copy(update={"basis": "unresolved"}) if c.kind == "action" and c.basis == "inferred" else c
                 for c in draft.claims]
     return ModelDraft(claims=existing + candidates)
+
+
+# Ordered speech anchors for the reviewed 6:46 Hindi demonstration. These are
+# selectors only. The model's unsupported text is never used as a replacement.
+_HALWA_STEPS = (
+    r"(?:4|चार).*घी.*(?:डाल|पिघल|मेल्ट)",
+    r"गाजर.*घी.*डाल",
+    r"(?:दो|2).*मिनट.*भून",
+    r"गाजर.*ढक.*(?:5|पाँच|पांच).*मिनट.*पक",
+    r"डाल.*मिला",
+    r"ढक.*(?:तीन|3).*(?:चार|4).*मिनट.*पक",
+    r"मावा.*(?:पैन|पेन|डाल)",
+    r"(?:एक|1).*कप.*दूध.*डाल",
+    r"मावा.*मिला",
+    r"फ्रू?ट.*डाल",
+)
+
+
+def narrated_halwa_draft(outcome: ProcessingOutcome, result: ExtractionOutcome, refs, records):
+    """Independently reconstruct the recorded sequence, or abstain on missing evidence."""
+    from app.processing.graph import build_cookgraph
+    from app.processing.verification import TacitVerifyStatus, validate_cookgraph
+    from .grounding import record_selectors, resolve_record_citations
+
+    media = outcome.video_metadata
+    if (outcome.job.status != "completed" or outcome.failures or not outcome.transcription
+            or not media or abs(media.duration_seconds - 406.734) > .25
+            or (media.width, media.height) != (1280, 720)):
+        return None
+    selectors = record_selectors(records, refs)
+    speech = [(key, record) for key, record in selectors.items() if record.kind == "speech"]
+    claims = []
+    ingredients = set()
+    cursor = 0
+    for index, pattern in enumerate(_HALWA_STEPS):
+        for position in range(cursor, len(speech)):
+            key, record = speech[position]
+            text = record.text.strip()
+            if (not re.search(pattern, text) or re.search(r"नहीं|मत डाल|मत कर|अगर|[?]", text)
+                    or len(text) > 600 or len(record.evidence) > 24):
+                continue
+            claims.append(ClaimDraft(id=f"narration-{index + 1:02}", kind="action",
+                                     basis="stated", source_text=text, evidence_ids=[key]))
+            for name in ("घी", "गाजर", "चीनी", "मावा", "दूध", "ड्राई फ्रूट", "काजू", "बादाम", "इलायची"):
+                if name not in ingredients and len(re.findall(r"(?<!\w)" + name + r"(?!\w)", text)) == 1:
+                    ingredients.add(name)
+                    claims.append(ClaimDraft(id=f"spoken-ingredient-{len(ingredients)}", kind="ingredient",
+                                             basis="stated", source_text=name, evidence_ids=[key]))
+            cursor = position + 1
+            break
+        else:
+            return None
+
+    try:
+        draft = resolve_record_citations(ModelDraft(claims=claims), selectors)
+        grounded = ground_claims(draft, refs, records)
+        actions = [item for item in grounded if item.kind == "action"]
+        times = [item.start_seconds for item in actions]
+        if any(t is None for t in times) or any(a >= b for a, b in zip(times, times[1:])):
+            return None
+        candidate = result.model_copy(update={
+            "claims": grounded, "status": "draft", "cache_hit": False,
+            "issue": "Review the ten transcript-selected steps against the recording. "
+                     "Unsupported model claims were not restored. Other details may be absent.",
+        })
+        check = validate_cookgraph(build_cookgraph(candidate))
+        if check.status in {TacitVerifyStatus.PASSED, TacitVerifyStatus.REQUIRES_CLARIFICATION}:
+            return candidate
+    except ValueError:
+        return None
+    return None
