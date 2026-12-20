@@ -46,3 +46,22 @@ export function evidenceTime(seconds: number | null) {
   return Math.floor(wholeSeconds / 60) + ":" + String(wholeSeconds % 60).padStart(2, "0") +
     (fraction ? "." + fraction : "");
 }
+
+// Keep the original claim available. Only trim narration with known verb endings.
+export function stepText(source: string) {
+  return source.trim().replace(/^हम\s+/, "").replace(/ में हम /g, " में ")
+    .replace(/मिन्यूट/g, "मिनट")
+    .replace(/मेल्ट कर लेते हैं(?=[।.!]?$)/, "पिघला लें")
+    .replace(/डाल देंगे और /, "डालें और ")
+    .replace(/डाल देते हैं(?=[।.!]?$)/, "डालें")
+    .replace(/भून लेंगे(?=[।.!]?$)/, "भूनें")
+    .replace(/पकने देंगे(?=[।.!]?$)/, "पकने दें");
+}
+
+export function needsObject(source: string) {
+  return /^(?:डालेंगे|डालें|डाल देते हैं|add)(?: और मिला देंगे| और मिलाएँ| and mix)?[।.!]?$/i.test(source.trim());
+}
+
+export function displayTitle(title: string) {
+  return title.charAt(0).toUpperCase() + title.slice(1);
+}

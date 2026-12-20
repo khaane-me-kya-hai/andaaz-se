@@ -7,7 +7,7 @@ import { eventDescription } from "../lib/cooksync";
 import { downsampleGrayscale, frameDifferenceFraction, shouldSendFrame } from "../lib/frame-sampling";
 import { formatMeasurement, readCalibration } from "../lib/translation";
 import { needsPlaybackRefresh, restorePlayback, seekVideo } from "../lib/video";
-import { canRequestPublication, evidenceTime, watchJob } from "../lib/workflow";
+import { canRequestPublication, evidenceTime, watchJob, needsObject, stepText } from "../lib/workflow";
 
 test("CookSync binds observation retries and corrections to a private session and its version", async () => {
   const calls: unknown[] = [];
@@ -257,4 +257,12 @@ test("personal mappings and published adaptations send authenticated, version-bo
     { path: "/api/recipes/family-id/adapt-measurements", method: "POST", body: { revision_id: "rev:1", target } },
     { path: "/api/utensils/personal-id?version=2", method: "DELETE", body: null },
   ]);
+});
+
+test("step copy retains amounts and flags missing objects instead of guessing", () => {
+  assert.equal(stepText("कढ़ाई में हम 4 टेबल स्पून घी डाल देंगे और घी को मेल्ट कर लेते हैं।"),
+    "कढ़ाई में 4 टेबल स्पून घी डालें और घी को पिघला लें।");
+  assert.equal(stepText("Do not add more than ½ cup."), "Do not add more than ½ cup.");
+  assert.ok(needsObject("डालेंगे और मिला देंगे"));
+  assert.ok(!needsObject("नमक डालें"));
 });

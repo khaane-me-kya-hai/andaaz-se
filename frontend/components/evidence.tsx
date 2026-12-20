@@ -18,12 +18,11 @@ export function EvidenceList({ evidence, onSeek }: {
   if (!evidence.length) return <Empty>No source evidence was attached.</Empty>;
   return <><ul className="evidence-list">{evidence.slice(0, limit).map((reference) => {
     const time = evidenceTime(reference.start_seconds);
-    const end = evidenceTime(reference.end_seconds);
     const original = reference.source_kind !== "human" && reference.source_kind !== "external";
     return <li key={reference.id}>
       {original && reference.start_seconds !== null ? <button type="button" className="timestamp"
         aria-label={"Seek to " + time + " in original video"}
-        onClick={() => onSeek(reference.start_seconds!)}>{time}{end && end !== time && "–" + end}</button> :
+        onClick={() => onSeek(reference.start_seconds!)}>▶ Play</button> :
         <span className="eyebrow">{reference.source_kind === "human" ? "Expert confirmation" : reference.source_kind}</span>}
       <span>{reference.excerpt ?? (original ? reference.source_kind + " evidence" : "")}</span>
     </li>;
@@ -158,7 +157,7 @@ export function OriginalVideo({ recipeId, revision, seek }: {
       }}
     />}
     {busy && <Notice>{media ? "Refreshing the private video link…" : "Opening the original recording…"}</Notice>}
-    {error && <><Notice error>{error}</Notice><button onClick={() => {
+    {error && <><Notice error>Video unavailable. You can still follow the written steps.</Notice><details><summary>Video help</summary><p>{error}</p></details><button onClick={() => {
       automaticRetry.current = false;
       void refresh();
     }}>Refresh video link</button></>}

@@ -259,3 +259,36 @@ input[type=file]::file-selector-button {
     background-image: linear-gradient(90deg,#20100ae6,#23150c80), url('/halwa.webp');
   }
 }
+
+/* Reader */
+.recipe-reader, .cook { gap: 1.25rem; }
+.recipe-reader .page-heading, .cook .page-heading { gap: .35rem; }
+.recipe-reader .page-heading h1, .cook h1 { font-size: clamp(2.2rem, 4vw, 3.6rem); }
+.reader-nav, .method-head { display: flex; align-items: center; gap: 1.25rem; flex-wrap: wrap; }
+.reader-nav { border-bottom: 1px solid var(--line); padding-block: .55rem; }
+.reader-nav a { text-decoration: none; font-weight: 600; }
+.method-head { justify-content: space-between; gap: .5rem; }
+.method-head button, .overview-grid .button-row button { font-size: .85rem; padding: .55rem .7rem; }
+.overview-grid .editor-aside, .cook .editor-aside { grid-row: auto; position: static; }
+.method-step { display: grid; grid-template-columns: 2rem minmax(0,1fr); gap: .35rem .85rem;
+  padding: 1rem 0; border-top: 1px solid var(--line); align-items: start; }
+.method-step > :not(.step-num) { grid-column: 2; }
+.method-step h3, .cook article h3, .ingredient-list { font-family: "Segoe UI", "Noto Sans Devanagari", "Nirmala UI", sans-serif; }
+.method-step h3, .cook article h3 { font-size: 1.2rem; line-height: 1.6; font-weight: 550; }
+.step-num { border-radius: 50%; background: #f6e4d6; color: var(--clay); text-align: center; line-height: 2rem; font-weight: 700; }
+.method-step .watch, .source-notes summary { background: transparent; border: 0; padding: .3rem 0; min-height: 0; font-size: .86rem; }
+.source-notes summary { color: var(--muted); }
+.method-step:target { background: #faefdf; }
+@media (min-width: 48rem) {
+  .overview-grid { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
+  .method-step { grid-template-columns: 2rem minmax(0,1fr) auto; }
+  .method-step > .watch { grid-column: 3; grid-row: 1; padding-inline: .4rem; }
+}
+@media (max-width: 47.99rem) {
+  .reader-nav { position: sticky; top: 0; z-index: 4; background: var(--paper); gap: .5rem;
+    padding: .5rem; justify-content: space-between; font-size: .9rem; }
+  .reader-nav .primary { padding: .6rem .7rem; }
+  .recipe-reader [id] { scroll-margin-top: 5rem; }
+  .overview-grid .panel { padding: .9rem; }
+  .overview-grid [aria-label="Andaaz Translator"] { display: grid; grid-template-columns: 1fr 1fr; gap: .35rem; }
+}

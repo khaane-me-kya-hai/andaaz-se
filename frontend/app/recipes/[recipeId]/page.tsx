@@ -11,12 +11,14 @@ import { RecipeMeasurements } from "../../../components/translator";
 import { Empty, Notice, PageHeading, dateLabel, label } from "../../../components/ui";
 import { ApiError, errorMessage } from "../../../lib/api";
 import type { Claim } from "../../../lib/contracts";
+import { displayTitle, needsObject, stepText } from "../../../lib/workflow";
 import { useLoad } from "../../../lib/use-load";
 
 
 export default function RecipeOverview() {
   const { recipeId } = useParams<{ recipeId: string }>();
   const api = useApi();
+  const [original, setOriginal] = useState(false);
   const [showReview, setShowReview] = useState(false);
   const [sources, setSources] = useState(false);
   const [seek, setSeek] = useState<SeekRequest | null>(null);
@@ -59,28 +61,35 @@ export default function RecipeOverview() {
     return ids.flatMap((id) => { const claim = lookup.get(id); return claim ? [claim.source_text] : []; }).join(" · ");
   }
 
-  return <div className="page-stack">
+  return <div className="page-stack recipe-reader">
     <Link href="/">← Family cookbook</Link>
-    <PageHeading eyebrow="Published · Private family recipe" title={recipe.title}>
-      <p>Added {dateLabel(recipe.published_at)}</p>
-      <Link className="primary" href={"/cooksync/start/" + encodeURIComponent(recipeId)}>Start cooking</Link>
+    <PageHeading eyebrow="Published · Private family recipe" title={displayTitle(recipe.title)}>
+      <p>{instructions.actions.length} steps · Added {dateLabel(recipe.published_at)}</p>
     </PageHeading>
-    <RecipeRelay key={recipe.revision_id} recipeId={recipeId} revision={recipe.revision_id} />
+    <nav className="reader-nav" aria-label="Recipe shortcuts">
+      <Link className="primary" href={"/cooksync/start/" + encodeURIComponent(recipeId)}>Start cooking</Link>
+      <a href="#method">Steps</a><a href="#recording">Video</a><a href="#ask">Ask</a>
+    </nav>
     <div className="editor-grid overview-grid">
       <div className="stack">
         <RecipeMeasurements key={recipe.recipe_id + recipe.revision_id} recipe={recipe}
           mentions={instructions.step_ingredients} ingredients={ingredients.map((claim) => ({ claim, quantities: quantities(claim.id) }))}
           utensils={utensils} onSeek={selectEvidence} onReloadRecipe={reload} />
-        <RecipeQuestion recipeId={recipeId} revisionId={recipe.revision_id} onSeek={selectEvidence} />
-        <section className="stack">
-          <h2>Cooking instructions</h2>
+        <section id="method" className="stack">
+          <div className="method-head"><h2>Cooking instructions</h2>
+            <button aria-pressed={original} onClick={() => setOriginal(!original)}>{original ? "Show short steps" : "Cook’s words"}</button>
+          </div>
           {instructions.actions.length ? <ol className="steps">{instructions.actions.map(({ claim, checkpoint_ids, prerequisites, parallel_action_ids }, index) => {
             const seconds = claim.start_seconds ?? claim.evidence.find((item) => item.start_seconds !== null &&
               item.source_kind !== "human" && item.source_kind !== "external")?.start_seconds ?? null;
             const conditions = claimList([...prerequisites.precondition_ids, ...prerequisites.conditional_ids]);
-            return <li key={claim.id} className="panel stack">
-              <div><span className="eyebrow">Step {index + 1}</span><h3>{claim.source_text}</h3></div>
-              {seconds !== null && <button className="watch" aria-label={"Watch step " + (index + 1)} onClick={() => selectEvidence(seconds)}>▶ Watch step</button>}
+            return <li key={claim.id} id={"step-" + claim.id} className="method-step">
+              <span className="step-num" aria-label={"Step " + (index + 1)}>{index + 1}</span>
+              <h3>{original ? claim.source_text : stepText(claim.source_text)}</h3>
+              {seconds !== null && <button className="watch" aria-label={"Watch step " + (index + 1)}
+                onClick={() => selectEvidence(seconds)}>▶ Watch step</button>}
+              {(needsObject(claim.source_text) || ["unresolved", "unobservable"].includes(claim.basis)) &&
+                <p className="notice">{needsObject(claim.source_text) ? "What goes in here? Check with the cook." : "Check this step with the cook."}</p>}
               {!!prerequisites.action_ids.length && <p><strong>After</strong> · {claimList(prerequisites.action_ids)}</p>}
               {conditions && <p><strong>Conditions</strong> · {conditions}</p>}
               {!!parallel_action_ids.length && <p><strong>Can run alongside</strong> · {claimList(parallel_action_ids)}</p>}
@@ -115,8 +124,12 @@ export default function RecipeOverview() {
               {!!candidate.evidence.length && <SourceNotes evidence={candidate.evidence} onSeek={selectEvidence} />}</li>)}</ul>}
         </details>}
       </div>
-      <div className="stack editor-aside" ref={reference}>
+      <div className="stack editor-aside">
+        <div ref={reference} id="recording">
         <OriginalVideo key={recipe.recipe_id + recipe.revision_id} recipeId={recipeId} revision={recipe.revision_id} seek={seek} />
+        </div>
+        <div id="ask"><RecipeQuestion recipeId={recipeId} revisionId={recipe.revision_id} onSeek={selectEvidence} /></div>
+        <RecipeRelay key={recipe.revision_id} recipeId={recipeId} revision={recipe.revision_id} />
         <details className="panel compact" onToggle={event => setSources(event.currentTarget.open)}>
           <summary>Recording sources</summary>
           {sources && <EvidenceList evidence={graph.nodes.flatMap(node => node.type === "evidence" ? [node.reference] : [])} onSeek={selectEvidence} />}
