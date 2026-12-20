@@ -768,11 +768,12 @@ def test_estimate_batch_multiple_ingredients_unknown_names_and_invalid_results(m
     items = [claim("a", "action", "कढ़ाई में हम 4 टेबल स्पून घी डाल देंगे"),
              claim("b", "action", "मावा मिलाएँगे।"), claim("c", "action", "खोया डालें"),
              claim("d", "ingredient", "sumac"), claim("e", "ingredient", "salt"),
-             claim("f", "ingredient", "ghee")]
+             claim("f", "ingredient", "ghee"), claim("g", "action", "Sprinkle sumac"),
+             claim("h", "ingredient", "zaatar"), claim("i", "action", "Add 2 tsp zaatar")]
     graph = SimpleNamespace(quantities_for_ingredient=lambda key: [claim("q", "quantity", "pinch")] if key == "e" else [],
                             actions_for_ingredient=lambda key: [])
     missing = module.missing_ingredients(items, graph)
-    assert [(m.name, m.action_id) for m in missing] == [("sumac", None), ("मावा", "b")]
+    assert [(m.name, m.action_id) for m in missing] == [("sumac", "g"), ("मावा", "b")]
     assert "khoya" in missing[1].aliases
     calls = []
     response = {"servings": 3, "estimates": [{"index": 0, "amount": 1, "unit": "tsp"},

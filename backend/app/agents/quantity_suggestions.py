@@ -11,7 +11,7 @@ from app.agents.contracts import ExtractedClaim, ExtractionConfig
 from app.agents.extraction import _bedrock_model
 from app.agents.grounding import parse_quantity_expression
 from app.core.config import Settings
-from app.processing.alignment.vocabulary import food_mentions, ingredient_names
+from app.processing.alignment.vocabulary import food_mentions, ingredient_names, negated
 from app.processing.graph import ProceduralCookGraph
 from app.processing.model_providers import create_strands_model, inference_slot
 from app.schemas import ContractId, ContractModel
@@ -108,6 +108,19 @@ def missing_ingredients(claims: list[ExtractedClaim], graph: ProceduralCookGraph
                     for q in amounts)
         linked = {a.id for a in graph.actions_for_ingredient(claim.id)}
         action_id = next((a.id for a in actions if a.id in linked), None)
+        # Names outside the multilingual vocabulary can still be explicit claims.
+        if not food_mentions(claim.source_text):
+            literal = re.compile(r"(?<!\S)" + re.escape(claim.source_text) + r"(?=$|[\s,।.!?])", re.I)
+            for action in actions:
+                if negated(action.source_text):
+                    continue
+                for match in literal.finditer(action.source_text):
+                    action_id = action_id or action.id
+                    before = action.source_text[:match.start()].strip().split()
+                    for size in range(1, min(len(before), 4) + 1):
+                        amount = parse_quantity_expression(" ".join(before[-size:]))
+                        if amount and amount.unit:
+                            known = True
         add(claim.source_text, action_id, known)
     for item in mentions:
         add(item.name, item.action_id, bool(item.wording))
@@ -128,12 +141,18 @@ Allowed units: g, kg, ml, L, tsp, tbsp, cup, piece, pinch, clove. Use decimal nu
 def suggest_batch(config: Settings, title: str, claims: list[ExtractedClaim],
                   missing: list[MissingIngredient]) -> EstimateBatch:
     limits = ExtractionConfig()
+    ingredient_names_by_id = {c.id: c.source_text for c in claims if c.kind == "ingredient"}
     payload = json.dumps({
         "title": title,
         "steps": [c.source_text for c in sorted(claims, key=lambda c: (c.start_seconds is None, c.start_seconds or 0))
                   if c.kind == "action"],
-        "ingredients": [c.source_text for c in claims if c.kind == "ingredient"],
-        "recorded_amounts": [c.source_text for c in claims if c.kind == "quantity" and c.basis in {"stated", "observed"}],
+        "ingredients": list(ingredient_names_by_id.values()),
+        "recorded_amounts": [
+            {"wording": c.source_text, "for": [ingredient_names_by_id[key] for key in c.related_claim_ids
+                                              if key in ingredient_names_by_id]}
+            for c in claims if c.kind == "quantity" and (c.basis in {"stated", "observed"}
+                                                        or any(e.source_kind == "human" for e in c.evidence))
+        ],
         "missing": [{"index": i, "name": item.name} for i, item in enumerate(missing)],
     }, ensure_ascii=False)
     if not missing or len(payload.encode()) > limits.max_input_bytes:
