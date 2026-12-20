@@ -1,9 +1,21 @@
 # Andaaz Se — preserve the way your family cooks
 
-**A family cooking video becomes an evidence-backed living recipe, not just a transcript.**  
-Built for AWS × WeMakeDevs Winter Hacks 2026 (17–20 December).
+**AWS × WeMakeDevs Winter Hacks 2026 · 17–20 December**
 
-A family member may say "a little ghee", show a texture, or silently change the heat. Conventional recipes lose those details. Andaaz Se keeps the original narration and timestamped visual evidence, asks for clarification instead of inventing measurements, and guides the next cook through the family's own method.
+When someone says “a little ghee” and tilts the pan toward the camera, the words tell only part of the story. Andaaz Se turns a family cooking video into a private recipe you can cook from. Each supported step links back to the recording so you can see the texture and hear the original instructions. If a quantity is unclear, the recipe keeps the family's wording and asks for clarification where needed.
+
+[Walk through the demo](#gajar-halwa-demo) · [Explore the architecture](#architecture) · [Run locally](#run-locally) · [Check CI](https://github.com/khaane-me-kya-hai/andaaz-se/actions/workflows/ci.yml)
+
+## Gajar Halwa demo
+
+The team ran the prototype locally with a private Gajar Halwa recording. The recording and credentials stay private. To follow along, use your own authorized video and the [local setup](#run-locally).
+
+1. **Preserve the method.** In Recipe Studio, upload the recording and consent to processing. Open the draft and compare a step with the speech and frames that support it.
+2. **Review the evidence.** Resolve required clarifications, complete review and privately publish the validated revision. In Recipe Overview, jump to a timestamp to hear the cook explain the step.
+3. **Ask a question.** Try “How much ghee?” Check the cited evidence. When the recording gives only a qualitative amount, the Translator keeps it in the cook's words.
+4. **Cook along.** Start CookSync and replay the original clip. Choose **Read step aloud** for browser narration. The ten-step Gajar Halwa demo includes Hindi coaching that can suggest grating whole carrots or flag a mismatch with the current step. Hindi and English playback depend on the voices installed on your device.
+5. **Compare a checkpoint.** With camera analysis enabled and consent granted, select **Check Progress**. You have nine seconds to frame the carrots or cancel. Compare the tentative feedback with the original clip and confirm or correct progress yourself. You can complete the session manually with the camera off.
+6. **Pass on a correction.** Review the session summary. With separate consent, use Recipe Relay to propose a change for expert review. The published recipe stays intact until a new revision is validated and published.
 
 ## What you can do
 
@@ -17,8 +29,6 @@ A family member may say "a little ghee", show a texture, or silently change the 
 | **CookSync** | Follow the current recipe action, preview or replay source references, optionally compare tentative camera observations against checkpoints, confirm progress manually, and correct the session. |
 | **GraphRAG** | Ask supported recipe and session questions in English, Hindi or Hinglish; receive graph-grounded answers with citations, or an explicit uncertainty/abstention. |
 | **Recipe Relay** | See a private reproduction summary and, with explicit consent, propose improvements for expert review and revalidation before a new private publication. |
-
-**The differentiator is the evidence-to-action loop:** record → align → validate → cook → improve. The product does not claim that a model can infer an exact amount from an image, understand taste, or automatically verify successful cooking.
 
 ## Architecture
 
@@ -63,7 +73,7 @@ See [the final architecture](docs/ARCHITECTURE.md) for trust boundaries, module 
 | AWS Strands Agents SDK | Bounded structured recipe extraction over already-collected evidence | Real extraction executed with the configured Gemini model |
 | Amazon Bedrock | Alternative supported vision/extraction provider; default configuration | Implemented and mock-tested; live model access remained blocked |
 
-The demonstrated application runs locally with real AWS services in `ap-southeast-2` and explicitly configured Google Gemini (`gemini-3.5-flash-lite`) for vision and Strands extraction. An EC2 hosting attempt reached dependency installation but did not complete authenticated AWS runtime connectivity; no public application URL is claimed. A separate deployment is not needed to reproduce the demonstrated local/cloud flow. No new infrastructure is required for this submission.
+The demo used a local frontend and backend with AWS resources in `ap-southeast-2` and explicitly selected Gemini (`gemini-3.5-flash-lite`) for vision and Strands extraction. There is no public hosted demo. See the [real-video validation notes](docs/REAL_VIDEO_VALIDATION.md) for the evidence collected and how the team recovered from extraction failures.
 
 ## Run locally
 
@@ -86,7 +96,7 @@ python -m pip install -e "./backend[test,gemini]"
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-In your **local, git-ignored** `.env`, use your own bucket, table and AWS profile or standard credential chain. Do not use another team's infrastructure. For Gemini, set `AI_PROVIDER=gemini` and `GEMINI_MODEL=gemini-3.5-flash-lite`, then provide `GEMINI_API_KEY` securely in the backend's environment. Bedrock remains the default unless explicitly selected. Adjust the transcription duration limit only for authorized recordings; the default is 300 seconds. The real 406.73-second demo required a higher limit. Set `COOKSYNC_CAMERA_ENABLED=true` only if you intend to use opt-in camera guidance. The manual path works without it.
+In your **local, git-ignored** `.env`, use your own bucket, table and AWS profile or standard credential chain. Do not use another team's infrastructure. For Gemini, set `AI_PROVIDER=gemini` and `GEMINI_MODEL=gemini-3.5-flash-lite`, then provide `GEMINI_API_KEY` securely in the backend's environment. Bedrock remains the default unless explicitly selected. The 406.73-second demo exceeded the default 300-second transcription limit. For longer authorized videos, review costs and adjust `AWS_TRANSCRIBE_MAX_AUDIO_DURATION_SECONDS` before processing. Set `COOKSYNC_CAMERA_ENABLED=true` only if you intend to use opt-in camera guidance. The manual path works without it.
 
 Generate a private access key for your local demo. The server stores only its SHA-256 digest. The following PowerShell commands configure a new owner in the current backend terminal and copy the original key to your clipboard; paste it only into the local sign-in form.
 
@@ -126,21 +136,11 @@ npm run dev -- --hostname 127.0.0.1 --port 3000
 
 Use the family access key to sign in, then clear the clipboard. Upload only a recording you are authorized to process. Confirm the external-provider consent and review cost/quota before starting. The original remains private in S3. Do not share a family recording publicly simply because this source repository is public.
 
-## Demonstration journey
-
-1. Preserve a family recipe: upload the source and start the consented job.
-2. Inspect the recorded pipeline stages and the evidence-linked draft. Resolve any required clarification; do not fabricate missing details.
-3. Review and publish the exact validated revision privately.
-4. Open Recipe Overview, check timestamped citations, ask a grounded question, and select a confirmed utensil or quantity multiplier.
-5. Start CookSync, preview the original audio/video reference, use optional camera observations if enabled and confirm actions manually. Finish to inspect the reproduction summary and, if invited, propose a correction via Recipe Relay.
-
-[Real-video verification and recovery notes](docs/REAL_VIDEO_VALIDATION.md)
-
 ## Verification and limitations
 
-The integration release [f7ff6c0](https://github.com/khaane-me-kya-hai/andaaz-se/commit/f7ff6c0b690103464ce6a21b664b949e1d6afd32) passed [GitHub Actions CI run #63](https://github.com/khaane-me-kya-hai/andaaz-se/actions/runs/50533604534): complete backend suite, FFmpeg integration, Python compilation, frontend tests, TypeScript, production build and three browser regression scenarios (recipe privacy/publication, Translator/CookSync, GraphRAG). These automated tests use synthetic media and mocked cloud/model calls.
+[GitHub Actions](https://github.com/khaane-me-kya-hai/andaaz-se/actions/workflows/ci.yml) runs the backend and frontend suites, FFmpeg integration, Python compilation, TypeScript checks, a production build and browser regressions for private publication, Translator, CookSync and GraphRAG. These checks use synthetic media and mocked cloud and model calls.
 
-The operator also reported a real Gajar Halwa end-to-end run and working CookSync. Earlier real-video stages produced saved transcript, frame observations and aligned evidence, exposed extraction grounding failures, and were recovered using validated existing evidence rather than repeating the whole pipeline. This is a hackathon prototype, not a production certification. Broad recipe coverage, multilingual factual accuracy, live camera recognition quality, and public hosting remain unverified. Camera findings are advisory; no automatic camera-driven advancement or cooking-safety guarantee is provided. Model quotas and costs are account-specific.
+The team's [Gajar Halwa run](docs/REAL_VIDEO_VALIDATION.md) covers one family recipe. Accuracy across dishes, languages and camera conditions remains unverified. Camera observations are advisory and never advance a step automatically. They cannot establish taste, exact quantities or cooking safety.
 
 Run the offline checks:
 
@@ -177,6 +177,6 @@ Normal tests do not make live AWS/AI calls. Live smoke tools and workflows requi
 
 ## Team, credits and privacy
 
-Built collaboratively in the khaane-me-kya-hai repository. The final `main` code incorporates the PKS and Vineet histories; the selected connected application and one authoritative CookGraph/Strands/TacitVerify path are retained. See the commit history for attribution.
+Built by [khaane-me-kya-hai](https://github.com/khaane-me-kya-hai/andaaz-se/graphs/contributors) for AWS × WeMakeDevs Winter Hacks 2026.
 
 AI-assisted development used ChatGPT/Codex for implementation, debugging, documentation and regression work, with team-run live verification. Third-party libraries and cloud services retain their respective licenses and terms. Public source access does not grant permission to reuse private recordings, transcripts, API credentials or AWS resources. Use your own or explicitly authorized media; credits/permissions for demonstration footage must be handled by the submitting team.
