@@ -691,7 +691,7 @@ def test_meaningful_speech_phrase_is_preferred_over_zero_length_frame_reference(
 def test_missing_action_reference_can_use_its_own_checkpoint_but_not_dependency_evidence(draft):
     def untimed(key):
         claim = _claim(key, "action")
-        ref = claim.evidence[0].model_copy(update={"source_kind": "human", "start_seconds": None, "end_seconds": None})
+        ref = type(claim.evidence[0]).model_validate({**claim.evidence[0].model_dump(), "source_kind": "human", "start_seconds": None, "end_seconds": None})
         return claim.model_copy(update={"evidence": [ref], "start_seconds": None, "end_seconds": None})
     _append(draft, untimed("z-has-cue"))
     _append(draft, _claim("owned-cue", "checkpoint", "golden edges", ["z-has-cue"], basis="observed", time=12))

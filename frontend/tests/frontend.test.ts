@@ -327,6 +327,8 @@ test("CookSync focuses active runs before eligible steps, preserves parallel foc
   const steps = [cookingAction("blocked", "blocked"), cookingAction("action-2"), cookingAction("action-10"), cookingAction("parallel", "active"), cookingAction("selected", "active")];
   const before = JSON.stringify(steps);
   assert.equal(selectCookingAction(steps, "selected")?.id, "selected");
+  assert.equal(selectCookingAction(steps, "selected", "completed"), undefined);
+  assert.equal(selectCookingAction(steps, "selected", "abandoned"), undefined);
   assert.equal(selectCookingAction(steps, "action-2")?.id, "parallel");
   assert.equal(selectCookingAction(steps.slice(0, 3))?.id, "action-2");
   assert.equal(selectCookingAction([steps[0]])?.id, "blocked");

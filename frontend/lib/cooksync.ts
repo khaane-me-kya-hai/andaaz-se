@@ -122,7 +122,8 @@ export const conditionLabels: Record<ConditionValue, string> = {
 
 
 /** The API already orders actions by dependency and source chronology. Focus never writes progress. */
-export function selectCookingAction(actions: ActionState[], selected?: string): ActionState | undefined {
+export function selectCookingAction(actions: ActionState[], selected?: string, status: CookingSession["status"] = "cooking"): ActionState | undefined {
+  if (status === "completed" || status === "abandoned") return undefined;
   return actions.find(item => item.id === selected && item.phase === "active")
     ?? actions.find(item => item.phase === "active")
     ?? actions.find(item => item.id === selected && item.phase === "available")

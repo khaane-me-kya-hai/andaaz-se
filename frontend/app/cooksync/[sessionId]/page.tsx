@@ -59,7 +59,7 @@ function Session({ sessionId }: { sessionId: string }) {
   const actions = session?.actions ?? [];
   const active = actions.filter(item => item.phase === "active");
   const available = actions.filter(item => item.phase === "available");
-  const focused = session?.can_complete ? undefined : selectCookingAction(actions, selected);
+  const focused = session?.can_complete ? undefined : selectCookingAction(actions, selected, session?.status);
   const reference = focused?.reference;
   const playback = actionPlayback(reference);
   const start = playback?.seconds;
