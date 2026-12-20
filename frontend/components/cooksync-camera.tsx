@@ -9,6 +9,8 @@ import { errorMessage } from "../lib/api";
 import { downsampleGrayscale, fitFrameDimensions, frameDifferenceFraction, shouldSendFrame } from "../lib/frame-sampling";
 import { Notice } from "./ui";
 
+const MANUAL_CAPTURE_DELAY_MS = 9_000;
+
 const labels: Record<CameraAssessment["status"], string> = {
   checkpoint_met: "Appears consistent", checkpoint_not_yet_met: "May need more progress",
   possible_deviation: "Possible difference", uncertain: "Cannot determine yet",
@@ -35,9 +37,11 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference, focus:
   const opening = useRef(false);
   const prior = useRef<Uint8Array | null>(null);
   const lastSent = useRef(0);
+  const pendingManual = useRef<{ timeout: ReturnType<typeof setTimeout>; ticker: ReturnType<typeof setInterval> } | null>(null);
   const [active, setActive] = useState(false);
   const [paused, setPaused] = useState(false);
   const [working, setWorking] = useState(false);
+  const [countdown, setCountdown] = useState<number | null>(null);
   const [starting, setStarting] = useState(false);
   const [consent, setConsent] = useState(false);
   const [automatic, setAutomatic] = useState(false);
@@ -51,7 +55,16 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference, focus:
   const live = useRef({ allowed, paused, active, session, focusKey });
   live.current = { allowed, paused, active, session, focusKey };
 
+  function clearManualCheck() {
+    if (pendingManual.current) {
+      clearTimeout(pendingManual.current.timeout);
+      clearInterval(pendingManual.current.ticker);
+      pendingManual.current = null;
+      if (mounted.current) setCountdown(null);
+    }
+  }
   function stop() {
+    clearManualCheck();
     generation.current++;
     stream.current?.getTracks().forEach((track) => track.stop());
     stream.current = null;
@@ -62,6 +75,7 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference, focus:
   }
   function togglePause() {
     const next = !paused;
+    clearManualCheck();
     live.current.paused = next;
     stream.current?.getVideoTracks().forEach((track) => { track.enabled = !next; });
     setPaused(next);
@@ -71,6 +85,7 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference, focus:
     return () => { mounted.current = false; stop(); };
   }, []);
   useEffect(() => { if (closed) stop(); }, [closed]);
+  useEffect(() => { clearManualCheck(); }, [allowed, active, paused, session.id, session.version, focusKey]);
 
   async function start() {
     if (opening.current || stream.current || closed) return;
@@ -100,7 +115,7 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference, focus:
     if (mounted.current) onUpdate(result);
   }
   async function capture(force = false) {
-    if (!live.current.allowed || live.current.paused || !live.current.active || sending.current || !video.current || !canvas.current) return;
+    if (!live.current.allowed || live.current.paused || !live.current.active || sending.current || pendingManual.current || !video.current || !canvas.current) return;
     const snapshot = live.current.session;
     const selectedKey = live.current.focusKey;
     const attempt = generation.current;
@@ -146,6 +161,34 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference, focus:
       try { await refresh(); } catch { if (mounted.current) setFailure("Could not refresh the session. Select Refresh session before another check. Manual cooking remains available after refresh."); }
     } finally { sending.current = false; if (mounted.current) setWorking(false); }
   }
+  function scheduleManualCheck() {
+    const snapshot = live.current;
+    if (!mounted.current || !snapshot.allowed || snapshot.paused || !snapshot.active ||
+        sending.current || pendingManual.current) return;
+    const attempt = generation.current;
+    const deadline = Date.now() + MANUAL_CAPTURE_DELAY_MS;
+    setFailure("");
+    setMessage("");
+    setCountdown(MANUAL_CAPTURE_DELAY_MS / 1000);
+    const ticker = setInterval(() => {
+      if (mounted.current) setCountdown(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)));
+    }, 250);
+    const timeout = setTimeout(() => {
+      if (pendingManual.current?.timeout !== timeout) return;
+      clearManualCheck();
+      const current = live.current;
+      if (!mounted.current || generation.current !== attempt || !current.allowed || current.paused ||
+          !current.active || current.session.id !== snapshot.session.id ||
+          current.session.version !== snapshot.session.version || current.focusKey !== snapshot.focusKey) return;
+      // Sample the live preview only now, after the positioning window.
+      if (!video.current || video.current.readyState < 2 || !video.current.videoWidth) {
+        setFailure("Camera preview is not ready. Adjust the camera and check again.");
+        return;
+      }
+      void capture(true);
+    }, MANUAL_CAPTURE_DELAY_MS);
+    pendingManual.current = { timeout, ticker };
+  }
   useEffect(() => {
     if (!automatic || !active || paused || !allowed) return;
     const timer = setInterval(() => { void capture(); }, session.camera_interval_seconds * 1000);
@@ -166,7 +209,7 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference, focus:
       {assessment?.reason && <p>{assessment.reason}</p>}
       <p className="muted">{assessment?.uncertainty ?? perception.uncertainty ?? perception.findings.find(item => item.uncertainty)?.uncertainty ?? "One frame cannot establish completion or cooking safety."}</p>
       <div className="button-row">
-        <button disabled={!allowed || !active || paused || working} onClick={() => void capture(true)}>Check Again</button>
+        <button disabled={!allowed || !active || paused || working || countdown !== null} onClick={scheduleManualCheck}>Check Again</button>
         {reference != null && <button onClick={() => onShowReference(reference)}>View Original Step</button>}
       </div>
       <details><summary>Camera details</summary>
@@ -189,16 +232,17 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference, focus:
 
     <canvas ref={canvas} hidden />
     <label className="check"><input type="checkbox" checked={consent} onChange={event => {
-      live.current.allowed = false; generation.current++; setConsent(event.target.checked);
+      clearManualCheck(); live.current.allowed = false; generation.current++; setConsent(event.target.checked);
     }} /> I consent to selected camera images being sent to {session.camera_provider} for this cooking session.</label>
     <div className="button-row">
       {!active ? <button disabled={closed || starting} onClick={() => void start()}>Start camera preview</button> : <button onClick={stop}>Stop camera</button>}
       {active && <button onClick={togglePause}>{paused ? "Resume observation" : "Pause observation"}</button>}
-      <button className="primary" disabled={!allowed || !active || paused || working} onClick={() => void capture(true)}>Check Progress</button>
+      <button className="primary" disabled={!allowed || !active || paused || working || countdown !== null} onClick={scheduleManualCheck}>Check Progress</button>
     </div>
     <details className="camera-options"><summary>Camera options & privacy</summary><p className="muted">Only selected frames go to {session.camera_provider}. No microphone, streaming or automatic progress confirmation.</p>
     <label className="check"><input type="checkbox" checked={automatic} disabled={!allowed} onChange={event => setAutomatic(event.target.checked)} /> Optional automatic checks at active checkpoints (uses the same budget)</label></details>
-    <p role="status">{working ? "Analyzing one selected frame…" : message}</p>
+    {countdown !== null && <button onClick={clearManualCheck}>Cancel check</button>}
+    <p role="status">{countdown !== null ? `Position the camera · Capturing in ${countdown}s` : working ? "Analyzing one selected frame…" : message}</p>
     {failure && <><Notice error>{failure}</Notice><button onClick={() => void refresh().catch(error => setFailure(errorMessage(error)))}>Refresh session</button></>}
     {feedbackTarget ? createPortal(feedback, feedbackTarget) : feedback}
   </section>;
