@@ -1,37 +1,34 @@
-# First authorized real-video validation
+# Real-video verification and recovery
 
-## Current readiness
+This is the operator-reported hackathon demonstration record, not a new live test. The release code is integrated on `main`. Earlier setup milestones and failed provider checks remain in [DEVELOPMENT_LOG.md](DEVELOPMENT_LOG.md).
 
-The production processing path already connects private S3 upload/sealing, FFmpeg preprocessing, Amazon Transcribe, selected Bedrock or explicitly consented Gemini perception, RecipeAlign, bounded adaptive retrieval, Strands extraction, CookGraph, TacitVerify, expert clarification, owner approval/publication, and DynamoDB persistence. Automated tests exercise that path with synthetic media and mocked cloud/model clients.
+## Observed demo progression
 
-This repository does not identify a deployed frontend/API URL or a configured production owner identity. Therefore a complete real-video run is **not ready to dispatch from GitHub Actions**. The manual Gemini workflow validates one synthetic image only. The manual Transcribe workflow validates one existing S3 video and AWS transcription only. Neither is an end-to-end production run, and neither claims the downstream stages succeeded. Do not upload private family footage to a GitHub runner as a workaround.
+| Stage | Observed result |
+| --- | --- |
+| S3 / DynamoDB | Private S3 object access and download, region and encryption checks, DynamoDB active table and successful round-trip smoke checks; browser access configured for the local origin. |
+| Original recording | Gajar Halwa, approximately 406.73 s, H.264 1280×720 and AAC audio. Original media remains outside Git. |
+| Local preprocessing | 45-second clip and mono 16 kHz PCM WAV successfully generated and inspected. |
+| Amazon Transcribe | Live Hindi transcript reused for the short-clip evidence stage. |
+| Gemini | Direct model access and text response verified; synthetic vision initially failed because of schema complexity, then passed after schema simplification. Real three-frame batch returned seven visual observations in one request. |
+| RecipeAlign / retrieval | Initial sparse speech/vision matches were absent; deterministic multilingual matching and retrieval recommendation logic were improved, then existing evidence was replayed and additional targeted evidence retained. |
+| Strands / CookGraph / TacitVerify | Initial response validation and unavailable/partial extraction failures were investigated. Grounded partial claims were retained. An offline replay recovered compatible earlier action claims without additional inference, producing eight claims, a graph with 237 nodes and 18 edges, no rejected claims, and a passed validation on that short-clip revision. This was not a complete recipe. |
+| Full recording | Initial full-video extraction resulted in an incomplete draft blocked from publication. Eligible extraction-only recovery was implemented using saved evidence, not retranscribing the video. The operator subsequently reported the full application and CookSync working; no independent accuracy benchmark is claimed. |
+| Hosting | Local frontend/backend health and UI worked with AWS and Gemini. The EC2 installation succeeded through import checks, but runtime IAM/STS access was not completed. No public app URL is claimed. |
 
-## Enable the existing manual workflows safely
+The short-clip evidence and results above are demonstration-specific, not expected counts for every recipe. A passed validation is a rule-based result on a particular graph, not proof of a complete or accurate recipe.
 
-The repository default branch is `main`. GitHub requires a `workflow_dispatch` definition to exist on the default branch before the manual **Run workflow** button and dispatch are available. The existing manual workflows are currently only on `vineet`, so they cannot yet be dispatched through the Actions UI. See [GitHub's `workflow_dispatch` requirements](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch).
+## Reproduce without repeating paid stages
 
-The smallest promotion is a reviewed workflow-only pull request into `main` containing these existing files copied unchanged from the reviewed `vineet` revision:
+1. Configure your own private AWS resources and access key registry following [README](../README.md), [AWS setup](AWS_SETUP.md) and [API](API.md).
+2. Use only a recording you are authorized to process. Verify provider entitlement/quota and external processing consent; configure the exact duration, frame, request and token bounds before starting.
+3. In the local Recipe Studio, upload/confirm the source and start processing once. Keep the private artifacts and job identity. Inspect the stage history and draft.
+4. If an eligible incomplete extraction is retryable and the successful processing artifacts still exist, use the existing job retry flow. It reuses saved evidence and skips speech, vision and retrieval. A blocked validation or missing evidence must not be bypassed. For an offline development investigation see `scripts/extraction_replay.py --help` and `scripts/recipealign_replay.py --help`; replay flags for actual model calls are explicit opt-ins.
+5. Review the grounded claims and any clarification. Approve and publish the exact validated revision, then open CookSync. If uncertain, use manual confirmation or correction rather than interpreting camera evidence as verified progress.
+6. Inspect the private summary; use an invited, consented Relay proposal only when an expert can review the proposed change.
 
-- `.github/workflows/gemini-free-smoke.yml`
-- `.github/workflows/transcribe-smoke.yml`
-- `.github/workflows/aws-persistence-smoke.yml`
+## Hosted smoke workflows
 
-Do not include application code, secrets, environment files, media, or unrelated docs. Do not merge without explicit approval. The permanent branch rule keeps implementation writes on `vineet`, so this task does not create or push a separate PR branch. A repository maintainer can prepare the PR using GitHub's web editor or another approved review mechanism. Before merging, confirm the PR diff contains only those three workflow files, inspect their authorization guards and permissions, and confirm every live workflow defaults approvals to false. No smoke workflow should trigger on push or pull request.
+The final main branch includes the existing manual Gemini, Transcribe, persistence and Bedrock smoke definitions. Select a permitted branch according to each workflow's guards and read [testing](TESTING.md) / [AI providers](AI_PROVIDERS.md) before dispatch. These are isolated smoke checks, not full real-video end-to-end tests. Normal CI uses mocked clients and synthetic media. Live smoke workflows require explicit authorization, any required OIDC/IAM setup and cost/consent checks. The audited repository had no live smoke workflow runs at the release baseline.
 
-After that workflow-only PR is explicitly approved and merged, open **Actions** on the repository, select the relevant workflow, select `vineet` as the run ref, and review all inputs before dispatch. The workflow job checks the ref and repository and checks out the selected ref, so it runs the `vineet` implementation. A default-branch copy alone does not authorize or execute any cloud request. Do not run the Transcribe or persistence workflows under the current zero-inference-budget instruction unless the owner separately confirms any AWS charges and authorizes the operation. Gemini additionally requires external-inference consent and verified account free quota.
-
-The current PR is not created or merged, and `main` remains unchanged. Until a maintainer promotes these three files through the approved review process, use the existing mocked CI only. There is no secure way to dispatch these manual workflows from the current default branch state.
-
-## Secure no-checkout procedure after a private app is deployed
-
-An authorized operator can use the deployed browser app and repository Actions UI. The user does not need a local repository checkout.
-
-1. Have an administrator verify private S3 settings, `ap-southeast-2`, the existing `andaaz-se` DynamoDB table with string `PK`/`SK`, runtime S3/DynamoDB/Transcribe permissions, Transcribe output access, bucket CORS, HTTPS, and the production API's configured token-hash registry. Follow [AWS_SETUP.md](AWS_SETUP.md), [PERSISTENCE.md](PERSISTENCE.md), and [API.md](API.md). Do not place access keys or bearer tokens in workflow input fields.
-2. Deploy the existing backend/frontend to an access-controlled HTTPS origin. Configure a server-side bearer-token hash for the owner and any separately authorized expert. Configure the backend's `AWS_REGION=ap-southeast-2`, S3 bucket, DynamoDB table, `AI_PROVIDER=gemini`, Gemini secret, and a temporary `AWS_TRANSCRIBE_MAX_AUDIO_DURATION_SECONDS=60` limit for the first run. Use the IAM role/standard credential chain. Do not enable a paid model fallback.
-3. In AI Studio, verify that the exact selected Gemini model is currently available as Free for this account, review its active quota and data-use terms, and confirm that billing/paid tiers will not be used. A public model catalog does not prove account quota. If the account requires billing or has no free quota, stop.
-4. Choose one family recording no longer than 60 seconds, verify the owner has consented to this processing, and upload it only through the authenticated private application. The browser sends its presigned POST to private S3. Do not copy the video to GitHub, issue comments, artifacts, or logs.
-5. In Recipe Studio, explicitly authorize Gemini for that job only after the owner understands the provider terms. The job runs the existing orchestrator. Confirm that stage history and evidence retain source IDs, original speech, visual frame IDs, and actual media timestamps. Verify all model evidence and unresolved uncertainties before proceeding.
-6. An authorized family expert responds to each clarification with only information confirmed by the cook. The owner applies approved changes, reruns validation, approves the exact current revision, and explicitly publishes it privately. Do not automate or fabricate expert answers. Check the private recipe and provenance through Recipe Overview.
-7. Record the run's AWS job IDs, masked AWS account/region, model ID, result stage, and test evidence without transcript text, bearer tokens, signed URLs, API keys, or private media. Inspect the private owner-scoped S3/DynamoDB records through authorized console access. Confirm no unintended external sharing and stop after this one run.
-
-The app's authenticated upload and processing endpoints are documented in [API.md](API.md). A hosted deployment, production auth identity, runtime IAM role, free Gemini quota, S3 bucket, and DynamoDB table have not been checked live in this milestone. The procedure above is consequently conditional on those prerequisites and on a separate, explicit operator decision to incur AWS Transcribe/S3/DynamoDB charges. No live calls were performed for this change.
+Never put private media, transcripts, credentials, signed URLs or live access keys in workflow inputs, logs or Git. No actual AWS or external inference calls were made during the documentation update.
