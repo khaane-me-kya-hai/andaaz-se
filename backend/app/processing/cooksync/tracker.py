@@ -86,6 +86,9 @@ class Tracker:
         def chronology(key):
             claim = self.claims[key]
             times = [ref.start_seconds for ref in graph.evidence_for(key) if ref.start_seconds is not None]
+            if not times:
+                times = [ref.start_seconds for cue in graph.checkpoints(key)
+                         for ref in graph.evidence_for(cue.id) if ref.start_seconds is not None]
             return (claim.start_seconds if claim.start_seconds is not None else min(times, default=float("inf")), key)
         pending = {key: set(self.prerequisites[key].action_ids) & set(self.actions) for key in self.actions}
         ready = [chronology(key) for key, dependencies in pending.items() if not dependencies]
@@ -119,7 +122,11 @@ class Tracker:
                                      for key in (*req.precondition_ids, *req.conditional_ids)})
         cue_ids = set(self.actions) | {cue.id for cues in self.checkpoints.values() for cue in cues}
         self.evidence = {key: graph.evidence_for(key) for key in cue_ids}
-        self.references = {key: select_reference(self.evidence[key]) for key in self.actions}
+        self.references = {
+            key: select_reference(self.evidence[key]) or select_reference([
+                ref for cue in self.checkpoints[key] for ref in self.evidence[cue.id]
+            ]) for key in self.actions
+        }
         # Playback context is separate from immutable citations. Never borrow another
         # action's evidence to invent an interval. The player clamps to media duration.
         for key, clip in self.references.items():

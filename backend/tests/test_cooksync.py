@@ -685,3 +685,20 @@ def test_meaningful_speech_phrase_is_preferred_over_zero_length_frame_reference(
     phrase = ref.model_copy(update={"id": "phrase", "start_seconds": 1, "end_seconds": 4})
     still = ref.model_copy(update={"id": "still", "source_kind": "video", "start_seconds": 1, "end_seconds": 1})
     assert select_reference([still, phrase]).evidence == [phrase]
+
+
+
+def test_missing_action_reference_can_use_its_own_checkpoint_but_not_dependency_evidence(draft):
+    def untimed(key):
+        claim = _claim(key, "action")
+        ref = claim.evidence[0].model_copy(update={"source_kind": "human", "start_seconds": None, "end_seconds": None})
+        return claim.model_copy(update={"evidence": [ref], "start_seconds": None, "end_seconds": None})
+    _append(draft, untimed("z-has-cue"))
+    _append(draft, _claim("owned-cue", "checkpoint", "golden edges", ["z-has-cue"], basis="observed", time=12))
+    _append(draft, untimed("a-no-cue"))
+    _append(draft, _claim("dependency-only", "action_dependency", links=["prep", "a-no-cue"]))
+    tracker = Tracker(build_cookgraph(draft).document, {"visible", "owned-cue"})
+    clip = tracker.references["z-has-cue"]
+    assert clip.start_seconds == 12 and [ref.id for ref in clip.evidence] == ["ref-owned-cue"]
+    assert tracker.references["a-no-cue"] is None
+    assert tracker.actions.index("z-has-cue") < tracker.actions.index("a-no-cue")
