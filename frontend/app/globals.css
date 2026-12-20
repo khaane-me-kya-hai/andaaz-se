@@ -139,3 +139,123 @@ input[type=file] { font-size: .875rem; }
   .editor-aside { grid-column: 2; grid-row: 1; position: sticky; top: 1rem; }
 }
 @media (max-width: 47.99rem) { .camera-reference-grid { grid-template-columns: 1fr; } }
+
+/* Cookbook palette and navigation */
+:root {
+  --ink: #30241f;
+  --muted: #685d54;
+  --clay: #9b3d20;
+  --paper: #fffefa;
+  --line: #e5dace;
+  color: var(--ink);
+  background: #faf7f1;
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
+.masthead-inner { min-height: 5.4rem; }
+.wordmark { display: flex; align-items: center; gap: .8rem; letter-spacing: -.045em; }
+.wordmark span { font-size: .6rem; letter-spacing: .19em; margin-top: .22rem; }
+.bowl {
+  display: inline-block; position: relative; width: 2.65rem; height: 2.65rem;
+  background: var(--clay); border-radius: 50%; color: #ffeac8;
+}
+.bowl::after, .bowl::before { content: ""; position: absolute; }
+.bowl::after {
+  left: 22%; right: 22%; top: 48%; height: 26%;
+  border: 2px solid; border-radius: 1px 1px 1rem 1rem;
+}
+.bowl::before {
+  width: 2px; height: 17%; top: 22%; left: calc(50% - 1px);
+  border-radius: 50%; transform: skew(-14deg); background: currentColor;
+  box-shadow: -6px 2px, 6px 2px;
+}
+.masthead nav a { text-decoration: none; font-weight: 550; color: var(--muted); padding-block: .4rem; }
+.masthead nav a[aria-current], .masthead nav a:hover { color: var(--clay); box-shadow: inset 0 -2px; }
+.masthead nav .quiet { padding: .45rem .85rem; border: 1px solid var(--line); }
+.page-heading h1 { font-size: clamp(2.4rem,5vw,3.65rem); }
+.page-heading p { max-width: 64ch; }
+.eyebrow { color: var(--clay); letter-spacing: .14em; }
+.panel, .recipe-card { box-shadow: 0 3px 12px #51321606, 0 1px 2px #51321604; }
+.panel.compact { padding: 1.2rem; }
+.panel h2 { font-size: clamp(1.5rem,2.6vw,1.95rem); }
+.panel .panel { box-shadow: none; }
+.panel a, .card-body a { text-decoration-thickness: 1px; }
+.card-body { padding: 1.2rem; }
+.card-body h3 { font-size: 1.5rem; }
+.card-cover { aspect-ratio: 1.7; background: linear-gradient(135deg,#f6e4c9,#e4bb91); }
+.recipe-grid { grid-template-columns: repeat(auto-fill,minmax(min(100%,18rem),1fr)); }
+.recipe-card:focus-within, .recipe-card:hover { border-color: #c69d7b; box-shadow: 0 8px 22px #4e311712; }
+.empty { background: #fffdf8; padding: 1.35rem; border-color: #cfc0ae; }
+.notice { background: #faf0dc; border-left: 3px solid #bd8439; }
+.notice.error { border-color: #ac4227; }
+button, .primary { border-radius: .65rem; padding: .72rem 1.05rem; border-color: #d8bdac; }
+.primary { border-color: var(--clay); box-shadow: 0 2px 4px #62260b12; }
+input:not([type=checkbox]):not([type=radio]), select, textarea {
+  border: 1px solid #ccbdaf; border-radius: .6rem; padding: .72rem .85rem;
+  background: white; font-weight: 400; max-width: 100%; min-width: 0;
+}
+input::placeholder, textarea::placeholder { color: #81766d; }
+input[type=file]::file-selector-button {
+  padding: .45rem .7rem; margin-right: .8rem; border: none; border-radius: .4rem;
+  color: var(--clay); background: #f6e9de; cursor: pointer; font-weight: 600;
+}
+.timeline { list-style: none; padding: 0; }
+.timeline li { position: relative; padding: .5rem 0 .5rem 1.65rem; }
+.timeline li::before {
+  content: ""; position: absolute; left: .2rem; top: 1rem;
+  width: .65rem; height: .65rem; border-radius: 50%; background: #a78969;
+}
+.timeline li:not(:last-child)::after {
+  content: ""; position: absolute; left: .48rem; top: 1.8rem; bottom: -.85rem;
+  border-left: 1px solid #d7c8b8;
+}
+.timeline li:last-child::before { background: var(--clay); box-shadow: 0 0 0 4px #f6ded1; }
+
+/* Editorial cover and sign-in */
+.welcome {
+  color: white; border: 0; overflow: hidden; padding: 0;
+  background: #39251d; box-shadow: 0 10px 35px #47280612;
+}
+.welcome > div {
+  min-height: 24rem; padding: clamp(1.6rem,5vw,4rem);
+  background: linear-gradient(90deg,#251710f5 0%,#251710cf 31%,#25171000 77%),
+    url('/halwa.webp') center 51% / cover;
+}
+.welcome h1 { font-size: clamp(3rem,5.2vw,4.5rem); line-height: 1.02; }
+.welcome h1 em { display: block; color: #ffd59c; }
+.welcome .eyebrow { color: #ffe2b5; display: flex; align-items: center; gap: .75rem; }
+.welcome .eyebrow::before { content: ""; width: 2rem; height: 1px; background: currentColor; }
+.welcome > div p:not(.notice) { color: #fff8ed; max-width: min(38ch,100%); font-size: 1.06rem; }
+.welcome a.primary { color: #482817; background: #ffebc9; border-color: transparent; }
+.welcome a.primary:hover { background: #fff9eb; }
+.sign-in {
+  gap: 0; background: var(--paper); border: 1px solid var(--line);
+  max-width: 69rem; margin: clamp(0rem,4vh,3rem) auto;
+}
+.sign-in > div {
+  min-height: clamp(31rem,68vh,42rem); align-content: end;
+  background: linear-gradient(0deg,#1e100bf7,#24140c9e 45%,#25171000 80%),
+    url('/halwa.webp') 64% center / cover;
+}
+.sign-in .panel {
+  color: var(--ink); border: 0; box-shadow: none; align-content: center; gap: 1.5rem;
+  padding: clamp(1.75rem,5vw,4.25rem);
+}
+.sign-in h2 { font-size: clamp(1.95rem,3vw,2.55rem); letter-spacing: -.04em; }
+.sign-in label { gap: .55rem; font-size: .94rem; }
+.sign-in .primary { width: 100%; padding-block: .9rem; font-size: 1rem; }
+.sign-in .bowl { color: var(--clay); background: #f9eadd; width: 3.35rem; height: 3.35rem; }
+@media (min-width: 48rem) { .sign-in { grid-template-columns: 1.15fr 1fr; } }
+@media (max-width: 47.99rem) {
+  .frame { width: calc(100% - 2rem); }
+  .masthead nav { width: 100%; justify-content: space-between; gap: .4rem; font-size: .82rem; }
+  .masthead nav .quiet { font-size: inherit; padding: .35rem .5rem; }
+  .sign-in { margin: 0 auto; }
+  .sign-in > div { min-height: 19rem; gap: .7rem; }
+  .sign-in .panel { gap: 1.15rem; padding: 1.5rem; }
+  .sign-in .panel .bowl { display: none; }
+  .welcome h1 { font-size: clamp(2.5rem,9vw,3.4rem); }
+  .welcome > div p:not(.notice) { font-size: .97rem; }
+  .welcome:not(.sign-in) > div {
+    background-image: linear-gradient(90deg,#20100ae6,#23150c80), url('/halwa.webp');
+  }
+}

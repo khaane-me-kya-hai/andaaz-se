@@ -58,7 +58,7 @@ export default function Home() {
     <section className="welcome">
       <div>
         <span className="eyebrow">Private family cookbook</span>
-        <h1>Recipes worth keeping.</h1>
+        <h1>Recipes worth <em>keeping.</em></h1>
         <p>Keep the recipes, voices, and little cues that make your family’s cooking yours.</p>
         <Link className="primary" href="/studio">Preserve a family recipe</Link>
       </div>

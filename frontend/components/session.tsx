@@ -57,7 +57,7 @@ export function SessionShell({ children }: { children: ReactNode }) {
     <>
       <header className="masthead">
         <div className="frame masthead-inner">
-          <Link href="/" className="wordmark">Andaaz Se<span>Family cookbook</span></Link>
+          <Link href="/" className="wordmark"><i className="bowl" aria-hidden="true" /><strong>Andaaz Se<span>Family cookbook</span></strong></Link>
           {api && <nav aria-label="Main navigation">
             <Link href="/" aria-current={pathname === "/" ? "page" : undefined}>Cookbook</Link>
             <Link href="/studio" aria-current={pathname.startsWith("/studio") ? "page" : undefined}>Recipe Studio</Link>
@@ -71,12 +71,12 @@ export function SessionShell({ children }: { children: ReactNode }) {
           <section className="welcome sign-in">
             <div>
               <span className="eyebrow">Your private family cookbook</span>
-              <h1>Recipes worth keeping.</h1>
+              <h1>Recipes worth <em>keeping.</em></h1>
               <p>Preserve the cooking you grew up with, in the cook’s own words.</p>
             </div>
             <form className="panel stack" onSubmit={signIn}>
-              <h2>Open your cookbook</h2>
-              <label>Family access key<input name="token" type="password" autoComplete="off" required /></label>
+              <i className="bowl" aria-hidden="true" /><h2>Open your cookbook</h2>
+              <label>Family access key<input name="token" placeholder="Enter your access key" type="password" autoComplete="off" required /></label>
               {error && <Notice error>{error}</Notice>}
               <button className="primary" disabled={busy}>{busy ? "Checking access…" : "Sign in"}</button>
             </form>
