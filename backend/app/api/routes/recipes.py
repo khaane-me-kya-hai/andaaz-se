@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, HTTPException
 
-from app.agents.quantity_suggestions import SuggestionState, missing_ingredients, suggest_batch
+from app.agents.quantity_suggestions import SuggestionState, missing_ingredients, suggest_batch, suggestion_failure
 from app.api.auth import Authenticated
 from app.api.relay import router as relay_router
 from app.api.contracts import (
@@ -141,13 +141,24 @@ def _suggestions(access, publication, config, graph, nodes, request: SuggestionR
     if not missing:
         return None
     provider, model_id = provider_identity(config)
+    # A configured Gemini key permits a separate owner-selected retry only after failure.
+    # The normal provider and the processing pipeline are never changed.
+    retry_model = (config.gemini_model if provider == "bedrock" and config.gemini_api_key
+                 and config.gemini_api_key.get_secret_value().strip() else None)
+    alternate = retry_model if cached else None
+    if request and request.provider == "gemini" and alternate:
+        config = config.model_copy(update={"ai_provider": "gemini"})
+        provider, model_id = provider_identity(config)
     state = SuggestionState(status="failed" if cached else "available", provider=provider,
-                            model_id=model_id, missing=missing)
+                            model_id=model_id, missing=missing, gemini_retry_model=alternate,
+                            failure=cached.failure if cached else None)
     if request is None:
         return state
     if not request.consent or (request.provider, request.model_id) != (provider, model_id):
         raise HTTPException(409, "Confirm the current processing provider before requesting estimates.")
     state.status = "pending"
+    state.failure = None
+    state.gemini_retry_model = None
     try:
         lease = cache.save(state, version)
     except PersistenceConflict:
@@ -155,9 +166,11 @@ def _suggestions(access, publication, config, graph, nodes, request: SuggestionR
     try:
         state.batch = suggest_batch(config, publication.title, claims, missing)
         state.status = "ready"
-    except Exception:
-        # Do not return model output, provider errors or private prompts to the browser.
+    except Exception as error:
         state.status = "failed"
+        state.failure = suggestion_failure(error, provider)
+        if provider == "bedrock":
+            state.gemini_retry_model = retry_model
     cache.save(state, lease)
     return state
 

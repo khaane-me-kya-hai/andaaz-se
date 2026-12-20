@@ -4,16 +4,17 @@ import json
 import re
 from typing import Literal
 
-from pydantic import Field
+from botocore.exceptions import ClientError, NoCredentialsError, PartialCredentialsError, ProfileNotFound
+from pydantic import Field, ValidationError
 from strands import Agent
 
 from app.agents.contracts import ExtractedClaim, ExtractionConfig
-from app.agents.extraction import _bedrock_model
+from app.agents.extraction import _bedrock_model, _provider_reason
 from app.agents.grounding import parse_quantity_expression
 from app.core.config import Settings
 from app.processing.alignment.vocabulary import food_mentions, ingredient_names, negated
 from app.processing.graph import ProceduralCookGraph
-from app.processing.model_providers import create_strands_model, inference_slot
+from app.processing.model_providers import ProviderConfigurationError, ProviderConcurrencyLimit, create_strands_model, inference_slot
 from app.schemas import ContractId, ContractModel
 
 
@@ -80,6 +81,51 @@ class SuggestionState(ContractModel):
     model_id: str
     missing: list[MissingIngredient]
     batch: EstimateBatch | None = None
+    failure: str | None = None
+    gemini_retry_model: str | None = None
+
+
+class InvalidEstimate(ValueError):
+    """The response could not be used without guessing or overriding evidence."""
+
+
+def suggestion_failure(error: Exception, provider: str) -> str:
+    """Return fixed messages only. SDK exceptions can contain prompts and keys."""
+    name = "Gemini" if provider == "gemini" else "Bedrock"
+    current = error
+    seen = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, (NoCredentialsError, PartialCredentialsError, ProfileNotFound)):
+            return "Bedrock credentials are missing. Check the AWS profile on the server."
+        if isinstance(current, ProviderConfigurationError):
+            return f"{name} is not configured. Check the server credentials and provider installation."
+        if isinstance(current, ProviderConcurrencyLimit):
+            return "The model is busy. Wait for the current request to finish before retrying."
+        if isinstance(current, ClientError):
+            details = current.response.get("Error", {})
+            code = details.get("Code")
+            if code in {"ExpiredTokenException", "UnrecognizedClientException", "InvalidSignatureException"}:
+                return "AWS credentials are invalid or expired. Refresh the server credentials."
+            if code == "AccessDeniedException" or details.get("Message") == "Operation not allowed":
+                return "Bedrock denied this request. Check model access, permissions and region."
+            if code == "ValidationException":
+                return "Bedrock rejected the request. Check model settings and region."
+            if code in {"ThrottlingException", "ServiceQuotaExceededException"}:
+                return "Bedrock reached a request limit. Try again later."
+        if isinstance(current, (ValidationError, InvalidEstimate)) or type(current).__name__ == "StructuredOutputException":
+            return f"{name} returned incomplete or invalid quantities. No estimates were applied."
+        current = current.__cause__ or current.__context__
+    reason = _provider_reason(error)
+    if reason in {"http_401", "http_403"}:
+        return f"{name} denied this request. Check the server credentials and model access."
+    if reason in {"http_429", "invocation_limit"}:
+        return f"{name} reached a request limit. Try again later."
+    if reason == "timeout":
+        return f"{name} timed out. Check the connection and try again."
+    if reason in {"http_400", "http_404"}:
+        return f"{name} rejected the request. Check the configured model and request format."
+    return f"{name} could not complete the estimate request. Check the provider connection or try again later."
 
 
 def missing_ingredients(claims: list[ExtractedClaim], graph: ProceduralCookGraph) -> list[MissingIngredient]:
@@ -165,10 +211,10 @@ def suggest_batch(config: Settings, title: str, claims: list[ExtractedClaim],
         result = agent(payload, limits={"turns": 1})
     structured = getattr(result, "structured_output", None)
     if result.stop_reason != "end_turn" and not (result.stop_reason == "tool_use" and isinstance(structured, EstimateBatch)):
-        raise ValueError("Incomplete response")
+        raise InvalidEstimate("Incomplete response")
     batch = structured if isinstance(structured, EstimateBatch) else EstimateBatch.model_validate_json(
         str(result).strip().removeprefix("```json").removesuffix("```").strip())
     indices = {item.index for item in batch.estimates}
     if len(indices) != len(batch.estimates) or any(index >= len(missing) for index in indices):
-        raise ValueError("Unrequested or duplicate ingredient")
+        raise InvalidEstimate("Unrequested or duplicate ingredient")
     return batch

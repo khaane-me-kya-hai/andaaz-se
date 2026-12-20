@@ -20,6 +20,7 @@ class SuggestionCache:
         state = SuggestionState.model_validate_json(row["payload"])
         if state.status == "pending" and row["expires_at"] <= time():
             state.status = "failed"
+            state.failure = "The previous request was interrupted. You can retry it now."
         return state, row["write_version"]
 
     def save(self, state: SuggestionState, previous: str | None) -> str:

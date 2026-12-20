@@ -715,6 +715,8 @@ def test_quantity_suggestions_owner_consent_revision_cache_and_retry(api, video_
     final = recipe + "/revisions/" + revision
     approval = api.request("POST", final + "/publication-approval", json={"title": "Onions"}).json()
     assert api.request("POST", final + "/publish", json={"approval_id": approval["id"]}).status_code == 200
+    from pydantic import SecretStr
+    api.pipeline_config.gemini_api_key = SecretStr("fixture")
     path = recipe + "/quantity-suggestions"
     reader = recipe + "/instructions?include_reader=true"
     calls = []
@@ -729,7 +731,8 @@ def test_quantity_suggestions_owner_consent_revision_cache_and_retry(api, video_
             calls.append(json.loads(message))
             assert api.request("POST", path, json=body).json()["status"] == "pending"
             if len(calls) == 1:
-                raise RuntimeError("secret endpoint")
+                raise RuntimeError("secret endpoint") from module.ClientError(
+                    {"Error": {"Code": "ValidationException", "Message": "Operation not allowed"}}, "Converse")
             from types import SimpleNamespace
             return SimpleNamespace(stop_reason="end_turn", structured_output=module.EstimateBatch(
                 servings=2, estimates=[module.Estimate(index=0, unit="g", amount=80)],
@@ -744,9 +747,19 @@ def test_quantity_suggestions_owner_consent_revision_cache_and_retry(api, video_
     for patch in ({"revision_id": "old"}, {"consent": False}, {"model_id": "other"}):
         assert api.request("POST", path, json={**body, **patch}).status_code == 409
     assert not calls
+    retry = {**body, "provider": "gemini", "model_id": api.pipeline_config.gemini_model}
+    assert api.request("POST", path, json=retry).status_code == 409
     failure = api.request("POST", path, json=body)
     assert failure.json()["status"] == "failed" and "secret" not in failure.text
-    success = api.request("POST", path, json=body).json()
+    assert "Bedrock denied" in failure.json()["failure"]
+    assert failure.json()["gemini_retry_model"] == retry["model_id"]
+    assert api.request("GET", reader).json()["reader"]["suggestions"] == failure.json()
+    for patch in ({"consent": False}, {"model_id": "other"}):
+        assert api.request("POST", path, json={**retry, **patch}).status_code == 409
+    assert len(calls) == 1
+    success = api.request("POST", path, json=retry).json()
+    assert success["provider"] == "gemini" and success["failure"] is None
+    assert api.pipeline_config.ai_provider == "bedrock"
     assert success["batch"]["estimates"][0]["amount"] == 80
     api.pipeline = api.new_workflow()
     assert api.request("POST", path, json=body).json() == success
@@ -798,3 +811,40 @@ def test_estimate_batch_multiple_ingredients_unknown_names_and_invalid_results(m
         response["estimates"][1] = {"index": 1, "amount": 5, "unit": "g", **invalid}
         with pytest.raises(ValueError):
             module.suggest_batch(config, "Dish", items, missing)
+
+def test_suggestion_failure_redacts_provider_details():
+    from app.agents import quantity_suggestions as module
+
+    assert "credentials" in module.suggestion_failure(module.NoCredentialsError(), "bedrock")
+    assert "invalid quantities" in module.suggestion_failure(module.InvalidEstimate("secret"), "gemini")
+    error = RuntimeError("secret")
+    assert "secret" not in module.suggestion_failure(error, "bedrock")
+    error.code = 429
+    assert "request limit" in module.suggestion_failure(error, "gemini")
+
+
+def test_gemini_estimate_single_turn(monkeypatch):
+    from app.agents import quantity_suggestions as module
+    payload = {"servings": 2, "estimates": [{"index": 0, "amount": 80, "unit": "g"}]}
+
+    from strands.models.gemini import GeminiModel
+
+    calls = []
+
+    async def stream(self, *args, **kwargs):
+        calls.append(1)
+        yield {"messageStart": {"role": "assistant"}}
+        yield {"contentBlockStart": {"contentBlockIndex": 0, "start": {
+            "toolUse": {"name": "EstimateBatch", "toolUseId": "draft-1"}}}}
+        yield {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {
+            "toolUse": {"input": json.dumps(payload)}}}}
+        yield {"contentBlockStop": {"contentBlockIndex": 0}}
+        yield {"messageStop": {"stopReason": "tool_use"}}
+        yield {"metadata": {"usage": {"inputTokens": 10, "outputTokens": 20, "totalTokens": 30},
+                            "metrics": {"latencyMs": 1}}}
+
+    monkeypatch.setattr(GeminiModel, "stream", stream)
+    result = module.suggest_batch(Settings(ai_provider="gemini", gemini_api_key="fixture"), "Dish", [],
+                                  [module.MissingIngredient(name="onion", action_id=None, aliases=[])])
+    assert result.model_dump() == payload
+    assert len(calls) == 1
