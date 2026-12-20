@@ -1,5 +1,9 @@
 # Development log
 
+## Estimate retries
+
+New failures retain a safe message. Owners can explicitly authorize a Gemini retry when Bedrock fails and Gemini is configured. The isolated main trial passed 587 backend tests including API and FFmpeg checks, Python compilation, 16 frontend tests, TypeScript, the production build and both browser journeys. Mocked tests covered provider denial, consent, one structured Gemini turn, highlighted results and cache reuse. Live inference and hosted CI remain unverified.
+
 ## Dynamic quantity estimates
 
 Replaced the carrot halwa reference rule with one opt-in Strands request per missing-amount batch. The existing model provider, private recipe access checks, graph queries and owner-scoped DynamoDB table handle generation and caching. Eligible ingredients come from graph claims and recognized step mentions. The UI keeps estimates separate from original measurements. See [API details](API.md#ai-quantity-suggestions).
