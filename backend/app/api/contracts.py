@@ -1,11 +1,14 @@
 """Typed HTTP requests and private response projections."""
 
+import re
 from datetime import datetime
 from typing import Annotated, Literal, TypeVar
 
 from pydantic import BaseModel, Field, StrictBool, StringConstraints, computed_field
 
 from app.agents.contracts import ExtractedClaim
+from app.agents.grounding import parse_quantity_expression
+from app.processing.alignment.vocabulary import food_mentions
 from app.processing.clarification import DraftRevision, ExpertAnswer
 from app.processing.clarification.contracts import Wording
 from app.processing.graph.contracts import ActionPrerequisites, StateTransition
@@ -159,7 +162,52 @@ class RecipeSummary(ContractModel):
         )
 
 
+class StepIngredient(ContractModel):
+    name: str
+    action_id: ContractId
+    wording: str | None = None
+
+
+def step_ingredients(claims: list[ExtractedClaim]) -> list[StepIngredient]:
+    """Index mentions for review only. Never add claims or scale inline amounts."""
+    known = {key for c in claims if c.kind == "ingredient" for key, _ in food_mentions(c.source_text)}
+    found: dict[str, StepIngredient] = {}
+    for action in claims:
+        if action.kind != "action" or action.basis not in {"stated", "observed"}:
+            continue
+        text = action.source_text
+        for key, name in food_mentions(text):
+            if key in known:
+                continue
+            # Only quote an immediately adjacent, unambiguous measurement.
+            wording = None
+            for match in re.finditer(r"(?<!\S)" + re.escape(name) + r"(?=$|[\s,।.!?])", text, re.I):
+                before = text[:match.start()].rstrip()
+                for size in range(1, 5):
+                    parts = before.rsplit(None, size)
+                    phrase = " ".join(parts[-size:])
+                    if not phrase or not before.endswith(phrase):
+                        continue
+                    prefix = before[:-len(phrase)].strip().casefold()
+                    if prefix and prefix.split()[-1] not in {"add", "pour", "mix", "melt", "use", "हम", "में", "अब", "फिर"}:
+                        continue
+                    amount = parse_quantity_expression(phrase)
+                    if amount and amount.unit:
+                        wording = phrase
+                        break
+                if wording:
+                    break
+            if key not in found or (wording and not found[key].wording):
+                found[key] = StepIngredient(name=name, action_id=action.id, wording=wording)
+    return list(found.values())
+
+
 class DraftRevisionResponse(DraftRevision):
+    @computed_field
+    @property
+    def step_ingredients(self) -> list[StepIngredient]:
+        return step_ingredients(self.extraction.claims)
+
     @computed_field
     @property
     def ready_for_publication_review(self) -> bool:
@@ -178,6 +226,7 @@ class CookingInstructions(ContractModel):
     revision_id: ContractId
     entry_action_ids: list[ContractId]
     actions: list[CookingAction]
+    step_ingredients: list[StepIngredient] = Field(default_factory=list)
 
 
 class EvidenceItem(ContractModel):

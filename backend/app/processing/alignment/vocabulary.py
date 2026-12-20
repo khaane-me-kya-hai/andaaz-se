@@ -42,6 +42,8 @@ _FOODS = {
     "condensed milk": "कंडेंस्ड मिल्क",
     "yogurt": "yoghurt|curd|dahi|दही",
     "cream": "malai|मलाई",
+    "mawa": "khoya|khoa|मावा|खोया",
+    "dry fruits": "dry fruit|dried fruits|ड्राई फ्रूट|ड्राई फ्रूट्स|ड्राइ फ्रूट",
     "paneer": "पनीर",
     "cheese": "चीज़",
     "flour": "wheat flour|atta|aata|आटा|आटे",
@@ -259,3 +261,23 @@ def ingredient_names(label: str) -> set[str]:
         alias for alias in _FOODS[concept].split("|")
         if alias and not (alias.endswith(" " + concept) and " " not in concept)
     }
+
+def food_mentions(text: str) -> list[tuple[str, str]]:
+    """Return canonical keys and matching words, respecting multi-word aliases."""
+    if negated(text):
+        return []
+    words = tokens(text)
+    result = []
+    i = 0
+    while i < len(words):
+        for size in range(min(_MAX_WORDS, len(words) - i), 0, -1):
+            key = tuple(words[i:i + size])
+            concept = _INDEX.get(key)
+            if concept:
+                if concept in INGREDIENTS:
+                    result.append((concept, " ".join(key)))
+                i += size
+                break
+        else:
+            i += 1
+    return result

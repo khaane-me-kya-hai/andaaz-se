@@ -676,3 +676,23 @@ def test_partial_retry_rejects_expert_work_and_requires_fresh_gemini_consent(api
     assert not api.job(source)["retryable"]
     assert api.request("POST", start, json={"retry": True, "external_ai_consent": True}).status_code == 409
     assert api.extraction_calls == 1
+
+
+def test_step_ingredients_keep_literal_amounts_separate_from_graph_claims():
+    from app.agents.contracts import ExtractedClaim
+    from app.api.contracts import step_ingredients
+
+    def claim(text, kind="action"):
+        return ExtractedClaim(id="a", kind=kind, source_text=text, basis="stated",
+                              evidence_ids=["e"], source_event_ids=[], evidence=[])
+
+    items = step_ingredients([
+        claim("milk", "ingredient"), claim("एक कप दूध डालेंगे।"),
+        claim("कढ़ाई में हम 4 टेबल स्पून घी डाल देंगे और घी को मेल्ट कर लेते हैं।"),
+        claim("गाजर को घी में डालें।"), claim("मावा मिलाएँगे।"), claim("ड्राई फ्रूट भी डाल देते हैं"),
+        claim("do not add sugar"), claim("add 2 to 3 cups water"), claim("add coconut milk"),
+    ])
+    assert [(item.name, item.wording) for item in items] == [
+        ("घी", "4 टेबल स्पून"), ("गाजर", None), ("मावा", None), ("ड्राई फ्रूट", None),
+        ("water", None), ("coconut milk", None),
+    ]

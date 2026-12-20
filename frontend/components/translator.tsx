@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useState } from "react";
 import { ApiError, errorMessage } from "../lib/api";
-import type { Claim, Published } from "../lib/contracts";
+import type { Claim, Published, StepIngredient } from "../lib/contracts";
 import {
   adaptationReasons, calibrationRef, formatMeasurement,
   type Calibration, type CalibrationBasis, type CalibrationRef, type MeasurementAdaptation,
@@ -52,8 +52,8 @@ function AdaptedQuantity({ result, target, onSeek }: {
   </div>;
 }
 
-export function RecipeMeasurements({ recipe, ingredients, utensils, onSeek, onReloadRecipe }: {
-  recipe: Published; ingredients: Ingredient[]; utensils: Claim[];
+export function RecipeMeasurements({ recipe, ingredients, mentions = [], utensils, onSeek, onReloadRecipe }: {
+  recipe: Published; ingredients: Ingredient[]; mentions?: StepIngredient[]; utensils: Claim[];
   onSeek: (seconds: number) => void; onReloadRecipe: () => void;
 }) {
   const api = useApi();
@@ -106,7 +106,15 @@ export function RecipeMeasurements({ recipe, ingredients, utensils, onSeek, onRe
           }) : <span className="muted">Quantity unspecified</span>}
         </div>
       </li>)}
-    </ul> : <Empty>No ingredients were documented.</Empty>}
+    </ul> : !mentions.length && <Empty>No ingredients were documented.</Empty>}
+    {!!mentions.length && <div>
+      <p className="eyebrow">From the steps · check before cooking</p>
+      <ul className="ingredient-list">{mentions.map(item => <li key={item.name}>
+        <a href={"#step-" + item.action_id}>{item.name}</a>
+        <span>{item.wording ? "“" + item.wording + "”" : "Check amount with the cook"}</span>
+      </li>)}</ul>
+      {adapted && <small>Only confirmed quantities can be converted.</small>}
+    </div>}
     {!!utensils.length && <><h3>Utensils</h3><ul className="text-list">{utensils.map((claim) => <li key={claim.id}>{claim.source_text}</li>)}</ul></>}
   </section>;
 }

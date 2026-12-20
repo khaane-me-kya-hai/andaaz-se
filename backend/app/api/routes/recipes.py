@@ -7,7 +7,7 @@ from app.api.relay import router as relay_router
 from app.api.contracts import (
     AnswerRequest, ApiId, ApplyRequest, ApprovalReceipt, ApprovePublicationRequest, CookingAction,
     CookingInstructions, DraftRevisionResponse, EvidenceItem, PublishedSummary, PublishRequest,
-    RecipeSummary, ReviewRequest, draft_response, private_response,
+    RecipeSummary, ReviewRequest, draft_response, private_response, step_ingredients,
 )
 from app.api.errors import PRIVATE_ERRORS, PrivateRoute
 from app.api.recipes import RecipeAccess, recipe_access
@@ -133,6 +133,7 @@ def get_instructions(recipe_id: ApiId, actor: Authenticated, pipeline: Pipeline)
     claims = [node.claim for node in document.nodes if isinstance(node, ClaimNode) and node.claim.kind == "action"]
     claims.sort(key=lambda claim: (claim.start_seconds is None, claim.start_seconds or 0, claim.id))
     return private_response(CookingInstructions(
+        step_ingredients=step_ingredients([node.claim for node in document.nodes if isinstance(node, ClaimNode)]),
         revision_id=revision_id, entry_action_ids=[claim.id for claim in graph.entry_actions()],
         actions=[
             CookingAction(

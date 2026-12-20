@@ -121,7 +121,7 @@ _APPROXIMATE = r"about|around|roughly|approximately|lagbhag|करीब|लग�
 _UNITS = (
     r"grams?|g|kg|kilos?|millilit(?:er|re)s?|ml|lit(?:er|re)s?|l|cups?|tsp|tbsp|"
     r"teaspoons?|tablespoons?|bowls?|katoris?|chammach|chutki|pinch(?:es)?|"
-    r"pieces?|cloves?|कटोरी|चम्मच|चुटकी|ग्राम|कप"
+    r"pieces?|cloves?|कटोरी|चम्मच|चुटकी|ग्राम|कप|टेबल स्पून|टी स्पून|टेबलस्पून"
 )
 _MEASUREMENT = re.compile(
     rf"(?:(?P<approx>{_APPROXIMATE})\s+)?"

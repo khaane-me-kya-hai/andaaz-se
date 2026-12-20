@@ -76,7 +76,10 @@ export interface Extraction {
   issue: string | null;
 }
 
+export interface StepIngredient { name: string; action_id: string; wording: string | null }
+
 export interface Draft {
+  step_ingredients?: StepIngredient[];
   id: string;
   parent_id: string | null;
   extraction: Extraction;
@@ -124,6 +127,7 @@ export interface Playback { url: string; expires_in_seconds: number }
 export interface UploadIntent { source_video_id: string; url: string; fields: Record<string, string> }
 export interface EvidenceItem { reference: Evidence; has_media: boolean }
 export interface Instructions {
+  step_ingredients?: StepIngredient[];
   revision_id: string;
   actions: {
     claim: Claim;

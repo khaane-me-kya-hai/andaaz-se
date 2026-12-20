@@ -69,7 +69,7 @@ export default function RecipeOverview() {
     <div className="editor-grid overview-grid">
       <div className="stack">
         <RecipeMeasurements key={recipe.recipe_id + recipe.revision_id} recipe={recipe}
-          ingredients={ingredients.map((claim) => ({ claim, quantities: quantities(claim.id) }))}
+          mentions={instructions.step_ingredients} ingredients={ingredients.map((claim) => ({ claim, quantities: quantities(claim.id) }))}
           utensils={utensils} onSeek={selectEvidence} onReloadRecipe={reload} />
         <RecipeQuestion recipeId={recipeId} revisionId={recipe.revision_id} onSeek={selectEvidence} />
         <section className="stack">

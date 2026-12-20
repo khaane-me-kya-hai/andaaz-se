@@ -51,6 +51,9 @@ dependent action; precondition and conditional link condition then action; paral
 at least two actions. For a quantity, quote the amount and unit or the whole traditional
 expression, such as andaaz se or thoda sa, and link the ingredient. For a condition,
 preserve phrases such as jab tak ho jaye without assigning a time or temperature.
+Before finishing, check every action for omitted ingredient names and literal amounts.
+Give each supported ingredient a separate claim even if no amount was spoken. Include
+the object with each action when present. Flag ambiguous add/mix instructions as gaps.
 Never add numeric quantity fields, timestamps, URLs or S3 keys to the response.
 
 JSON schema:
