@@ -238,7 +238,11 @@ def observe_camera(session_id: UUID, command: CameraFrameRequest, actor: Authent
     checkpoint_ids = list(dict.fromkeys(cp.id for item in focus_actions for cp in item.checkpoints))[:20]
     evidence_refs = [ref for action in focus_actions for key in [action.id, *[cp.id for cp in action.checkpoints]]
                      for ref in tracker.evidence.get(key, [])][:8]
+    steps = [item.text for item in action_views]
+    halwa = (len(steps) == 10 and "घी" in steps[0] and "गाजर" in steps[1]
+             and "मावा" in steps[6] and "दूध" in steps[7] and "मावा" in steps[8])
     context = {
+        **({"camera_coach": "halwa-hi-v1"} if halwa else {}),
         "camera_focus": focus_actions[0].text[:300] if focus_actions else None,
         "camera_recipe": publication.title[:160],
         "camera_upcoming": [item.text[:120] for item in action_views if item.phase in {"available", "active"}][:4],

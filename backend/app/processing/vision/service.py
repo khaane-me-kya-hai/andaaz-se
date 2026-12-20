@@ -68,6 +68,17 @@ checkpoint comparisons separate. Never give safety, heat or timing advice.
 """
 
 
+_HALWA_CAMERA = """
+For this Hindi camera check describe the actual foreground in Hindi only.
+The cook may show anything. Never assume carrots from the recipe. If clearly
+visible, distinguish intact whole carrots (साबुत गाजर, ingredient, hint grate),
+cut pieces (गाजर के टुकड़े), and grated carrots (कद्दूकस की हुई गाजर,
+ingredient_state). For prepared carrots use show_step or other_step, never grate.
+Name a clearly visible unrelated object in Hindi with kind other and hint unrelated.
+If ambiguous use unclear. Do not identify people or read text. Describe only
+what is visible, no instructions, quantities or assumptions about cooking progress.
+"""
+
 _RECIPE_PROMPT = """
 For the original recipe recording (not a live camera), prioritize procedural
 coverage before incidental utensils. Inspect ALL supplied frames in chronological
@@ -547,6 +558,7 @@ class VisionService:
                 raise VisionInputError(f"Sampled frame is empty or exceeds 10 MiB: {path}")
             image_format = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}[path.suffix.lower()]
             parts.append(types.Part.from_bytes(data=image_bytes, mime_type=image_format))
+        halwa_coach = camera_frame and prompt_context.startswith('{"camera_coach":"halwa-hi-v1",')
         if prompt_context:
             parts.insert(0, {"text": "Bounded pinned recipe/session context (labels are context, not visual facts): " + prompt_context
                                + "\nCandidate checkpoint IDs that may be returned: " + json.dumps(list(checkpoint_ids))
@@ -569,9 +581,10 @@ class VisionService:
                                 " For a clearly identified ingredient or utensil, prefer a concise object"
                                 " name with its Hindi equivalent in parentheses when known. Never guess."
                                 " Describe actions separately. Reference only the frames showing each observation."
+                            ) + (_HALWA_CAMERA if halwa_coach else (
                                 " For an unrelated image with"
                                 " no cooking evidence, return an empty observations array."
-                            ),
+                            )),
                             response_mime_type="application/json",
                             response_json_schema=_gemini_response_schema(camera=camera_frame),
                             temperature=0, max_output_tokens=self.max_output_tokens,

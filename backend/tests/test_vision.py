@@ -731,3 +731,16 @@ def test_camera_coach_is_tentative_even_without_checkpoints(tmp_path, kind, conf
     assert "camera_hint" in client.models.requests[0]["config"].system_instruction
     schema = client.models.requests[0]["config"].response_json_schema
     assert "grate" in schema["properties"]["observations"]["items"]["properties"]["camera_hint"]["enum"]
+
+def test_halwa_camera_accepts_unrelated_subject_without_recipe_inference(tmp_path):
+    payload = _observation(["camera"], kind="other", camera_hint="unrelated", description="फ़ोन दिख रहा है।")
+    client = FakeGemini([_gemini_response([payload])])
+    service = VisionService(gemini_client=client, external_ai_consent=True,
+        config=_config(ai_provider="gemini", gemini_api_key="test-key"), cache_dir=tmp_path,
+        max_frames=1, batch_size=1, max_requests=1, max_retries=0)
+    result = service.analyze_camera_image(b"jpeg", session_id="session", frame_id="camera",
+        context={"camera_coach": "halwa-hi-v1", "camera_focus": "घी डालें"}, checkpoint_ids=[])
+    prompt = client.models.requests[0]["config"].system_instruction
+    assert "साबुत गाजर" in prompt and "return an empty observations array" not in prompt
+    assert result.observations[0].camera_hint == "unrelated"
+    assert not result.visual_events

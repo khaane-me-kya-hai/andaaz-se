@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Api } from "../lib/api";
 import type { ActionState, CameraAssessment, CookingSession } from "../lib/cooksync";
 import { createPortal } from "react-dom";
-import { cameraCoach, currentCameraFeedback } from "../lib/cooksync";
+import { kitchenCoach, currentCameraFeedback } from "../lib/cooksync";
 import { errorMessage } from "../lib/api";
 import { downsampleGrayscale, fitFrameDimensions, frameDifferenceFraction, shouldSendFrame } from "../lib/frame-sampling";
 import { Notice } from "./ui";
@@ -201,7 +201,7 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference, focus:
   const speaking = useRef<SpeechSynthesisUtterance | null>(null);
   const lastCheck = useRef(perception?.request_id);
   const lastStep = useRef(focus?.id);
-  const coach = focus ? cameraCoach(focus.text, perception?.findings[0], assessment?.status) : null;
+  const coach = focus ? kitchenCoach(session.actions.map(item => item.text), session.actions.findIndex(item => item.id === focus.id), perception?.findings[0], assessment?.status) : null;
   const canSpeak = active && consent && !paused && session.status === "cooking";
   function silence() {
     if (speaking.current) {

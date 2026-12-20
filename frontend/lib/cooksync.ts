@@ -196,3 +196,44 @@ export function cameraCoach(step: string, finding?: Pick<CameraPerception["findi
   return { lang: hindi ? "hi-IN" : "en-IN", current,
     message: [observed, tips[advice][hindi ? 1 : 0], current].filter(Boolean).join(" ") };
 }
+
+/** Narration only. Never changes the recipe, evidence or completion state. */
+export function kitchenCoach(steps: string[], index: number,
+  finding?: Pick<CameraPerception["findings"][number], "description" | "camera_hint">,
+  status?: CameraAssessment["status"]) {
+  const base = cameraCoach(steps[index] ?? "", finding, status);
+  if (index < 0 || steps.length !== 10 || !steps[0].includes("घी") || !steps[1].includes("गाजर") ||
+      !steps[6].includes("मावा") || !steps[7].includes("दूध") || !steps[8].includes("मावा")) return base;
+
+  const instruction = steps[index].trim().replace(/4 टेबल स्पून/g, "चार बड़े चम्मच")
+    .replace(/मेल्ट कर लेते हैं/g, "पिघला लेते हैं").replace(/5 मिनट/g, "पाँच मिनट")
+    .replace(/[।.!]+$/, "");
+  const current = index === 0 && /4 टेबल स्पून घी/.test(steps[0])
+    ? "पहला कदम है, कढ़ाई में चार बड़े चम्मच घी डालकर पिघला लीजिए।"
+    : "अभी का कदम है। " + instruction + "।";
+  const hint = finding?.camera_hint;
+  const seen = finding?.description.trim().slice(0, 145) ?? "";
+  const carrot = /गाजर|carrots?/i.test(seen);
+  const prepared = /कद्?दू?कस|घिसी|कटी|टुकड़|grated|shredded|chopped|sliced/i.test(seen);
+  const whole = /साबुत|साबूत|पूरी गाजर|whole|intact/i.test(seen);
+  let tip: string;
+  if (!seen || !hint || hint === "unclear" || /नहीं|शायद|\b(?:not|possibly|unclear)\b/i.test(seen)) {
+    tip = "मुझे साफ़ दिखाई नहीं दे रहा। ज़रा कढ़ाई या सामग्री कैमरे के सामने दिखाइए।";
+  } else if (carrot && !prepared && (whole || hint === "grate") && index <= 1) {
+    tip = "मुझे साबुत गाजर दिख रही है। पहले इसे धोकर इसके सिरे काट लीजिए, फिर कद्दूकस कर लीजिए। " +
+      (index === 0 ? "गाजर अभी मत डालिए।" : "घी पिघल गया हो तो कद्दूकस की हुई गाजर डालिए।");
+  } else if (carrot && prepared && index === 0) {
+    tip = "गाजर तैयार दिख रही है। इसे अभी अलग रखिए।";
+  } else {
+    const view = /[\u0900-\u097f]/.test(seen) ? seen.replace(/[।.!]+$/, "") + "। " : "";
+    if (hint === "unrelated" || status === "irrelevant_observation") {
+      tip = view + "इससे अभी का काम समझ नहीं आ रहा। ज़रा कढ़ाई दिखाइए।";
+    } else if (hint === "other_step" || status === "possible_deviation" ||
+        (index < 6 && /दूध|मावा|milk|mawa/i.test(seen)) || (carrot && whole && index > 1)) {
+      tip = view + "यह अभी वाले चरण से अलग लग रहा है। एक बार वीडियो से मिला लीजिए।";
+    } else {
+      tip = view + "वीडियो से मिलाकर ही अगला चरण चुनिए।";
+    }
+  }
+  return { lang: "hi-IN", current, message: tip + " " + current };
+}

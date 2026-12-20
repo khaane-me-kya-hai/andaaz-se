@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { ApiError, createApi } from "../lib/api";
 import { readExpertAnswer } from "../lib/answers";
 import type { SuggestionState, Clarification, Draft, JobDetail, Recipe } from "../lib/contracts";
-import { cameraCoach, currentCameraFeedback, primaryCameraAssessment, selectCookingAction, type ActionState, type CameraAssessment, type CookingSession, eventDescription } from "../lib/cooksync";
+import { kitchenCoach, cameraCoach, currentCameraFeedback, primaryCameraAssessment, selectCookingAction, type ActionState, type CameraAssessment, type CookingSession, eventDescription } from "../lib/cooksync";
 import { fitFrameDimensions, downsampleGrayscale, frameDifferenceFraction, shouldSendFrame } from "../lib/frame-sampling";
 import { formatMeasurement, readCalibration } from "../lib/translation";
 import { boundedPlayback, actionPlayback, needsPlaybackRefresh, restorePlayback, seekVideo } from "../lib/video";
@@ -411,4 +411,17 @@ test("Camera coaching separates optional prep from recorded instructions", () =>
   assert.match(cameraCoach("Mix flour", {description: "A phone", camera_hint: "unrelated"}).message, /Show the pan/);
   assert.match(cameraCoach("Mix flour", undefined).message, /good light/);
   assert.match(cameraCoach("Mix flour", {description: "Liquid"}, "possible_deviation").message, /different step/);
+});
+
+test("Hindi halwa coaching responds to the actual frame without changing other recipes", () => {
+  const steps = ["4 टेबल स्पून घी डालें", "गाजर डालें", "भूनें", "ढकें", "मिलाएँ", "पकाएँ", "मावा", "दूध", "मावा मिलाएँ", "मेवे"];
+  const raw = { description: "साबुत गाजर", camera_hint: "grate" as const };
+  const msg = kitchenCoach(steps, 0, raw).message;
+  assert.match(msg, /सिरे काट.*कद्दूकस.*चार बड़े चम्मच/);
+  assert.doesNotMatch(kitchenCoach(steps, 0, {...raw, description:"कद्दूकस की हुई गाजर"}).message, /सिरे काट/);
+  assert.doesNotMatch(kitchenCoach(steps, 0, {...raw, camera_hint:"unclear"}).message, /सिरे काट/);
+  assert.match(kitchenCoach(steps, 2, raw).message, /अलग लग/);
+  assert.match(kitchenCoach(steps, 0, {description:"फोन दिख रहा है",camera_hint:"unrelated"}).message, /फोन.*कढ़ाई/);
+  for (let i=0; i<10; ++i) assert.ok(kitchenCoach(steps,i).message.endsWith(kitchenCoach(steps,i).current));
+  assert.deepEqual(kitchenCoach(["Mix flour"], 0, raw), cameraCoach("Mix flour", raw));
 });
