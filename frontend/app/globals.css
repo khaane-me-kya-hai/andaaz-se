@@ -300,3 +300,12 @@ input[type=file]::file-selector-button {
 .recipe-card { position: relative; }
 .recipe-card a::after { content: ""; position: absolute; inset: 0; }
 #activity { border-top: 1px solid var(--line); padding-top: 2rem; }
+
+.studio-steps { display: flex; gap: .5rem; color: var(--muted); }
+.studio-steps li { flex: 1; border-bottom: 3px solid var(--line); padding-bottom: .5rem; }
+.studio-steps [aria-current] { color: var(--clay); border-color: currentColor; font-weight: 650; }
+.dropzone { border: 2px dashed #d7bda9; padding: 1.6rem 1rem; background: #fcf7ee; border-radius: .8rem; cursor: pointer; text-align: center; }
+.dropzone span { font-size: .85rem; color: var(--muted); font-weight: 400; }
+.dropzone:hover, .dropzone:focus-within { border-color: var(--clay); }
+.dropzone input[type=file] { border: 0; background: transparent; }
+progress { accent-color: var(--clay); width: 100%; }

@@ -70,8 +70,10 @@ try {
   await page.getByRole("button", { name: "Upload and start processing" }).click();
   assert.equal((await transfer).status(), 204);
   await page.getByRole("heading", { name: "Awaiting expert clarification" }).waitFor({ timeout: 60000 });
+  await page.getByText("Stage history", { exact: true }).click();
   await page.getByText("Adaptive evidence retrieval", { exact: true }).waitFor();
   await page.getByText("CookGraph construction and TacitVerify validation", { exact: true }).waitFor();
+  await page.getByText("Processing details", { exact: true }).click();
   await page.getByRole("heading", { name: "Extraction checkpoint" }).waitFor();
   await screenshot("studio-processing");
 
