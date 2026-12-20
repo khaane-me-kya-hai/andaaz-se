@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { ActionState, SessionObservation } from "../lib/cooksync";
 import { stepText } from "../lib/workflow";
 import { SourceNotes } from "./evidence";
@@ -36,8 +36,10 @@ function StepTimer() {
   </div>;
 }
 
-export function CookAction({ action, names, editable, onObserve, onReference, onSeek }: {
+export function CookAction({ action, names, editable, onObserve, onReference, onSeek, children, stepLabel }: {
   action: ActionState;
+  children?: ReactNode;
+  stepLabel?: string;
   names: Map<string, string>;
   editable: boolean;
   onObserve: (observation: SessionObservation) => void;
@@ -52,7 +54,8 @@ export function CookAction({ action, names, editable, onObserve, onReference, on
   const confirm = (value: Extract<SessionObservation, { source: "manual_confirmation" }>["value"]) =>
     onObserve({ source: "manual_confirmation", value });
 
-  return <article className="panel stack">
+  return <article className={stepLabel ? "panel stack current-cooking-step" : "panel stack"}>
+    {stepLabel && <p className="eyebrow">{stepLabel}</p>}
     <h3>{stepText(action.text)}</h3>
     {action.completed_count > 0 && <p className="muted">Completed {action.completed_count} {action.completed_count === 1 ? "time" : "times"}</p>}
     {!!action.parallel_action_ids.length &&
@@ -60,12 +63,10 @@ export function CookAction({ action, names, editable, onObserve, onReference, on
     {!!action.prerequisites.conditional_ids.length &&
       <p>Branch · {action.prerequisites.conditional_ids.map((id) => names.get(id)).join(" · ")}</p>}
     {!!action.blockers.length && <ul className="text-list">{action.blockers.map((text, index) => <li key={index}>{text}</li>)}</ul>}
+    {children}
     {action.phase === "active" && <>
-      <StepTimer />
-      {action.reference ? <button type="button" onClick={() => onReference(action, true)}>Use this action’s reference</button> :
-        <p className="muted">This action has no timestamped reference.</p>}
       {!!action.checkpoints.length && <section className="stack">
-        <h4>Cooking checkpoints</h4>
+        <h4>What to look for</h4>
         {action.checkpoints.map((cue) => <div className="inset stack" key={cue.id}>
           <p>{cue.text}</p>
           {cue.confirmed ? <p>Confirmed by you</p> : cue.required ?
@@ -76,25 +77,30 @@ export function CookAction({ action, names, editable, onObserve, onReference, on
           {!!cue.evidence.length && <SourceNotes evidence={cue.evidence} onSeek={onSeek} />}
         </div>)}
       </section>}
-      {groups.map(([ingredient, options]) => <label key={ingredient}>Confirm resulting state · {names.get(ingredient)}
+      {groups.map(([ingredient, options]) => <label key={ingredient}>What does it look like now? · {names.get(ingredient)}
         <select disabled={!editable} value={chosen[ingredient] ?? ""} onChange={(event) =>
           setChosen({ ...chosen, [ingredient]: event.target.value })}>
           <option value="">Choose the observed outcome</option>
           {options.map((item) => <option key={item.claim_id} value={item.claim_id}>{names.get(item.resulting_state_id)}</option>)}
         </select>
       </label>)}
+      <div className="button-row step-controls">
+      <button type="button" disabled={!action.reference} onClick={() => onReference(action, true)}>Replay Step</button>
+      <details><summary>Timer</summary><StepTimer /></details>
       <button type="button" className="primary" disabled={!editable || !!action.blockers.length || missing || transitionIds.length !== groups.length}
         onClick={() => confirm({ kind: "complete_action", action_id: action.id, run_id: action.run_id!, transition_ids: transitionIds })}>
-        Confirm action done
+        Confirm & Continue
       </button>
+      </div>
+      {(missing || transitionIds.length !== groups.length) && <p className="muted">Confirm the required checkpoints and choose the resulting ingredient state before continuing.</p>}
     </>}
     {action.phase === "available" && action.reference && <button type="button" onClick={() => onReference(action, false)}>
-      Preview next action reference
+      Preview step reference
     </button>}
     {(action.phase === "available" || action.can_repeat) &&
       <button type="button" className="primary" disabled={!editable}
         onClick={() => confirm({ kind: "start_action", action_id: action.id })}>
-        {action.can_repeat ? "Repeat action" : "Start action"}
+        {action.can_repeat ? "Repeat this step" : "Start this step"}
       </button>}
   </article>;
 }

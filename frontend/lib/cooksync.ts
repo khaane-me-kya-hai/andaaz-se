@@ -17,6 +17,7 @@ export type SessionObservation =
   | { source: "camera"; value: CameraPerception; request_fingerprint?: string; uncertainty?: string };
 
 export interface CameraPerception {
+  focus_action_id?: string | null; focus_run_id?: string | null;
   request_id: string; session_id: string; recipe_revision_id: string; frame_id: string; frame_sha256: string;
   findings: { kind: string; description: string; confidence: number; certainty: "visible" | "uncertain";
     frame_id: string; candidate_checkpoint_ids: string[]; uncertainty: string | null;
@@ -32,6 +33,7 @@ export interface CameraAssessment {
   original_evidence: Evidence[]; requires_user_confirmation: boolean;
 }
 export interface CameraRequest {
+  focus_action_id?: string;
   request_id: string; version: number; image_base64: string; content_type: "image/jpeg";
   camera_processing_consent: true; provider_consent: true;
 }
@@ -62,12 +64,12 @@ export interface ActionState extends Cue {
   completed_count: number;
   can_repeat: boolean;
   blockers: string[];
-  prerequisites: { action_ids: string[]; precondition_ids: string[]; conditional_ids: string[]; input_state_ids: string[] };
+  prerequisites: { action_ids: string[]; precondition_ids: string[]; conditional_ids: string[]; input_state_ids: string[]; input_state_groups?: Record<string, string[]> };
   parallel_action_ids: string[];
   ingredient_ids: string[];
   checkpoints: (Cue & { required: boolean; confirmed: boolean; evidence: Evidence[] })[];
   transition_groups: Record<string, { claim_id: string; prior_state_id: string; resulting_state_id: string }[]>;
-  reference: { start_seconds: number; end_seconds: number | null; evidence: Evidence[] } | null;
+  reference: { start_seconds: number; end_seconds: number | null; playback_start_seconds?: number | null; playback_end_seconds?: number | null; evidence: Evidence[] } | null;
   evidence: Evidence[];
 }
 
@@ -117,3 +119,53 @@ export function eventDescription(event: SessionEvent, names: Map<string, string>
 export const conditionLabels: Record<ConditionValue, string> = {
   unknown: "Unknown", met: "Met", not_met: "Not met",
 };
+
+
+/** The API already orders actions by dependency and source chronology. Focus never writes progress. */
+export function selectCookingAction(actions: ActionState[], selected?: string): ActionState | undefined {
+  return actions.find(item => item.id === selected && item.phase === "active")
+    ?? actions.find(item => item.phase === "active")
+    ?? actions.find(item => item.id === selected && item.phase === "available")
+    ?? actions.find(item => item.phase === "available")
+    ?? actions.find(item => item.phase === "blocked");
+}
+
+/** Choose a relevant, graph-owned advisory result. Equal-rank contradictions require a manual check. */
+export function primaryCameraAssessment(assessments: CameraAssessment[], focus?: ActionState): CameraAssessment | undefined {
+  if (!focus) return undefined;
+  const relevant = assessments.filter(item => item.action_id === focus.id || item.related_action_ids.includes(focus.id));
+  const rank = (item: CameraAssessment) => [
+    item.action_id === focus.id ? 1 : 0,
+    item.checkpoint_id && focus.checkpoints.some(cp => cp.id === item.checkpoint_id) ? 1 : 0,
+    item.original_evidence.length && !["uncertain", "not_observable", "irrelevant_observation"].includes(item.status) ? 1 : 0,
+  ].join("");
+  relevant.sort((a, b) => rank(b).localeCompare(rank(a)));
+  if (!relevant.length) return undefined;
+  const top = relevant.filter(item => rank(item) === rank(relevant[0]));
+  const conflicts = top.some(a => a.checkpoint_id != null && a.status === "checkpoint_met" && top.some(b =>
+    b.checkpoint_id === a.checkpoint_id && ["checkpoint_not_yet_met", "possible_deviation"].includes(b.status)));
+  if (conflicts) return { ...top[0], status: "uncertain", reason: "The camera findings disagree. Compare the original cue and confirm manually.",
+    uncertainty: "One frame gives conflicting comparisons for this checkpoint." };
+  const priority = { possible_deviation: 0, checkpoint_not_yet_met: 1, checkpoint_met: 2, not_observable: 3, uncertain: 4, irrelevant_observation: 5 };
+  return [...top].sort((a, b) => priority[a.status] - priority[b.status])[0];
+}
+
+
+export function currentCameraFeedback(session: CookingSession, focus?: ActionState) {
+  const indexes = session.events.flatMap((event, index) => event.observation.source === "camera" ? [index] : []);
+  const relevant = indexes.filter(index => {
+    const event = session.events[index];
+    if (event.observation.source !== "camera" || !focus) return false;
+    const value = event.observation.value;
+    return value.focus_action_id != null ? value.focus_action_id === focus.id && value.focus_run_id === focus.run_id
+      : session.camera_assessments.some(item => item.source_event_id === event.id && item.action_id === focus.id);
+  });
+  const index = relevant[relevant.length - 1] ?? indexes[indexes.length - 1] ?? -1;
+  const event = session.events[index];
+  const perception = event?.observation.source === "camera" ? event.observation.value : null;
+  const assessments = session.camera_assessments.filter(item => item.source_event_id === event?.id);
+  const stale = index >= 0 && (session.events.slice(index + 1).some(item => item.observation.source !== "camera") ||
+    (perception?.focus_action_id != null && (perception.focus_action_id !== focus?.id || perception.focus_run_id !== focus?.run_id)) ||
+    (perception?.focus_action_id == null && assessments.some(item => item.action_id) && !assessments.some(item => item.action_id === focus?.id)));
+  return { perception, assessments, stale, primary: stale ? undefined : primaryCameraAssessment(assessments, focus) };
+}

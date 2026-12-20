@@ -92,6 +92,8 @@ class CameraFinding(ContractModel):
 
 
 class CameraPerception(ContractModel):
+    focus_action_id: ClaimId | None = None
+    focus_run_id: UUID | None = None
     request_id: UUID
     session_id: UUID
     recipe_revision_id: ContractId
@@ -189,6 +191,8 @@ class CheckpointCue(Cue):
 
 
 class ReferenceClip(ContractModel):
+    playback_start_seconds: MediaSeconds | None = None
+    playback_end_seconds: MediaSeconds | None = None
     start_seconds: MediaSeconds
     end_seconds: MediaSeconds | None
     evidence: list[EvidenceReference]

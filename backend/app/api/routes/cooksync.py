@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import Field
 
 from app.api.auth import Actor, Authenticated
+from app.agents.contracts import ClaimId
 from app.api.contracts import ApiId, private_response
 from app.api.errors import PRIVATE_ERRORS, PrivateRoute
 from app.api.recipes import RecipeAccess, recipe_access
@@ -54,6 +55,7 @@ class RecordObservation(ContractModel):
 
 
 class CameraFrameRequest(ContractModel):
+    focus_action_id: ClaimId | None = None
     request_id: UUID
     version: Version
     image_base64: Annotated[str, Field(min_length=100, max_length=512_000)]
@@ -214,6 +216,7 @@ def observe_camera(session_id: UUID, command: CameraFrameRequest, actor: Authent
     fingerprint = hashlib.sha256(json.dumps({
         "request": str(command.request_id), "frame": frame_hash, "version": command.version,
         "provider": provider_identity(config),
+        **({"focus_action_id": command.focus_action_id} if command.focus_action_id else {}),
     }, sort_keys=True).encode()).hexdigest()
     prior = next((item for item in record.events if item.id == command.request_id), None)
     if prior:
@@ -227,6 +230,11 @@ def observe_camera(session_id: UUID, command: CameraFrameRequest, actor: Authent
     active_actions = [item for item in action_views if item.phase == "active"][:2]
     next_actions = [item for item in action_views if item.phase == "available"][:2]
     focus_actions = active_actions or next_actions
+    if command.focus_action_id:
+        selected = next((item for item in action_views if item.id == command.focus_action_id and item.phase in {"active", "available"}), None)
+        if selected is None:
+            raise HTTPException(409, "The selected camera step is no longer active or available. Refresh the session.")
+        focus_actions = [selected, *[item for item in focus_actions if item.id != selected.id]][:2]
     checkpoint_ids = list(dict.fromkeys(cp.id for item in focus_actions for cp in item.checkpoints))[:20]
     evidence_refs = [ref for action in focus_actions for key in [action.id, *[cp.id for cp in action.checkpoints]]
                      for ref in tracker.evidence.get(key, [])][:8]
@@ -277,6 +285,8 @@ def observe_camera(session_id: UUID, command: CameraFrameRequest, actor: Authent
         perception = CameraPerception(
             request_id=command.request_id, session_id=session_id, recipe_revision_id=record.revision_id,
             frame_id=frame_id, frame_sha256=frame_hash, findings=findings,
+            focus_action_id=focus_actions[0].id if focus_actions else None,
+            focus_run_id=focus_actions[0].run_id if focus_actions else None,
             provider=provider_identity(config)[0], model_id=provider_identity(config)[1],
             processed_at=datetime.now(timezone.utc), request_count=result.request_count,
             input_tokens=result.input_tokens, output_tokens=result.output_tokens,

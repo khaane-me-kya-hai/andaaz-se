@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+import heapq
 from uuid import UUID
 
 from app.processing.graph import CookGraphDocument, ProceduralCookGraph
@@ -54,7 +55,7 @@ def select_reference(evidence: list[EvidenceReference]) -> ReferenceClip | None:
         # Adjacent cited words in one track form a playable phrase. Keep their exact source intervals.
         current = None
         for ref in sorted(citations, key=lambda item: (item.start_seconds, item.id)):
-            if current is None or ref.start_seconds > (current.end_seconds or current.start_seconds) + 0.25:
+            if current is None or ref.start_seconds > (current.end_seconds or current.start_seconds) + 0.75:
                 current = ReferenceClip(start_seconds=ref.start_seconds, end_seconds=ref.end_seconds, evidence=[ref])
                 candidates.append((priority["speech"], current))
             else:
@@ -62,6 +63,7 @@ def select_reference(evidence: list[EvidenceReference]) -> ReferenceClip | None:
                     current.end_seconds = ref.end_seconds
                 current.evidence.append(ref)
     chosen = min(candidates, key=lambda item: (
+        0 if item[1].end_seconds is not None and item[1].end_seconds - item[1].start_seconds >= 1 else 1,
         item[0], -((item[1].end_seconds or item[1].start_seconds) - item[1].start_seconds),
         item[1].start_seconds, item[1].evidence[0].id,
     ), default=None)
@@ -80,6 +82,24 @@ class Tracker:
         self.ingredients = sorted(key for key, claim in self.claims.items() if claim.kind == "ingredient")
         self.unsafe = {key for issue in document.issues for key in issue.action_ids}
         self.prerequisites = {key: graph.prerequisites(key) for key in self.actions}
+        # Topological ordering is presentation only: eligibility still uses manual facts.
+        def chronology(key):
+            claim = self.claims[key]
+            times = [ref.start_seconds for ref in graph.evidence_for(key) if ref.start_seconds is not None]
+            return (claim.start_seconds if claim.start_seconds is not None else min(times, default=float("inf")), key)
+        pending = {key: set(self.prerequisites[key].action_ids) & set(self.actions) for key in self.actions}
+        ready = [chronology(key) for key, dependencies in pending.items() if not dependencies]
+        heapq.heapify(ready)
+        ordered = []
+        while ready:
+            _, key = heapq.heappop(ready)
+            ordered.append(key)
+            for other, dependencies in pending.items():
+                if key in dependencies:
+                    dependencies.remove(key)
+                    if not dependencies:
+                        heapq.heappush(ready, chronology(other))
+        self.actions = ordered + sorted(set(self.actions) - set(ordered), key=chronology)
         self.checkpoints = {key: graph.checkpoints(key) for key in self.actions}
         self.manual_checkpoints = manual_checkpoints
         self.camera_observable_checkpoints = (
@@ -99,10 +119,19 @@ class Tracker:
                                      for key in (*req.precondition_ids, *req.conditional_ids)})
         cue_ids = set(self.actions) | {cue.id for cues in self.checkpoints.values() for cue in cues}
         self.evidence = {key: graph.evidence_for(key) for key in cue_ids}
-        self.references = {
-            key: select_reference(self.evidence[key]) or select_reference(graph.evidence_for(key, include_relationships=True))
-            for key in self.actions
-        }
+        self.references = {key: select_reference(self.evidence[key]) for key in self.actions}
+        # Playback context is separate from immutable citations. Never borrow another
+        # action's evidence to invent an interval. The player clamps to media duration.
+        for key, clip in self.references.items():
+            if clip is None or clip.end_seconds is None or clip.end_seconds <= clip.start_seconds:
+                continue
+            prior_ends = [other.end_seconds for other_key, other in self.references.items()
+                          if other_key != key and other is not None and other.end_seconds is not None
+                          and other.end_seconds <= clip.start_seconds]
+            next_starts = [other.start_seconds for other_key, other in self.references.items()
+                           if other_key != key and other is not None and other.start_seconds >= clip.end_seconds]
+            clip.playback_start_seconds = max(0, clip.start_seconds - 0.5, max(prior_ends, default=0))
+            clip.playback_end_seconds = min(clip.end_seconds + 2.0, min(next_starts, default=float("inf")))
 
     def gates(self, key: str, progress: Progress) -> list[str]:
         if key in self.unsafe or self.claims[key].basis in _UNCERTAIN:

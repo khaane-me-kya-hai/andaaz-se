@@ -3,10 +3,10 @@ import { test } from "node:test";
 import { ApiError, createApi } from "../lib/api";
 import { readExpertAnswer } from "../lib/answers";
 import type { SuggestionState, Clarification, Draft, JobDetail, Recipe } from "../lib/contracts";
-import { eventDescription } from "../lib/cooksync";
+import { currentCameraFeedback, primaryCameraAssessment, selectCookingAction, type ActionState, type CameraAssessment, type CookingSession, eventDescription } from "../lib/cooksync";
 import { fitFrameDimensions, downsampleGrayscale, frameDifferenceFraction, shouldSendFrame } from "../lib/frame-sampling";
 import { formatMeasurement, readCalibration } from "../lib/translation";
-import { needsPlaybackRefresh, restorePlayback, seekVideo } from "../lib/video";
+import { boundedPlayback, actionPlayback, needsPlaybackRefresh, restorePlayback, seekVideo } from "../lib/video";
 import { canRequestPublication, evidenceTime, watchJob, needsObject, stepText, quantityTips, tipForQuestion } from "../lib/workflow";
 
 test("CookSync binds observation retries and corrections to a private session and its version", async () => {
@@ -309,4 +309,72 @@ test("Camera frames fit both portrait and landscape bounds proportionally", () =
   assert.deepEqual(fitFrameDimensions(1080, 1920, 1280, 720), { width: 405, height: 720 });
   assert.deepEqual(fitFrameDimensions(1920, 1080, 1280, 720), { width: 1280, height: 720 });
   assert.deepEqual(fitFrameDimensions(640, 360, 1280, 720), { width: 640, height: 360 });
+});
+
+
+function cookingAction(id: string, phase: ActionState["phase"] = "available"): ActionState {
+  return { id, phase, run_id: phase === "active" ? "run-" + id : null, text: id, completed_count: 0, can_repeat: false,
+    blockers: [], prerequisites: { action_ids: [], precondition_ids: [], conditional_ids: [], input_state_ids: [] },
+    parallel_action_ids: [], ingredient_ids: [], checkpoints: [{ id: "checkpoint-" + id, text: "cue", required: true, confirmed: false, evidence: [] }],
+    transition_groups: {}, reference: null, evidence: [] };
+}
+function cameraAssessment(action: ActionState, status: CameraAssessment["status"]): CameraAssessment {
+  return { action_id: action.id, checkpoint_id: "checkpoint-" + action.id, status, source_event_id: "camera-event", frame_id: "frame",
+    related_action_ids: [], related_checkpoint_ids: [], expected_state: "expected", observed_state: "observed", reason: "advisory",
+    uncertainty: null, requires_user_confirmation: true, original_evidence: [{ id: "e", source_id: "video", source_kind: "visual", start_seconds: 1, end_seconds: 2, excerpt: "cue" }] };
+}
+test("CookSync focuses active runs before eligible steps, preserves parallel focus and never changes state", () => {
+  const steps = [cookingAction("blocked", "blocked"), cookingAction("action-2"), cookingAction("action-10"), cookingAction("parallel", "active"), cookingAction("selected", "active")];
+  const before = JSON.stringify(steps);
+  assert.equal(selectCookingAction(steps, "selected")?.id, "selected");
+  assert.equal(selectCookingAction(steps, "action-2")?.id, "parallel");
+  assert.equal(selectCookingAction(steps.slice(0, 3))?.id, "action-2");
+  assert.equal(selectCookingAction([steps[0]])?.id, "blocked");
+  assert.equal(JSON.stringify(steps), before);
+  // After manual completion, choose the next API-ordered eligible action.
+  assert.equal(selectCookingAction([{ ...steps[1], phase: "completed" }, steps[2]], "action-2")?.id, "action-10");
+});
+test("Camera assessment ranking preserves relevant evidence and abstains on equal-rank contradictions", () => {
+  const focused = cookingAction("onions", "active");
+  const consistent = cameraAssessment(focused, "checkpoint_met");
+  const irrelevant = { ...cameraAssessment(cookingAction("other", "active"), "irrelevant_observation"), original_evidence: [] };
+  assert.equal(primaryCameraAssessment([consistent, irrelevant], focused)?.status, "checkpoint_met");
+  const uncertain = { ...cameraAssessment(focused, "uncertain"), original_evidence: [] };
+  assert.equal(primaryCameraAssessment([consistent, uncertain], focused)?.status, "checkpoint_met");
+  const mismatch = cameraAssessment(focused, "checkpoint_not_yet_met");
+  const result = primaryCameraAssessment([consistent, mismatch], focused);
+  assert.equal(result?.status, "uncertain");
+  assert.match(result?.reason ?? "", /disagree/);
+  assert.equal(primaryCameraAssessment([irrelevant], focused), undefined);
+  assert.equal(primaryCameraAssessment([cameraAssessment(focused, "possible_deviation")], focused)?.status, "possible_deviation");
+});
+test("Camera feedback is bound to the focused run and becomes stale after manual progress", () => {
+  const focus = cookingAction("onions", "active");
+  const event = { id: "camera-event", session_id: "session", observed_at: "now", observation: { source: "camera", value: {
+    focus_action_id: focus.id, focus_run_id: focus.run_id, findings: [] } } };
+  const session = { events: [event], camera_assessments: [cameraAssessment(focus, "checkpoint_met")] } as unknown as CookingSession;
+  assert.equal(currentCameraFeedback(session, focus).stale, false);
+  const other = cookingAction("other", "active");
+  const newer = { ...session.events[0], id: "other-event", observation: { ...session.events[0].observation,
+    value: { ...event.observation.value, focus_action_id: other.id, focus_run_id: other.run_id } } } as unknown as CookingSession["events"][number];
+  session.events.push(newer);
+  assert.equal(currentCameraFeedback(session, focus).perception?.focus_action_id, focus.id, "Switching parallel focus retrieves the latest matching observation");
+  session.events.pop();
+  assert.equal(currentCameraFeedback(session, cookingAction("other", "active")).stale, true);
+  assert.equal(currentCameraFeedback(session, { ...focus, run_id: "new-run" }).stale, true);
+  session.events.push({ ...session.events[0], id: "manual-event", observation: { source: "manual_confirmation", value: { kind: "pause" } } });
+  assert.equal(currentCameraFeedback(session, focus).primary, undefined);
+});
+test("Playback context is separate from exact citations and never manufactures a missing end", () => {
+  assert.deepEqual(actionPlayback({ start_seconds: 4, end_seconds: 4.5, playback_start_seconds: 3.5, playback_end_seconds: 6 }), { seconds: 3.5, endSeconds: 6 });
+  assert.deepEqual(actionPlayback({ start_seconds: 4, end_seconds: null }), { seconds: 4, endSeconds: undefined });
+  assert.equal(actionPlayback(null), null);
+});
+
+
+test("Step playback clamps context at media duration and keeps start-only references unbounded", () => {
+  assert.deepEqual(boundedPlayback(3, 8, 5), { start: 3, end: 5 });
+  assert.equal(boundedPlayback(6, 8, 5), null);
+  assert.equal(boundedPlayback(3, undefined, 5), null);
+  assert.equal(boundedPlayback(3, 2, 5), null);
 });

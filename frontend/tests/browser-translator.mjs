@@ -18,6 +18,14 @@ try {
   async function open(identity) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     page.setDefaultTimeout(20000);
+    // Local-only fallback when setting the test server's origin is unavailable.
+    // CI continues exercising the real Next API proxy unless explicitly opted in.
+    if (process.argv.includes("--fixture-proxy")) await page.route("**/api/**", async route => {
+      const target = new URL(route.request().url());
+      target.host = "127.0.0.1:8108";
+      try { await route.fulfill({ response: await route.fetch({ url: target.href }) }); }
+      catch (error) { if (!/Route is already handled|Target.*closed|Request context disposed/.test(String(error))) throw error; }
+    });
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(origin);
     await page.getByLabel("Family access key").fill(identity.repeat(12));
@@ -130,10 +138,15 @@ try {
   assert.equal(await family.getByText("1.5 of My cups (360 ml)", { exact: false }).count(), 0);
   await family.getByRole("link", { name: "Start cooking" }).click();
   await family.getByLabel("Cook with").selectOption({ label: "My cups · 240 ml" });
+  const createdSession = family.waitForResponse(response => response.url().endsWith("/cooking-sessions") && response.request().method() === "POST");
   await family.getByRole("button", { name: "Start cooking session" }).click();
+  const initialSession = await (await createdSession).json();
+  assert.deepEqual(initialSession.actions.map(item => item.id), ["stir", "action-2"]);
+  const firstClipEnd = initialSession.actions[0].reference.playback_end_seconds;
   await family.waitForURL(/\/cooksync\/[^/]+$/);
   const sessionUrl = family.url();
   await family.getByRole("heading", { name: "Cooking", exact: true }).waitFor();
+  await family.getByText("Ingredients and quantities", { exact: true }).click();
   await family.getByLabel("Scale confirmed quantities").selectOption("0.5");
   await family.getByText("Adapted · 0.75 of My cups", { exact: true }).waitFor();
   await family.getByText("Original · 2 of Mum's katoris", { exact: true }).waitFor();
@@ -143,10 +156,10 @@ try {
   await family.getByText("Original · 2 of Mum's katoris", { exact: true }).waitFor();
   await family.getByLabel("Scale confirmed quantities").selectOption("1");
   await family.getByText("Adapted · 1.5 of My cups", { exact: true }).waitFor();
-  await family.getByRole("button", { name: "Preview next action reference" }).first().click();
+  await family.getByRole("button", { name: "Preview step reference" }).first().click();
   await family.waitForFunction(() => {
     const reference = document.querySelector('video[aria-label="Original cooking video"]');
-    return reference && reference.currentTime > 0 && reference.paused && !reference.muted;
+    return reference && reference.currentTime >= 0 && reference.paused && !reference.muted;
   });
   await family.evaluate(() => {
     const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
@@ -159,9 +172,8 @@ try {
       return stream;
     };
   });
-  const guidance = family.getByRole("region", { name: "Camera guidance" });
-  await family.getByRole("link", { name: "Camera guidance" }).click();
-  await family.waitForURL(/#camera-guidance$/);
+  const guidance = family.getByRole("region", { name: "Your kitchen" });
+  await family.getByRole("button", { name: "Camera", exact: true }).click();
   assert.equal(await guidance.getByRole("button", { name: "Start camera preview" }).isEnabled(), true);
   await family.getByRole("button", { name: "Start camera preview" }).click();
   await family.getByText("Camera access is unavailable or was denied.", { exact: false }).waitFor();
@@ -178,24 +190,41 @@ try {
   await family.getByRole("button", { name: "Pause observation" }).click();
   assert.equal(await guidance.getByRole("button", { name: "Check Progress", exact: true }).isDisabled(), true);
   await family.getByRole("button", { name: "Resume observation" }).click();
+  await family.getByLabel("Original cooking video").evaluate(video => { video.pause(); video.currentTime = 0.8; window.__referenceBeforeCamera = video; });
   await guidance.getByRole("button", { name: "Check Progress", exact: true }).click();
   await family.getByRole("alert").filter({ hasText: /temporarily unavailable/ }).waitFor();
   await guidance.getByText(/3 camera checks remaining/).waitFor();
   await guidance.getByRole("button", { name: "Check Progress", exact: true }).click();
-  await guidance.getByRole("article", { name: "Camera feedback" }).waitFor();
-  await guidance.getByText("Pale onion pieces are visible in the pan.", { exact: true }).waitFor();
+  const feedback = family.getByRole("article", { name: "Camera feedback" });
+  await feedback.waitFor();
+  await feedback.getByText("Pale onion pieces are visible in the pan.", { exact: true }).first().waitFor();
   await guidance.getByText(/2 camera checks remaining/).waitFor();
   assert.equal(checks, 2, "Exactly two explicit checks including failed inference");
+  assert.equal(await family.getByLabel("Original cooking video").evaluate(video => video === window.__referenceBeforeCamera && Math.abs(video.currentTime - 0.8) < 0.1 && !video.muted), true,
+    "Camera observations must preserve the original player, position and voice");
   assert.equal(await guidance.getByLabel(/Optional automatic checks/).isChecked(), false);
-  await guidance.getByRole("button", { name: "View Original Step" }).click();
-  assert.ok(await family.getByRole("button", { name: "Start action" }).count() > 0);
-  assert.equal(await family.getByRole("button", { name: "Confirm action done" }).count(), 0);
+  await feedback.getByRole("button", { name: "View Original Step" }).click();
+  await family.waitForFunction(() => window.__cameraTrack?.readyState === "live");
+  await family.getByRole("button", { name: "Camera", exact: true }).click();
+  await family.waitForFunction(() => window.__cameraTrack?.readyState === "live");
+  await snapshot(family, "cooksync-camera-mobile");
+  await family.setViewportSize({ width: 768, height: 1024 });
+  assert.equal(await family.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await snapshot(family, "cooksync-tablet");
+  await family.setViewportSize({ width: 1440, height: 900 });
+  assert.equal(await family.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await snapshot(family, "cooksync-camera-desktop");
+  await family.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await family.getByRole("button", { name: "Start this step" }).count() > 0);
+  assert.equal(await family.getByRole("button", { name: "Confirm & Continue" }).count(), 0);
   await family.getByRole("button", { name: "Stop camera" }).click();
   await family.waitForFunction(() => window.__cameraTrack?.readyState === "ended");
   await family.getByText("Adapted · 1.5 of My cups", { exact: true }).waitFor();
   assert.equal(await family.getByRole("button", { name: "Finish session" }).isDisabled(), true);
-  await family.getByRole("button", { name: "Start action" }).click();
-  await guidance.getByText(/Previous camera feedback belongs to earlier progress/).waitFor();
+  await family.getByRole("button", { name: "Start this step" }).click();
+  await family.getByText(/Previous camera feedback belongs to earlier progress/).waitFor();
+  await family.getByText("Ingredients and quantities", { exact: true }).click();
+  await family.getByText("Timer", { exact: true }).click();
   await family.getByLabel("Timer minutes").fill("2");
   await family.getByRole("button", { name: "Start timer" }).click();
   await family.getByRole("timer").waitFor();
@@ -203,12 +232,31 @@ try {
   await family.getByLabel("Original cooking video").evaluate((video) => {
     video.addEventListener("playing", () => { video.dataset.referencePlayed = "true"; }, { once: true });
   });
-  await family.getByRole("button", { name: "Replay action reference" }).click();
+  await family.getByRole("button", { name: "Original", exact: true }).click();
+  await family.getByRole("button", { name: "Replay current step" }).click();
   await family.waitForFunction(() => {
     const clip = document.querySelector('video[aria-label="Original cooking video"]');
     return clip && clip.currentTime > 0 && clip.muted === false && clip.dataset.referencePlayed === "true";
   });
   await family.getByLabel("Follow steps with original audio").check();
+  await family.waitForFunction(end => {
+    const clip = document.querySelector('video[aria-label="Original cooking video"]');
+    return clip && clip.paused && clip.currentTime >= end - 0.1 && clip.currentTime < end + 0.5;
+  }, firstClipEnd);
+  assert.equal(await family.getByRole("button", { name: "Confirm & Continue" }).isEnabled(), true,
+    "Reference playback never completes the cooking step");
+  const question = family.getByRole("region", { name: "Ask about this recipe" });
+  await question.getByRole("button", { name: "What should I do next?", exact: true }).click();
+  const answerResponse = family.waitForResponse(response => response.url().endsWith("/ask") && response.request().method() === "POST");
+  await question.getByRole("button", { name: "Ask", exact: true }).click();
+  const answer = await answerResponse;
+  assert.equal(answer.status(), 200);
+  assert.equal(answer.request().postDataJSON().session_id, sessionUrl.split("/").pop());
+  await question.locator('div[aria-live="polite"]').waitFor();
+  await question.getByLabel("Ask in English, Hindi, or Hinglish").fill("Show me where she stirred onion in the video");
+  await question.getByRole("button", { name: "Ask", exact: true }).click();
+  await question.getByRole("button", { name: "Watch source" }).first().click();
+  await family.waitForFunction(() => document.querySelector('video[aria-label="Original cooking video"]')?.currentTime > 0);
   await family.getByRole("button", { name: "Pause cooking" }).click();
   await family.getByRole("heading", { name: "Paused", exact: true }).waitFor();
   await family.waitForFunction(() => document.querySelector('video[aria-label="Original cooking video"]')?.paused);
@@ -216,7 +264,7 @@ try {
   await family.getByLabel("Family access key").fill("expert".repeat(12));
   await family.getByRole("button", { name: "Sign in" }).click();
   await family.getByRole("heading", { name: "Paused", exact: true }).waitFor();
-  assert.equal(await family.getByRole("button", { name: "Confirm action done" }).isDisabled(), true);
+  assert.equal(await family.getByRole("button", { name: "Confirm & Continue" }).isDisabled(), true);
   await family.getByRole("button", { name: "Resume cooking" }).click();
   await family.getByRole("heading", { name: "Cooking", exact: true }).waitFor();
   assert.equal(await family.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -224,13 +272,24 @@ try {
   await family.setViewportSize({ width: 1440, height: 1000 });
   await family.evaluate(() => window.scrollTo(0, 0));
   await snapshot(family, "cooksync-active");
-  await family.getByRole("button", { name: "Confirm action done" }).click();
+  await family.getByLabel("Follow steps with original audio").check();
+  await family.getByRole("button", { name: "Confirm & Continue" }).click();
+  await family.getByRole("region", { name: "Current cooking step" }).getByText("Then lower heat", { exact: true }).waitFor();
+  await family.waitForFunction(start => {
+    const clip = document.querySelector('video[aria-label="Original cooking video"]');
+    return clip && clip.currentTime >= start && !clip.muted;
+  }, initialSession.actions[1].reference.playback_start_seconds);
+  assert.equal(await family.getByRole("button", { name: "Start this step" }).isEnabled(), true, "Following video never starts the next action");
+  await snapshot(family, "cooksync-next-step-desktop");
+  await family.getByText("Cooking history", { exact: true }).click();
   const completed = family.locator("article").filter({ hasText: "Completed · Stir some onion" });
-  await completed.getByText("Correct observation").click();
+  await completed.getByText("Correct progress").click();
   await completed.getByLabel("Reason for correction").fill("Still stirring");
   await completed.getByRole("button", { name: "Retract observation" }).click();
   await family.getByText("Removed from current progress · Retracted by a correction.").waitFor();
-  await family.getByRole("button", { name: "Confirm action done" }).click();
+  await family.getByRole("button", { name: "Confirm & Continue" }).click();
+  await family.getByRole("button", { name: "Start this step" }).click();
+  await family.getByRole("button", { name: "Confirm & Continue" }).click();
   await family.getByRole("button", { name: "Start camera preview" }).click();
   await family.waitForFunction(() => document.querySelector('#camera-guidance video')?.srcObject?.getVideoTracks()[0]?.readyState === "live");
   await family.evaluate(() => { window.__cameraTrack = document.querySelector('#camera-guidance video').srcObject.getVideoTracks()[0]; });

@@ -2,7 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { Api } from "../lib/api";
-import type { CameraAssessment, CookingSession } from "../lib/cooksync";
+import type { ActionState, CameraAssessment, CookingSession } from "../lib/cooksync";
+import { createPortal } from "react-dom";
+import { currentCameraFeedback } from "../lib/cooksync";
 import { errorMessage } from "../lib/api";
 import { downsampleGrayscale, fitFrameDimensions, frameDifferenceFraction, shouldSendFrame } from "../lib/frame-sampling";
 import { Notice } from "./ui";
@@ -10,7 +12,7 @@ import { Notice } from "./ui";
 const labels: Record<CameraAssessment["status"], string> = {
   checkpoint_met: "Appears consistent", checkpoint_not_yet_met: "May need more progress",
   possible_deviation: "Possible difference", uncertain: "Cannot determine yet",
-  not_observable: "Manual check required", irrelevant_observation: "Reposition camera or check manually",
+  not_observable: "Manual check required", irrelevant_observation: "Adjust camera position",
 };
 const suggestions: Record<CameraAssessment["status"], string> = {
   checkpoint_met: "Compare with the original step, then confirm manually when you are ready.",
@@ -21,7 +23,9 @@ const suggestions: Record<CameraAssessment["status"], string> = {
   irrelevant_observation: "Show the pan and ingredients clearly, then check again.",
 };
 
-export function CookSyncCamera({ api, session, onUpdate, onShowReference }: { api: Api; session: CookingSession; onUpdate: (value: CookingSession) => void; onShowReference: (seconds: number) => void }) {
+export function CookSyncCamera({ api, session, onUpdate, onShowReference, focus: selectedFocus, feedbackTarget }: { focus?: ActionState; feedbackTarget?: Element | null; api: Api; session: CookingSession; onUpdate: (value: CookingSession) => void; onShowReference: (seconds: number) => void }) {
+  const focus = selectedFocus ?? session.actions.find(item => item.phase === "active") ?? session.actions.find(item => item.phase === "available");
+  const focusKey = `${focus?.id ?? ""}:${focus?.run_id ?? ""}`;
   const video = useRef<HTMLVideoElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const stream = useRef<MediaStream | null>(null);
@@ -44,8 +48,8 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference }: { ap
     session.camera_max_frames - session.camera_usage.frames_used));
   const allowed = session.camera_perception_enabled && consent && session.status === "cooking" && remaining > 0 &&
     session.camera_usage.output_tokens_reserved < session.camera_max_tokens;
-  const live = useRef({ allowed, paused, active, session });
-  live.current = { allowed, paused, active, session };
+  const live = useRef({ allowed, paused, active, session, focusKey });
+  live.current = { allowed, paused, active, session, focusKey };
 
   function stop() {
     generation.current++;
@@ -85,7 +89,7 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference }: { ap
       if (video.current) video.current.srcObject = input;
       prior.current = null;
       setActive(true);
-      setMessage("Local preview only. Give consent and select Check Progress to send one frame.");
+      setMessage("Local preview only · Select Check Progress when ready.");
     } catch {
       if (mounted.current) setFailure("Camera access is unavailable or was denied. No microphone access is requested. You can continue cooking manually.");
     } finally { opening.current = false; if (mounted.current) setStarting(false); }
@@ -98,6 +102,7 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference }: { ap
   async function capture(force = false) {
     if (!live.current.allowed || live.current.paused || !live.current.active || sending.current || !video.current || !canvas.current) return;
     const snapshot = live.current.session;
+    const selectedKey = live.current.focusKey;
     const attempt = generation.current;
     const v = video.current, c = canvas.current;
     if (v.readyState < 2 || !v.videoWidth) return;
@@ -110,7 +115,7 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference }: { ap
     const diff = frameDifferenceFraction(sample, prior.current);
     const now = Date.now();
     prior.current = sample;
-    const relevant = snapshot.actions.some(item => item.phase === "active" && item.checkpoints.some(cp => !cp.confirmed));
+    const relevant = focus?.phase === "active" && focus.checkpoints.some(cp => !cp.confirmed);
     if (!force && (!relevant || !shouldSendFrame(diff, lastSent.current, now))) return;
     sending.current = true;
     setWorking(true);
@@ -124,15 +129,16 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference }: { ap
       });
       // Encoding yields: recheck consent, lifecycle, pause and action/version immediately before transmission.
       if (!mounted.current || attempt !== generation.current || !live.current.allowed || live.current.paused ||
-          !live.current.active || snapshot.version !== live.current.session.version) return;
+          !live.current.active || snapshot.version !== live.current.session.version || selectedKey !== live.current.focusKey) return;
       const result = await api.observeCamera(snapshot.id, {
+        ...(focus && ["active", "available"].includes(focus.phase) ? { focus_action_id: focus.id } : {}),
         request_id: crypto.randomUUID(), version: snapshot.version, image_base64: imageBase64,
         content_type: "image/jpeg", camera_processing_consent: true, provider_consent: true,
       });
       if (!mounted.current) return;
       onUpdate(result);
       lastSent.current = now;
-      setMessage("Frame checked. Review the advisory feedback and confirm progress manually.");
+      setMessage("Frame checked · Feedback is below the current step.");
     } catch (error) {
       if (!mounted.current) return;
       setFailure(errorMessage(error) + " Manual cooking remains available.");
@@ -144,45 +150,19 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference }: { ap
     if (!automatic || !active || paused || !allowed) return;
     const timer = setInterval(() => { void capture(); }, session.camera_interval_seconds * 1000);
     return () => clearInterval(timer);
-  }, [automatic, active, paused, allowed, session.version]);
+  }, [automatic, active, paused, allowed, session.version, focusKey]);
 
-  const latestIndex = session.events.map(event => event.observation.source).lastIndexOf("camera");
-  const latest = session.events[latestIndex];
-  const stale = latestIndex >= 0 && session.events.slice(latestIndex + 1).some(event => event.observation.source !== "camera");
-  const perception = latest?.observation.source === "camera" ? latest.observation.value : null;
-  const assessment = !stale ? [...session.camera_assessments].reverse().find(item => item.source_event_id === latest?.id) : undefined;
-  const focus = session.actions.find(item => item.phase === "active") ?? session.actions.find(item => item.phase === "available");
+  const { perception, assessments: eventAssessments, stale, primary: assessment } = currentCameraFeedback(session, focus);
   const expected = assessment?.expected_state ?? (focus?.checkpoints.map(cp => cp.text).join(" · ") || focus?.text);
   const reference = assessment?.original_evidence.find(ref => ref.start_seconds != null)?.start_seconds ?? focus?.reference?.start_seconds;
-  return <section id="camera-guidance" className="panel stack camera-guidance" aria-labelledby="camera-guidance-title">
-    <h2 id="camera-guidance-title">Camera guidance</h2>
-    <p>Preview locally, then send a selected frame to {session.camera_provider} with your consent. Camera feedback is advisory; confirm progress manually.</p>
-    <p><strong>Current step:</strong> {focus?.text ?? "No active step"}</p>
-    <p>{remaining} camera checks remaining. Preview uses no checks. Automatic checks are off by default.</p>
-    {(remaining === 0 || session.camera_usage.output_tokens_reserved >= session.camera_max_tokens) && <Notice>Camera check budget exhausted. Continue with the original step and manual controls.</Notice>}
-    {!session.camera_perception_enabled && <Notice>Camera perception is disabled for this deployment. Local preview and manual cooking are available.</Notice>}
-    <label className="check"><input type="checkbox" checked={consent} onChange={event => {
-      live.current.allowed = false; generation.current++; setConsent(event.target.checked);
-    }} /> I consent to selected camera images being sent to {session.camera_provider} for this cooking session.</label>
-    <video ref={video} autoPlay playsInline muted hidden={!active} className="video" aria-label="CookSync camera preview" />
-    <canvas ref={canvas} hidden />
-    <div className="button-row">
-      {!active ? <button disabled={closed || starting} onClick={() => void start()}>Start camera preview</button> : <button onClick={stop}>Stop camera</button>}
-      {active && <button onClick={togglePause}>{paused ? "Resume observation" : "Pause observation"}</button>}
-      <button className="primary" disabled={!allowed || !active || paused || working} onClick={() => void capture(true)}>Check Progress</button>
-    </div>
-    <label className="check"><input type="checkbox" checked={automatic} disabled={!allowed} onChange={event => setAutomatic(event.target.checked)} /> Optional automatic checks at active checkpoints (uses the same budget)</label>
-    <p role="status">{working ? "Analyzing one selected frame…" : message}</p>
-    {failure && <><Notice error>{failure}</Notice><button onClick={() => void refresh().catch(error => setFailure(errorMessage(error)))}>Refresh session</button></>}
-    {perception && !stale && <article className="inset stack" aria-label="Camera feedback">
-      <h3>CAMERA FEEDBACK</h3>
-      <p><strong>Status</strong><br />{assessment ? labels[assessment.status] : "Cannot determine yet"}</p>
-      <div><strong>What I can see</strong>
-        {perception.findings.length ? perception.findings.map((finding, index) => <p key={index}>{finding.description}</p>) : <p>Not enough cooking detail is visible. Show the pan and ingredients in good light.</p>}
+  const feedback = <>    {perception && !stale && <article className={"stack camera-feedback feedback-" + (assessment?.status ?? "uncertain")} aria-label="Camera feedback">
+      <div className="feedback-heading"><p className="eyebrow">Camera feedback · advisory</p><strong>{assessment ? labels[assessment.status] : perception.findings.length && !focus?.checkpoints.length ? labels.not_observable : labels.uncertain}</strong></div>
+      <div className="feedback-observation"><strong>What I can see</strong>
+        {perception.findings.length ? <p>{assessment?.observed_state ?? perception.findings[0].description}</p> : <p>Not enough cooking detail is visible. Show the pan and ingredients in good light.</p>}
       </div>
-      <p><strong>Expected from the recipe</strong><br />{expected ?? "No current instruction is available."}</p>
+      <p className="feedback-expected"><strong>Expected from the recipe</strong><br />{expected ?? "No current instruction is available."}</p>
       {!focus?.checkpoints.length && <p>No visual checkpoint was recorded for this instruction. Visual comparison is unavailable; observations do not confirm progress.</p>}
-      <p><strong>Suggested next action</strong><br />{assessment ? suggestions[assessment.status] : suggestions.uncertain}</p>
+      <p className="feedback-next"><strong>Suggested next action</strong><br />{assessment ? suggestions[assessment.status] : perception.findings.length && !focus?.checkpoints.length ? suggestions.not_observable : suggestions.uncertain}</p>
       {assessment?.reason && <p>{assessment.reason}</p>}
       <p className="muted">{assessment?.uncertainty ?? perception.uncertainty ?? perception.findings.find(item => item.uncertainty)?.uncertainty ?? "One frame cannot establish completion or cooking safety."}</p>
       <div className="button-row">
@@ -191,10 +171,35 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference }: { ap
       </div>
       <details><summary>Camera details</summary>
         <p>{session.camera_provider} · {session.camera_model_id}</p>
+        {perception.findings.map((finding, index) => <p key={"description-" + index}>{finding.description}</p>)}
+        {eventAssessments.map((item, index) => <p key={"assessment-" + index}>{labels[item.status]} · {item.observed_state} · {item.reason}</p>)}
         {perception.findings.map((finding, index) => <p key={index}>{finding.certainty} · confidence {finding.confidence.toFixed(2)}{finding.camera_comparison ? ` · advisory comparison confidence ${finding.camera_comparison.confidence.toFixed(2)}` : ""}</p>)}
         <p>Use: {session.camera_usage.frames_used}/{session.camera_max_frames} frames, {session.camera_usage.requests_used}/{session.camera_max_requests} requests, {session.camera_usage.output_tokens_reserved}/{session.camera_max_tokens} output tokens.</p>
       </details>
     </article>}
-    {stale && <Notice>Previous camera feedback belongs to earlier progress. Check the current frame for this step. Earlier observations remain in Session history.</Notice>}
+    {stale && <Notice>Previous camera feedback belongs to earlier progress. Check the current frame for this step. Earlier observations remain in Session history.</Notice>}</>;
+  return <section id="camera-guidance" className="cook-media-panel camera-panel stack camera-guidance" aria-labelledby="camera-guidance-title">
+    <div className="media-heading"><h2 id="camera-guidance-title" className="eyebrow">Your kitchen</h2><span className="muted">{remaining} camera checks remaining</span></div>
+
+    {(remaining === 0 || session.camera_usage.output_tokens_reserved >= session.camera_max_tokens) && <Notice>Camera check budget exhausted. Continue with the original step and manual controls.</Notice>}
+    {!session.camera_perception_enabled && <Notice>Camera perception is disabled for this deployment. Local preview and manual cooking are available.</Notice>}
+
+    <video ref={video} autoPlay playsInline muted hidden={!active} className="video" aria-label="CookSync camera preview" />
+    {!active && <div className="camera-placeholder" aria-label="Local camera preview is off"><svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M4 6h4l2-2h4l2 2h4v14H4z"/><circle cx="12" cy="12" r="4"/></svg><strong>A little window into your kitchen</strong><span>Preview stays on this device until you give consent and check progress.</span></div>}
+
+    <canvas ref={canvas} hidden />
+    <label className="check"><input type="checkbox" checked={consent} onChange={event => {
+      live.current.allowed = false; generation.current++; setConsent(event.target.checked);
+    }} /> I consent to selected camera images being sent to {session.camera_provider} for this cooking session.</label>
+    <div className="button-row">
+      {!active ? <button disabled={closed || starting} onClick={() => void start()}>Start camera preview</button> : <button onClick={stop}>Stop camera</button>}
+      {active && <button onClick={togglePause}>{paused ? "Resume observation" : "Pause observation"}</button>}
+      <button className="primary" disabled={!allowed || !active || paused || working} onClick={() => void capture(true)}>Check Progress</button>
+    </div>
+    <details className="camera-options"><summary>Camera options & privacy</summary><p className="muted">Only selected frames go to {session.camera_provider}. No microphone, streaming or automatic progress confirmation.</p>
+    <label className="check"><input type="checkbox" checked={automatic} disabled={!allowed} onChange={event => setAutomatic(event.target.checked)} /> Optional automatic checks at active checkpoints (uses the same budget)</label></details>
+    <p role="status">{working ? "Analyzing one selected frame…" : message}</p>
+    {failure && <><Notice error>{failure}</Notice><button onClick={() => void refresh().catch(error => setFailure(errorMessage(error)))}>Refresh session</button></>}
+    {feedbackTarget ? createPortal(feedback, feedbackTarget) : feedback}
   </section>;
 }

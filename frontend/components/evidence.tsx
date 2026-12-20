@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage } from "../lib/api";
 import type { Evidence } from "../lib/contracts";
-import { needsPlaybackRefresh, restorePlayback, type PlaybackPosition } from "../lib/video";
+import { boundedPlayback, needsPlaybackRefresh, restorePlayback, type PlaybackPosition } from "../lib/video";
 import { evidenceTime } from "../lib/workflow";
 import { useApi } from "./session";
 import { Empty, Notice } from "./ui";
@@ -40,8 +40,8 @@ export function SourceNotes(props: Parameters<typeof EvidenceList>[0]) {
   </details>;
 }
 
-export function OriginalVideo({ recipeId, revision, seek }: {
-  recipeId: string; revision: string; seek: SeekRequest | null;
+export function OriginalVideo({ recipeId, revision, seek, compact = false, paused = false, follow = false }: {
+  recipeId: string; revision: string; seek: SeekRequest | null; compact?: boolean; paused?: boolean; follow?: boolean;
 }) {
   const api = useApi();
   const element = useRef<HTMLVideoElement>(null);
@@ -101,8 +101,7 @@ export function OriginalVideo({ recipeId, revision, seek }: {
     const video = element.current;
     if (seek.play === false) video?.pause();
     const position = { seconds: seek.seconds, resume: seek.play ?? (!!video && !video.paused) };
-    clip.current = seek.endSeconds !== undefined && seek.endSeconds > seek.seconds
-      ? { start: seek.seconds, end: seek.endSeconds } : null;
+    clip.current = boundedPlayback(seek.seconds, seek.endSeconds, video?.duration);
     if (media && needsPlaybackRefresh(media.expiresAt, Date.now())) {
       automaticRetry.current = false;
       pending.current = position;
@@ -114,6 +113,17 @@ export function OriginalVideo({ recipeId, revision, seek }: {
     }
   }, [seek, media, refresh]);
 
+  useEffect(() => {
+    const video = element.current;
+    if (paused) {
+      if (pending.current) pending.current.resume = false;
+      video?.pause();
+    } else if (follow && video && clip.current && video.currentTime < clip.current.end) {
+      void video.play().catch(() => {});
+    }
+    // Only lifecycle transitions resume/pause here; focus/replay uses the seek request.
+  }, [paused]);
+
   function renewPosition(video: HTMLVideoElement) {
     if (!media || !needsPlaybackRefresh(media.expiresAt, Date.now()) || refreshing.current) return;
     pending.current = { seconds: video.currentTime, resume: !video.paused };
@@ -122,12 +132,15 @@ export function OriginalVideo({ recipeId, revision, seek }: {
   }
 
   return <section className="stack reference" aria-label="Original reference video">
-    <h2>{local ? "Local video · unverified" : "Original recording"}</h2>
+    {(!compact || local) && <h2>{local ? "Local video · unverified" : "Original recording"}</h2>}
     {local && <p className="muted">Playing your selected file on this device. Step links assume the same recording and edit.</p>}
     {media && <video key={media.version} ref={element} className="video" controls playsInline preload="metadata"
       aria-label="Original cooking video"
       src={media.url}
       onLoadedMetadata={(event) => {
+        if (clip.current && Number.isFinite(event.currentTarget.duration)) {
+          clip.current = boundedPlayback(clip.current.start, clip.current.end, event.currentTarget.duration);
+        }
         if (pending.current) {
           const position = pending.current;
           pending.current = null;
@@ -142,6 +155,7 @@ export function OriginalVideo({ recipeId, revision, seek }: {
           video.pause();
         }
       }}
+      onEnded={() => { clip.current = null; lastPosition.current.resume = false; }}
       onPlay={(event) => { lastPosition.current.resume = true; renewPosition(event.currentTarget); }}
       onPause={(event) => { if (!event.currentTarget.error) lastPosition.current.resume = false; }}
       onSeeking={(event) => {

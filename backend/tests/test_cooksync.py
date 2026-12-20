@@ -613,11 +613,75 @@ def test_authenticated_camera_endpoint_returns_graph_grounded_comparisons(api, v
             super().__init__(**{**kwargs, "bedrock_client": Provider(), "cache_dir": tmp_path})
     monkeypatch.setattr(cooksync, "VisionService", LocalVision)
     _, encoded = cv2.imencode(".jpg", np.zeros((180, 320, 3), dtype=np.uint8))
+    invalid_focus = api.request("POST", url + "/camera-observations", actor="expert", json={"request_id": str(uuid4()),
+        "version": session["version"], "focus_action_id": "outside-pinned-graph", "image_base64": b64encode(encoded).decode(),
+        "provider_consent": True, "camera_processing_consent": True})
+    assert invalid_focus.status_code == 409
+    assert api.request("GET", url, actor="expert").json() == session  # No inference reservation or progress change.
     response = api.request("POST", url + "/camera-observations", actor="expert", json={"request_id": str(uuid4()),
-        "version": session["version"], "image_base64": b64encode(encoded).decode(), "provider_consent": True, "camera_processing_consent": True})
+        "version": session["version"], "focus_action_id": "stir", "image_base64": b64encode(encoded).decode(), "provider_consent": True, "camera_processing_consent": True})
     assert response.status_code == 200, response.text
     view = response.json()
+    assert view["events"][-1]["observation"]["value"]["focus_action_id"] == "stir"
+    assert view["events"][-1]["observation"]["value"]["focus_run_id"] == session["actions"][0]["run_id"]
     assert view["camera_assessments"][-1]["status"] == status
     assert view["camera_assessments"][-1]["original_evidence"]
     assert view["confirmed_progress_version"] == session["confirmed_progress_version"]
     assert view["actions"] == session["actions"]
+
+
+
+def test_action_order_uses_dependencies_then_timestamps_and_stable_ids(draft):
+    _append(draft, _claim("action-10", "action", time=10))
+    _append(draft, _claim("action-2", "action", time=2))
+    _append(draft, _claim("action-1", "action", time=1))
+    _append(draft, _claim("order-ten-first", "action_dependency", links=["action-10", "action-1"]))
+    tracker = Tracker(build_cookgraph(draft).document, {"visible"})
+    selected = [key for key in tracker.actions if key.startswith("action-")]
+    assert selected == ["action-2", "action-10", "action-1"]
+    cooking = Cooking(tracker)
+    assert tracker.action_view("action-1", cooking.state).phase == "blocked"
+    assert tracker.action_view("action-2", cooking.state).phase == "available"
+
+
+def test_missing_action_timestamp_falls_back_to_original_evidence(draft):
+    early = _claim("z-earlier", "action", time=2).model_copy(update={"start_seconds": None})
+    late = _claim("a-later", "action", time=9).model_copy(update={"start_seconds": None})
+    _append(draft, late)
+    _append(draft, early)
+    tracker = Tracker(build_cookgraph(draft).document, {"visible"})
+    assert tracker.actions.index("z-earlier") < tracker.actions.index("a-later")
+
+
+def test_reference_context_is_bounded_and_never_modifies_citations(procedure):
+    for key, clip in procedure.references.items():
+        if clip is None or clip.end_seconds is None or clip.end_seconds <= clip.start_seconds:
+            continue
+        assert max(0, clip.start_seconds - 0.5) <= clip.playback_start_seconds <= clip.start_seconds
+        assert clip.end_seconds <= clip.playback_end_seconds <= clip.end_seconds + 2
+        next_starts = [other.start_seconds for other_key, other in procedure.references.items()
+                       if other_key != key and other is not None and other.start_seconds >= clip.end_seconds]
+        assert not next_starts or clip.playback_end_seconds <= min(next_starts)
+        assert clip.start_seconds == min(ref.start_seconds for ref in clip.evidence)
+        assert clip.end_seconds == max(ref.end_seconds for ref in clip.evidence)
+
+
+def test_reference_selection_combines_only_contiguous_words_from_same_source(procedure):
+    ref = procedure.evidence["stir-first"][0]
+    first = ref.model_copy(update={"id": "first", "start_seconds": 1, "end_seconds": 1.2})
+    adjacent = ref.model_copy(update={"id": "adjacent", "start_seconds": 1.7, "end_seconds": 2.1})
+    distant = ref.model_copy(update={"id": "distant", "start_seconds": 20, "end_seconds": 20.2})
+    other = ref.model_copy(update={"id": "other-source", "source_id": "another", "start_seconds": 1.3, "end_seconds": 1.6})
+    clip = select_reference([distant, other, adjacent, first])
+    assert [item.id for item in clip.evidence] == ["first", "adjacent"]
+    assert (clip.start_seconds, clip.end_seconds) == (1, 2.1)
+    start_only = select_reference([first.model_copy(update={"end_seconds": None})])
+    assert start_only.end_seconds is None and start_only.playback_end_seconds is None
+
+
+
+def test_meaningful_speech_phrase_is_preferred_over_zero_length_frame_reference(procedure):
+    ref = procedure.evidence["stir-first"][0]
+    phrase = ref.model_copy(update={"id": "phrase", "start_seconds": 1, "end_seconds": 4})
+    still = ref.model_copy(update={"id": "still", "source_kind": "video", "start_seconds": 1, "end_seconds": 1})
+    assert select_reference([still, phrase]).evidence == [phrase]

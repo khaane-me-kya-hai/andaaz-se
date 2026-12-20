@@ -19,9 +19,9 @@ type Answer = {
     id: string; source_kind: string; start_seconds: number | null; end_seconds: number | null; excerpt: string | null;
   } }[];
 };
-export function RecipeQuestion({ recipeId, revisionId, sessionId, quantityScale = 1, ingredient, tips = [], onSeek }: {
+export function RecipeQuestion({ recipeId, revisionId, sessionId, quantityScale = 1, ingredient, tips = [], onSeek, compact = false }: {
   recipeId: string; revisionId: string; sessionId?: string; quantityScale?: number; ingredient?: string; tips?: QuantityTip[];
-  onSeek: (seconds: number) => void;
+  onSeek: (seconds: number) => void; compact?: boolean;
 }) {
   const api = useApi();
   const [submitted, setSubmitted] = useState("");
@@ -76,12 +76,7 @@ export function RecipeQuestion({ recipeId, revisionId, sessionId, quantityScale 
       ? ["What should I do next?", "Have I missed anything?", "Show me that part."]
       : ingredient ? ["How much " + ingredient + "?", "When do I add " + ingredient + "?"]
       : [];
-  return <section className="panel stack" aria-label="Ask about this recipe">
-    <h2>Ask about this recipe</h2>
-    <form className="stack" onSubmit={ask}>
-      <label htmlFor={"recipe-question-" + recipeId}>Ask in English, Hindi, or Hinglish</label>
-      <input id={"recipe-question-" + recipeId} value={question} maxLength={500}
-        onChange={event => setQuestion(event.target.value)} placeholder={ingredient ? "How much " + ingredient + "?" : "Ask about an ingredient or step"} />
+  const answerPreferences = <>
       <label htmlFor={"recipe-question-language-" + recipeId}>Answer language</label>
       <select id={"recipe-question-language-" + recipeId} value={language}
         onChange={event => setLanguage(event.target.value as typeof language)}>
@@ -95,6 +90,14 @@ export function RecipeQuestion({ recipeId, revisionId, sessionId, quantityScale 
           {calibrations.map(item => <option key={item.id} value={item.id}>{item.name} · {item.capacity} {item.unit}</option>)}
         </select>
       </label>}
+  </>;
+  return <section className={compact ? "panel stack cook-question" : "panel stack"} aria-label="Ask about this recipe">
+    <h2>Ask about this recipe</h2>
+    <form className="stack" onSubmit={ask}>
+      <label htmlFor={"recipe-question-" + recipeId}>Ask in English, Hindi, or Hinglish</label>
+      <input id={"recipe-question-" + recipeId} value={question} maxLength={500}
+        onChange={event => setQuestion(event.target.value)} placeholder={ingredient ? "How much " + ingredient + "?" : "Ask about an ingredient or step"} />
+      {compact ? <details><summary>Answer preferences</summary>{answerPreferences}</details> : answerPreferences}
       {!!suggestions.length && <div className="button-row" aria-label="Suggested recipe questions">{suggestions.map(item =>
         <button key={item} type="button" className="secondary" disabled={busy}
           onClick={() => setQuestion(item)}>{item}</button>)}</div>}

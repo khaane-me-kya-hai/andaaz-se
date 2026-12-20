@@ -61,6 +61,16 @@ Submit `{"event_id":"<uuid>","version":1,"observation":{"source":"manual_confirm
 
 Manual confirmations can attach an optional `evidence_id` from the pinned graph. Corrections retain their target in history and replay later observations, returning reasons for invalidated progress. Record corrected progress as a new observation. Finish requires completed active and required actions. Unselected conditional branches stay optional, with unknown conditions still visible. Closed sessions reject new changes. The API sanitizes evidence references and uses the existing short-lived original media endpoint with the pinned revision.
 
+### CookSync focus and original playback
+
+`SessionView.actions` is ordered topologically by declared action dependencies, then original action start time (falling back to that action's evidence time), with stable IDs as the final tie-breaker. Eligibility, conditions, parallel actions, repeated runs and ingredient transitions still depend exclusively on recorded manual commands. Presentation order introduces no new prerequisites.
+
+Action references retain authoritative `start_seconds`, `end_seconds` and exact evidence records. Adjacent speech citations from the same action/source/track can form one phrase; meaningful intervals take precedence over still-frame points. Optional `playback_start_seconds` and `playback_end_seconds` add at most 0.5 seconds before and 2 seconds after a bounded citation, limited by nearby cited action boundaries. The browser also clamps to media duration. Start-only references stay unbounded; absent timestamps do not acquire invented clips.
+
+The session UI focuses a selected active run, another active run, then an eligible action in source order. Native playback can follow focused references with original audio, pause at boundaries and wait for manual confirmation. Camera observations and display scaling do not restart or reload playback. Full-recording browsing, citation seeking, private-link recovery and local unverified playback remain available.
+
+Camera requests may additionally supply `focus_action_id` for an active or available action in the pinned graph. A stale or unavailable selection returns 409 before reservation/inference. Saved perceptions optionally include `focus_action_id` and `focus_run_id`; older callers and records remain supported. This selection changes inference context only. Feedback is selected by focused run/checkpoint, evidence support and advisory status; equally supported contradictory comparisons are shown as uncertain. Parallel focus can recover its latest matching camera observation, while later manual progress marks prior feedback stale.
+
 ### Optional camera perception
 
 Camera perception is disabled by default with `COOKSYNC_CAMERA_ENABLED=false`. A deployment may enable it after reviewing its selected Bedrock or Gemini provider and relevant privacy terms. The browser asks for video only, prefers the rear camera, keeps preview local and selects sparse frames. Each request requires `camera_processing_consent: true` and `provider_consent: true`, plus the expected session `version` and unique `request_id`.

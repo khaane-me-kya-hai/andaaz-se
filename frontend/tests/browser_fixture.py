@@ -33,8 +33,37 @@ def run(root: Path, *, translator: bool):
     if translator:
         harness.pipeline_config.cooksync_camera_enabled = True
         harness.pipeline = harness.new_workflow()
-    harness.bedrock.responses = ["empty", "supported"]
+    harness.bedrock.responses = ["empty", "supported", "supported", "supported"] if translator else ["empty", "supported"]
     harness.extra_quantity = translator
+    if translator:
+        # Two source-grounded synthetic steps exercise actual manual API progression.
+        import json
+        transcribe = harness.transcribe.start_transcription_job
+        def two_step_speech(**request):
+            response = transcribe(**request)
+            key = request["OutputKey"]
+            payload = json.loads(harness.media.objects[key][0])
+            payload["results"]["items"].extend([
+                {"type": "pronunciation", "start_time": start, "end_time": end,
+                 "alternatives": [{"content": text, "confidence": "0.99"}]}
+                for text, start, end in [("Then", "1.70", "1.85"), ("lower", "1.85", "2.10"), ("heat", "2.10", "2.40")]
+            ])
+            harness.media.objects[key] = (json.dumps(payload).encode(), {})
+            return response
+        harness.transcribe.start_transcription_job = two_step_speech
+        agent = harness.agent
+        def two_step_agent(message, **kwargs):
+            result = agent(message, **kwargs)
+            records = json.loads(message)["source_data"]["records"]
+            segment = next(item for item in records if item["text"] == "Then lower heat")
+            refs = [item[0] for item in segment["evidence"]]
+            result["claims"].extend([
+                {"id": "action-2", "kind": "action", "basis": "stated", "source_text": "Then lower heat", "evidence_ids": refs},
+                {"id": "then-lower", "kind": "action_dependency", "basis": "stated", "source_text": "Then lower heat",
+                 "evidence_ids": refs, "related_claim_ids": ["stir", "action-2"]},
+            ])
+            return result
+        harness.agent = two_step_agent
     app.dependency_overrides[get_api_settings] = lambda: harness.config
     app.dependency_overrides[get_workflow] = lambda: harness.pipeline
 
@@ -55,11 +84,14 @@ def run(root: Path, *, translator: bool):
                     "certainty": "visible", "confidence": 0.92, "supporting_frame_ids": [frame_id]}]
                 return {"output": {"message": {"content": [{"text": json.dumps({"observations": findings})}]}},
                         "usage": {"inputTokens": 10, "outputTokens": 35}}
-        camera_provider = CameraProvider()
+        camera_providers = {}
         class MockCameraVision(VisionService):
             def __init__(self, **kwargs):
                 assert kwargs["max_frames"] == 1 and kwargs["max_requests"] == 1 and kwargs["max_retries"] == 0
-                super().__init__(**{**kwargs, "bedrock_client": camera_provider, "cache_dir": root / "camera"})
+                super().__init__(**{**kwargs, "cache_dir": root / "camera"})
+            def analyze_camera_image(self, image_bytes, **kwargs):
+                self._client_instance = camera_providers.setdefault(kwargs["session_id"], CameraProvider())
+                return super().analyze_camera_image(image_bytes, **kwargs)
         cooksync.VisionService = MockCameraVision
 
     issue = harness.media.generate_presigned_post

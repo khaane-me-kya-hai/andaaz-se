@@ -17,6 +17,14 @@ const outsider = "outsider".repeat(12);
 const errors = [];
 try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  async function fixtureProxy(target) {
+    if (process.argv.includes("--fixture-proxy")) await target.route("**/api/**", async route => {
+      const url = new URL(route.request().url()); url.host = "127.0.0.1:8108";
+      try { await route.fulfill({ response: await route.fetch({ url: url.href }) }); }
+      catch (error) { if (!/Route is already handled|Target.*closed|Request context disposed/.test(String(error))) throw error; }
+    });
+  }
+  await fixtureProxy(context);
   const page = await context.newPage();
   page.setDefaultTimeout(20000);
   page.on("pageerror", (error) => errors.push(error.message));
@@ -45,7 +53,10 @@ try {
   const jobsGate = new Promise((resolve) => { releaseJobs = resolve; });
   await page.route("**/api/jobs?limit=20", async (route) => {
     await jobsGate;
-    await route.continue();
+    if (process.argv.includes("--fixture-proxy")) {
+      const url = new URL(route.request().url()); url.host = "127.0.0.1:8108";
+      await route.fulfill({ response: await route.fetch({ url: url.href }) });
+    } else await route.continue();
   }, { times: 1 });
   await signIn(page, owner);
   await page.getByText("Your published recipes will appear here.").waitFor();
@@ -54,7 +65,7 @@ try {
   await page.getByRole("link", { name: "Preserve a family recipe" }).click();
   await page.getByText("Checking processing jobs…").waitFor();
   releaseJobs();
-  await page.getByText("No recent processing jobs.").waitFor();
+  await page.getByText("No recent processing jobs.").waitFor().catch(async error => { await screenshot("studio-opening-failure"); throw error; });
   await page.getByRole("button", { name: "Record a video" }).click();
   await page.getByRole("button", { name: "Stop recording" }).waitFor();
   await page.waitForFunction(() => document.querySelector('video[aria-label="Live camera preview"]').readyState >= 2);
@@ -221,7 +232,9 @@ try {
     await route.fulfill({json: suggestionState});
   });
   await phone.route("**/instructions?include_reader=true", async route => {
-    const response = await route.fetch();
+    const target = new URL(route.request().url());
+    if (process.argv.includes("--fixture-proxy")) target.host = "127.0.0.1:8108";
+    const response = await route.fetch({ url: target.href });
     const body = await response.json();
     body.reader.recipe.title = "Family dessert";
     body.reader.suggestions = suggestionState;
@@ -270,6 +283,7 @@ try {
   await phone.close();
 
   const stranger = await browser.newPage();
+  await fixtureProxy(stranger);
   await stranger.goto(recipeUrl);
   await signIn(stranger, outsider);
   await stranger.getByRole("alert").filter({ hasText: "private resource was not found" }).waitFor();

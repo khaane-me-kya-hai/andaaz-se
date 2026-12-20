@@ -24,3 +24,19 @@ export function needsPlaybackRefresh(expiresAt: number, now: number, mediaError 
   // A revoked or already expired URL can fail even before the estimated expiry.
   return mediaError || now >= expiresAt - 5000;
 }
+
+
+/** Context affects playback only, never the original evidence timestamps. */
+export function actionPlayback(reference: { start_seconds: number; end_seconds: number | null;
+  playback_start_seconds?: number | null; playback_end_seconds?: number | null } | null | undefined) {
+  if (!reference) return null;
+  return { seconds: reference.playback_start_seconds ?? reference.start_seconds,
+    endSeconds: reference.playback_end_seconds ?? reference.end_seconds ?? undefined };
+}
+
+
+export function boundedPlayback(start: number, end: number | undefined, duration = Infinity) {
+  if (end === undefined || end <= start) return null;
+  const boundary = Math.min(end, Number.isFinite(duration) ? duration : Infinity);
+  return boundary > start ? { start, end: boundary } : null;
+}
