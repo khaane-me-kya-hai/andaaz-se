@@ -113,11 +113,13 @@ FastAPI resolves verified identities to owner scopes or explicit per-recipe revi
 
 ## Prompt 18 frontend integration
 
-- `/` is the family cookbook. It lists published recipes with available private frame thumbnails, current draft validation, recent jobs, and failures.
+- `/` is the family cookbook. Search published recipes by title. Cards use a private video frame when available and a bowl illustration otherwise. Studio contains drafts, validation status and processing history.
 - `/studio` accepts a local file or records with the browser camera and microphone. It previews locally, initializes an upload, sends multipart form data directly to the returned S3 URL, confirms the original, and starts the job.
 - `/studio/jobs/[jobId]` polls job detail until a terminal status, shows the server's stage history and extraction checkpoint, and offers the existing retry operation when eligible. The server's `validating` stage covers CookGraph construction and TacitVerify.
 - `/studio/recipes/[recipeId]` opens the current revision and clarification history. It supports typed and unknown answers, separate approval and rejection, approved corrections, revalidation, and revision-bound publication approval and publication. Conflicts refresh the draft and cases.
-- `/recipes/[recipeId]` renders a consistent published revision using instructions, CookGraph, and evidence. It shows original quantities and wording, checkpoints, utensils, expert confirmations, and unresolved details. Evidence times seek the original recording. The player renews private media links and restores the playback position.
+- `/recipes/[recipeId]` renders a consistent published revision using instructions, CookGraph, and evidence. The reader shows original quantities, ingredient mentions to review, short numbered steps, optional original wording and Hindi or English controls. Evidence opens on demand. The player renews private links and restores playback. If storage is unavailable, the user can select an unverified local copy for playback only. This does not repair storage, replace the original or change saved evidence.
+
+Active CookSync steps have optional user-set timers. Timers run only on the page and do not survive a reload or confirm actions.
 
 The access key uses FastAPI's existing bearer contract. The client keeps the key in tab memory for the active session. A browser reload requires sign-in. Next.js forwards authorized API requests to the server-only `ANDAAZ_API_ORIGIN` setting, which defaults to `http://127.0.0.1:8000`. S3 receives its presigned POST fields or GET URL. Configure the app's origin in the bucket's CORS rules for deployment. [Private API](API.md)
 

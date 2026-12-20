@@ -28,7 +28,7 @@ Use the existing AWS settings from [PERSISTENCE.md](PERSISTENCE.md). For a brows
 | `POST /recipes/{recipe_id}/revisions/{revision_id}/clarifications/{case_id}/review` | Explicitly approve or reject a submitted answer. Rejection opens another pending case. |
 | `POST /recipes/{recipe_id}/revisions/{revision_id}/corrections` | Apply approved cases and return a new draft revision with revalidation. |
 | `GET /recipes/{recipe_id}/published` | Current private published recipe summary. Its revision is independent of later draft edits. |
-| `GET /recipes/{recipe_id}/instructions` | Published actions with original timestamped claims, prerequisites, checkpoint IDs, parallel actions, and state transitions. |
+| `GET /recipes/{recipe_id}/instructions` | Published actions with their source claims, prerequisites, checkpoints, parallel actions and transitions. Use `?include_reader=true` for the publication summary, claim nodes, quantity links and unresolved candidates from the same revision. The existing graph and evidence endpoints retain full detail. |
 | `GET /recipes/{recipe_id}/graph` | CookGraph for the published revision by default. An explicit `?revision_id=...` can select an authorized draft revision. |
 | `GET /recipes/{recipe_id}/evidence` | Timestamped references and media availability for the published revision or an explicit authorized revision. |
 | `POST /media/download-url` | Short-lived private S3 GET for a registered original or authorized recipe evidence. |
@@ -120,3 +120,8 @@ The authenticated recipe-question route accepts a question, optional language (e
 Answers are composed deterministically from supported CookGraph claims. Citations identify claim-level speech, visual, or expert-clarification evidence and preserve source-video timestamps for playback. Uncertain or unsupported details return an abstention or clarification. Session context is read-only and reports recorded confirmations without treating missing confirmation as a missed action. Questions and answers are not stored as conversation history. User-confirmed session event IDs are returned separately from graph citations.
 
 Quantity scaling reuses the Translator output and existing confirmed source and target utensil calibrations. A scale is applied once. Time, temperature, and qualitative answers are not scaled. A missing compatible calibration leaves the published wording intact and explains the limitation. The optional language-model synthesis path is disabled. This implementation makes no inference-provider calls.
+
+
+### Reviewing ingredients from steps
+
+Draft and instruction responses include `step_ingredients`. Each entry has a recognized ingredient name, an `action_id` and optional literal measurement `wording`. These are review hints derived from stated or observed actions where a standalone ingredient was missing. The vocabulary is limited. A missing entry does not establish that the list is complete. The reader never scales these hints, adds them to CookGraph or changes publication approval. No additional inference is requested.

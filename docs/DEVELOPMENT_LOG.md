@@ -1,5 +1,11 @@
 # Development log
 
+## Cookbook and Studio review
+
+The reader uses the authenticated instructions route for a compact published snapshot, defers recording sources, and offers original wording and literal ingredient hints. Studio owns draft and processing history. CookSync retains manual confirmations and adds local timers. No migrations, extra provider calls or changes to publication and storage permissions were introduced.
+
+Local verification against the fetched main in a detached worktree passed 583 backend tests including API and synthetic FFmpeg integration, Python compilation, 14 frontend tests, TypeScript, the production build and both browser journeys. Two missing-key tests initially inherited local settings and now set the absent key explicitly. Fixtures covered expired media links, unavailable storage, local playback, Hindi controls and session privacy. Live storage, paid inference and hosted CI were not exercised. The original recording must still be available to verify a private video. Unknown quantities require confirmation.
+
 ## Prompt 16.2R — Infrastructure and free-model validation preparation
 
 Remote branch tips inspected before editing were `main` `dc253b47208e45f37b6a0f2df14c1ab76b9ea7df`, `pks` `889a8d2d6217467c91a8c3e3bfc2ca66e50e6d48`, and `vineet` `13263c31e55c086e3dcaf302d8ade5f81de1dcc8`. GitHub comparisons showed no new upstream commits. Main is the merge base, and pks remains one commit ahead of main with its CookSync contribution already in vineet. No collaborator branch was changed.
