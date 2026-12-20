@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { ActionState, SessionObservation } from "../lib/cooksync";
-import { EvidenceList } from "./evidence";
+import { SourceNotes } from "./evidence";
 
 export function CookAction({ action, names, editable, onObserve, onReference, onSeek }: {
   action: ActionState;
@@ -40,7 +40,7 @@ export function CookAction({ action, names, editable, onObserve, onReference, on
               kind: "checkpoint", checkpoint_id: cue.id, action_id: action.id, run_id: action.run_id!,
             })}>Confirm checkpoint</button> :
             <p className="muted">Unresolved reference guidance</p>}
-          {!!cue.evidence.length && <EvidenceList evidence={cue.evidence} onSeek={onSeek} />}
+          {!!cue.evidence.length && <SourceNotes evidence={cue.evidence} onSeek={onSeek} />}
         </div>)}
       </section>}
       {groups.map(([ingredient, options]) => <label key={ingredient}>Confirm resulting state · {names.get(ingredient)}

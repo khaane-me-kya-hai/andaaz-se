@@ -14,8 +14,9 @@ export function EvidenceList({ evidence, onSeek }: {
   evidence: Evidence[];
   onSeek: (seconds: number) => void;
 }) {
+  const [limit, setLimit] = useState(20);
   if (!evidence.length) return <Empty>No source evidence was attached.</Empty>;
-  return <ul className="evidence-list">{evidence.map((reference) => {
+  return <><ul className="evidence-list">{evidence.slice(0, limit).map((reference) => {
     const time = evidenceTime(reference.start_seconds);
     const end = evidenceTime(reference.end_seconds);
     const original = reference.source_kind !== "human" && reference.source_kind !== "external";
@@ -26,7 +27,18 @@ export function EvidenceList({ evidence, onSeek }: {
         <span className="eyebrow">{reference.source_kind === "human" ? "Expert confirmation" : reference.source_kind}</span>}
       <span>{reference.excerpt ?? (original ? reference.source_kind + " evidence" : "")}</span>
     </li>;
-  })}</ul>;
+  })}</ul>
+    {limit < evidence.length && <button onClick={() => setLimit(limit + 20)}>More sources ({evidence.length - limit} remaining)</button>}
+  </>;
+}
+
+export function SourceNotes(props: Parameters<typeof EvidenceList>[0]) {
+  const [open, setOpen] = useState(false);
+  if (!props.evidence.length) return null;
+  return <details className="source-notes" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>View source</summary>
+    {open && <EvidenceList {...props} />}
+  </details>;
 }
 
 export function OriginalVideo({ recipeId, revision, seek }: {

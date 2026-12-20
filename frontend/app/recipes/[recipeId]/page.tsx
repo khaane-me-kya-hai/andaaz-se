@@ -4,7 +4,7 @@ import { RecipeRelay } from "../../../components/recipe-relay";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useRef, useState } from "react";
-import { EvidenceList, OriginalVideo, type SeekRequest } from "../../../components/evidence";
+import { EvidenceList, SourceNotes, OriginalVideo, type SeekRequest } from "../../../components/evidence";
 import { RecipeQuestion } from "../../../components/recipe-question";
 import { useApi } from "../../../components/session";
 import { RecipeMeasurements } from "../../../components/translator";
@@ -12,21 +12,22 @@ import { Empty, Notice, PageHeading, dateLabel, label } from "../../../component
 import { ApiError, errorMessage } from "../../../lib/api";
 import type { Claim } from "../../../lib/contracts";
 import { useLoad } from "../../../lib/use-load";
-import { evidenceTime } from "../../../lib/workflow";
+
 
 export default function RecipeOverview() {
   const { recipeId } = useParams<{ recipeId: string }>();
   const api = useApi();
+  const [showReview, setShowReview] = useState(false);
+  const [sources, setSources] = useState(false);
   const [seek, setSeek] = useState<SeekRequest | null>(null);
   const reference = useRef<HTMLDivElement>(null);
   const load = useCallback(async (signal: AbortSignal) => {
     for (let attempt = 0; attempt < 2; attempt++) {
       const recipe = await api.published(recipeId, signal);
-      const [instructions, graph, evidence] = await Promise.all([
+      const [instructions, graph] = await Promise.all([
         api.instructions(recipeId, signal), api.graph(recipeId, recipe.revision_id, signal),
-        api.evidence(recipeId, recipe.revision_id, signal),
       ]);
-      if (instructions.revision_id === recipe.revision_id) return { recipe, instructions, graph, evidence };
+      if (instructions.revision_id === recipe.revision_id) return { recipe, instructions, graph };
     }
     throw new ApiError(409, "The published recipe changed while loading. Refresh to open the current revision.");
   }, [api, recipeId]);
@@ -42,7 +43,7 @@ export default function RecipeOverview() {
     <Notice error>{errorMessage(error)}</Notice><button onClick={reload}>Retry recipe</button><Link href="/">Family cookbook</Link>
   </div>;
 
-  const { recipe, graph, instructions, evidence } = data;
+  const { recipe, graph, instructions } = data;
   const claims = graph.nodes.flatMap((node) => node.type === "claim" ? [node.claim] : []);
   const lookup = new Map(claims.map((claim) => [claim.id, claim]));
   const ingredients = claims.filter((claim) => claim.kind === "ingredient");
@@ -79,7 +80,7 @@ export default function RecipeOverview() {
             const conditions = claimList([...prerequisites.precondition_ids, ...prerequisites.conditional_ids]);
             return <li key={claim.id} className="panel stack">
               <div><span className="eyebrow">Step {index + 1}</span><h3>{claim.source_text}</h3></div>
-              {seconds !== null && <button className="timestamp" onClick={() => selectEvidence(seconds)}>Watch step · {evidenceTime(seconds)}</button>}
+              {seconds !== null && <button className="watch" aria-label={"Watch step " + (index + 1)} onClick={() => selectEvidence(seconds)}>▶ Watch step</button>}
               {!!prerequisites.action_ids.length && <p><strong>After</strong> · {claimList(prerequisites.action_ids)}</p>}
               {conditions && <p><strong>Conditions</strong> · {conditions}</p>}
               {!!parallel_action_ids.length && <p><strong>Can run alongside</strong> · {claimList(parallel_action_ids)}</p>}
@@ -88,42 +89,38 @@ export default function RecipeOverview() {
                   const cue = lookup.get(id);
                   return cue && <div key={id} className="stack compact">
                     <p>{cue.source_text}{["unobservable", "unresolved"].includes(cue.basis) && " · " + label(cue.basis)}</p>
-                    {!!cue.evidence.length && <EvidenceList evidence={cue.evidence} onSeek={selectEvidence} />}
+                    {!!cue.evidence.length && <SourceNotes evidence={cue.evidence} onSeek={selectEvidence} />}
                   </div>;
                 })}
               </div>}
-              {!!claim.evidence.length && <EvidenceList evidence={claim.evidence} onSeek={selectEvidence} />}
+              {!!claim.evidence.length && <SourceNotes evidence={claim.evidence} onSeek={selectEvidence} />}
             </li>;
           })}</ol> : <Empty>No cooking instructions were documented.</Empty>}
         </section>
         {checkpoints.some((claim) => !linkedCheckpoints.has(claim.id)) && <section className="panel stack">
           <h2>Cooking checkpoints</h2>
           <ul className="text-list">{checkpoints.filter((claim) => !linkedCheckpoints.has(claim.id)).map((claim) =>
-            <li key={claim.id}>{claim.source_text}<EvidenceList evidence={claim.evidence} onSeek={selectEvidence} /></li>)}</ul>
+            <li key={claim.id}>{claim.source_text}<SourceNotes evidence={claim.evidence} onSeek={selectEvidence} /></li>)}</ul>
         </section>}
         {!!confirmed.length && <section className="panel stack">
           <h2>Confirmed by an expert</h2>
           <ul className="text-list">{confirmed.map((claim) => <li key={claim.id}>{claim.source_text}
-            <EvidenceList evidence={claim.evidence.filter((item) => item.source_kind === "human")} onSeek={selectEvidence} /></li>)}</ul>
+            <SourceNotes evidence={claim.evidence.filter((item) => item.source_kind === "human")} onSeek={selectEvidence} /></li>)}</ul>
         </section>}
-        {(!!uncertain.length || !!graph.unresolved_candidates.length) && <section className="panel stack">
-          <h2>Uncertain or unobservable details</h2>
-          <ul className="text-list">{uncertain.map((claim) => <li key={claim.id}>{claim.source_text} · {label(claim.basis)}
-            <EvidenceList evidence={claim.evidence} onSeek={selectEvidence} /></li>)}
+        {(!!uncertain.length || !!graph.unresolved_candidates.length) && <details className="panel stack" onToggle={event => setShowReview(event.currentTarget.open)}>
+          <summary>Details to check with the cook</summary>
+          {showReview && <ul className="text-list">{uncertain.map((claim) => <li key={claim.id}>{claim.source_text} · {label(claim.basis)}
+            <SourceNotes evidence={claim.evidence} onSeek={selectEvidence} /></li>)}
             {graph.unresolved_candidates.map((candidate) => <li key={candidate.aligned_event_id}>{candidate.reason}
-              {!!candidate.evidence.length && <EvidenceList evidence={candidate.evidence} onSeek={selectEvidence} />}</li>)}</ul>
-        </section>}
+              {!!candidate.evidence.length && <SourceNotes evidence={candidate.evidence} onSeek={selectEvidence} />}</li>)}</ul>}
+        </details>}
       </div>
       <div className="stack editor-aside" ref={reference}>
         <OriginalVideo key={recipe.recipe_id + recipe.revision_id} recipeId={recipeId} revision={recipe.revision_id} seek={seek} />
-        <details className="panel compact"><summary>Source evidence ({evidence.length})</summary>
-          <EvidenceList evidence={evidence.map((item) => item.reference)} onSeek={selectEvidence} />
+        <details className="panel compact" onToggle={event => setSources(event.currentTarget.open)}>
+          <summary>Recording sources</summary>
+          {sources && <EvidenceList evidence={graph.nodes.flatMap(node => node.type === "evidence" ? [node.reference] : [])} onSeek={selectEvidence} />}
         </details>
-        <nav className="panel stack" aria-label="Recipe tools">
-          <h2>Recipe tools</h2>
-          <div className="future-tools">{["Recipe Relay"].map((name) =>
-            <button key={name} type="button" disabled>{name}<small>Unavailable</small></button>)}</div>
-        </nav>
       </div>
     </div>
   </div>;
