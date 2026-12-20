@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { StudioActivity } from "../../components/studio-activity";
 import { Capture } from "../../components/capture";
 import { useApi } from "../../components/session";
 import { Empty, Notice, PageHeading } from "../../components/ui";
@@ -97,5 +98,6 @@ export default function Studio() {
         </> : <Empty>Choose or record a video to preview it here.</Empty>}
       </section>
     </div>
+    <div id="activity"><StudioActivity /></div>
   </div>;
 }

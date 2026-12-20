@@ -292,3 +292,11 @@ input[type=file]::file-selector-button {
   .overview-grid .panel { padding: .9rem; }
   .overview-grid [aria-label="Andaaz Translator"] { display: grid; grid-template-columns: 1fr 1fr; gap: .35rem; }
 }
+
+.method-head input[type=search] { width: min(100%, 21rem); }
+.card-cover { position: relative; display: grid; place-items: center; background: radial-gradient(circle,#f9ead6 28%, #f3dcc1 29%, #eed2b4 32%, #f7e6ce 33%); }
+.card-cover .bowl { color: var(--clay); transform: scale(1.65); }
+.card-cover img { position: absolute; inset: 0; }
+.recipe-card { position: relative; }
+.recipe-card a::after { content: ""; position: absolute; inset: 0; }
+#activity { border-top: 1px solid var(--line); padding-top: 2rem; }

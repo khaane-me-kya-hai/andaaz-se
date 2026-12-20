@@ -48,12 +48,13 @@ try {
     await route.continue();
   }, { times: 1 });
   await signIn(page, owner);
-  await page.getByText("Checking processing jobs…").waitFor();
-  releaseJobs();
   await page.getByText("Your published recipes will appear here.").waitFor();
-  await page.getByText("No recent processing jobs.").waitFor();
+  assert.equal(await page.getByText("Recent processing").count(), 0);
 
   await page.getByRole("link", { name: "Preserve a family recipe" }).click();
+  await page.getByText("Checking processing jobs…").waitFor();
+  releaseJobs();
+  await page.getByText("No recent processing jobs.").waitFor();
   await page.getByRole("button", { name: "Record a video" }).click();
   await page.getByRole("button", { name: "Stop recording" }).waitFor();
   await page.waitForFunction(() => document.querySelector('video[aria-label="Live camera preview"]').readyState >= 2);
@@ -115,6 +116,11 @@ try {
   await page.getByRole("heading", { name: "Confirmed by an expert" }).waitFor();
   assert.ok(await page.getByText("one katori", { exact: true }).count() > 0);
   await page.getByRole("link", { name: "Start cooking" }).waitFor();
+  assert.equal(await page.locator(".steps .evidence-list").count(), 0);
+  assert.equal(await page.getByText("Unavailable", { exact: true }).count(), 0);
+  await page.getByText("Recording sources", { exact: true }).click();
+  await page.locator("details .evidence-list li").first().waitFor();
+  await page.getByText("Recording sources", { exact: true }).click();
   const questionPanel = page.locator('section[aria-label="Ask about this recipe"]');
   const citationResponse = page.waitForResponse(r => r.url().endsWith("/ask") && r.request().method() === "POST");
   await questionPanel.getByLabel("Ask in English, Hindi, or Hinglish").fill("Show me where she stirred onion in the video");
