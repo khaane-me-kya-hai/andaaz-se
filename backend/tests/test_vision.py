@@ -710,3 +710,22 @@ def test_camera_unsupported_claims_cannot_support_positive_comparisons(tmp_path,
         b"synthetic", session_id="session", frame_id="camera-test", context={}, checkpoint_ids=["cp"])
     assert result.observations[0].camera_comparison.status == "uncertain"
     assert result.observations[0].confidence <= 0.49
+
+
+@pytest.mark.parametrize("kind,confidence,expected", [
+    ("ingredient_state", .93, "grate"), ("ingredient", .4, "unclear"), ("utensil", .95, "unclear"),
+])
+def test_camera_coach_is_tentative_even_without_checkpoints(tmp_path, kind, confidence, expected):
+    frame = "camera-coach"
+    payload = _observation([frame], kind=kind, confidence=confidence, camera_hint="grate",
+                           description="Whole produce is visible.")
+    client = FakeGemini([_gemini_response([payload])])
+    service = VisionService(gemini_client=client, external_ai_consent=True,
+        config=_config(ai_provider="gemini", gemini_api_key="test-key"), cache_dir=tmp_path,
+        max_frames=1, batch_size=1, max_requests=1, max_retries=0)
+    result = service.analyze_camera_image(b"jpeg", session_id="session", frame_id=frame,
+        context={"camera_focus": "Add vegetables"}, checkpoint_ids=[])
+    assert result.observations[0].camera_hint == expected
+    assert result.observations[0].certainty == "uncertain"
+    assert result.visual_events == [] and result.request_count == 1
+    assert "camera_hint" in client.models.requests[0]["config"].system_instruction

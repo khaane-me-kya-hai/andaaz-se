@@ -239,6 +239,9 @@ def observe_camera(session_id: UUID, command: CameraFrameRequest, actor: Authent
     evidence_refs = [ref for action in focus_actions for key in [action.id, *[cp.id for cp in action.checkpoints]]
                      for ref in tracker.evidence.get(key, [])][:8]
     context = {
+        "camera_focus": focus_actions[0].text[:300] if focus_actions else None,
+        "camera_recipe": publication.title[:160],
+        "camera_upcoming": [item.text[:120] for item in action_views if item.phase in {"available", "active"}][:4],
         "recipe_title": publication.title,
         "current_actions": [{"id": item.id, "text": item.text, "prerequisites": item.prerequisites.model_dump()} for item in focus_actions],
         "expected_checkpoints": [{"id": cp.id, "text": cp.text, "visually_observable": cp.id in tracker.camera_observable_checkpoints,
@@ -280,6 +283,7 @@ def observe_camera(session_id: UUID, command: CameraFrameRequest, actor: Authent
             certainty="uncertain", frame_id=frame_id,
             candidate_checkpoint_ids=[cid for cid in item.candidate_checkpoint_ids if cid in checkpoint_ids],
             uncertainty=item.uncertainty, camera_comparison=item.camera_comparison,
+            camera_hint=getattr(item, "camera_hint", None) if focus_actions else None,
         ) for item in result.observations]
         uncertainty = "No supported observable finding was returned." if not findings else None
         perception = CameraPerception(

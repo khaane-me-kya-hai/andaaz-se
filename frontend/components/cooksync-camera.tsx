@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Api } from "../lib/api";
 import type { ActionState, CameraAssessment, CookingSession } from "../lib/cooksync";
 import { createPortal } from "react-dom";
-import { currentCameraFeedback } from "../lib/cooksync";
+import { cameraCoach, currentCameraFeedback } from "../lib/cooksync";
 import { errorMessage } from "../lib/api";
 import { downsampleGrayscale, fitFrameDimensions, frameDifferenceFraction, shouldSendFrame } from "../lib/frame-sampling";
 import { Notice } from "./ui";
@@ -196,10 +196,61 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference, focus:
   }, [automatic, active, paused, allowed, session.version, focusKey]);
 
   const { perception, assessments: eventAssessments, stale, primary: assessment } = currentCameraFeedback(session, focus);
+  const [voice, setVoice] = useState(false);
+  const [speechError, setSpeechError] = useState("");
+  const speaking = useRef<SpeechSynthesisUtterance | null>(null);
+  const lastCheck = useRef(perception?.request_id);
+  const lastStep = useRef(focus?.id);
+  const coach = focus ? cameraCoach(focus.text, perception?.findings[0], assessment?.status) : null;
+  const canSpeak = active && consent && !paused && session.status === "cooking";
+  function silence() {
+    if (speaking.current) {
+      speaking.current = null;
+      window.speechSynthesis.cancel();
+    }
+  }
+  function say(text: string, lang: string) {
+    silence();
+    setSpeechError("");
+    try {
+      const line = new SpeechSynthesisUtterance(text);
+      line.lang = lang;
+      const voices = window.speechSynthesis.getVoices();
+      const voice = voices.find(v => v.lang === lang) ?? voices.find(v => v.lang.startsWith(lang.slice(0, 2)));
+      if (voice) line.voice = voice;
+      speaking.current = line;
+      line.onend = () => { if (speaking.current === line) speaking.current = null; };
+      line.onerror = () => {
+        if (speaking.current !== line) return;
+        speaking.current = null;
+        setSpeechError("Voice unavailable. Read the guidance below or enable a matching browser voice.");
+      };
+      window.speechSynthesis.speak(line);
+    } catch {
+      speaking.current = null;
+      setSpeechError("Speech is unavailable in this browser. Text guidance is still available.");
+    }
+  }
+  useEffect(() => () => silence(), [session.id, focusKey, canSpeak, session.status]);
+  useEffect(() => {
+    if (lastStep.current !== focus?.id && voice && coach && session.status === "cooking") say(coach.current, coach.lang);
+    lastStep.current = focus?.id;
+  }, [focus?.id, voice, session.status]);
+  useEffect(() => {
+    if (lastCheck.current === perception?.request_id) return;
+    lastCheck.current = perception?.request_id;
+    if (voice && canSpeak && !stale && coach && perception &&
+        session.events[session.events.length - 1]?.id === perception.request_id) say(coach.message, coach.lang);
+  }, [perception?.request_id, stale, voice, canSpeak, focusKey, session.version]);
   const expected = assessment?.expected_state ?? (focus?.checkpoints.map(cp => cp.text).join(" · ") || focus?.text);
   const reference = assessment?.original_evidence.find(ref => ref.start_seconds != null)?.start_seconds ?? focus?.reference?.start_seconds;
   const feedback = <>    {perception && !stale && <article className={"stack camera-feedback feedback-" + (assessment?.status ?? "uncertain")} aria-label="Camera feedback">
       <div className="feedback-heading"><p className="eyebrow">Camera feedback · advisory</p><strong>{assessment ? labels[assessment.status] : perception.findings.length && !focus?.checkpoints.length ? labels.not_observable : labels.uncertain}</strong></div>
+      {coach && <div className="inset stack" lang={coach.lang}>
+        <strong>{coach.lang === "hi-IN" ? "कुकसिंक का सुझाव" : "CookSync tip"}</strong>
+        <p>{coach.message}</p>
+        <button type="button" onClick={() => say(coach.message, coach.lang)}>Read tip aloud</button>
+      </div>}
       <div className="feedback-observation"><strong>What I can see</strong>
         {perception.findings.length ? <p>{assessment?.observed_state ?? perception.findings[0].description}</p> : <p>Not enough cooking detail is visible. Show the pan and ingredients in good light.</p>}
       </div>
@@ -231,6 +282,18 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference, focus:
     {!active && <div className="camera-placeholder" aria-label="Local camera preview is off"><svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true"><path d="M4 6h4l2-2h4l2 2h4v14H4z"/><circle cx="12" cy="12" r="4"/></svg><strong>A little window into your kitchen</strong><span>Preview stays on this device until you give consent and check progress.</span></div>}
 
     <canvas ref={canvas} hidden />
+    {coach && !closed && <div className="stack">
+      <label className="check"><input type="checkbox" checked={voice} onChange={event => {
+        setVoice(event.target.checked);
+        if (event.target.checked) say(coach.current, coach.lang);
+        else silence();
+      }} /> Speak the current step and new camera tips</label>
+      <div className="button-row">
+        <button type="button" onClick={() => say(coach.current, coach.lang)}>Read step aloud</button>
+        <button type="button" onClick={silence}>Stop voice</button>
+      </div>
+      {speechError && <Notice>{speechError}</Notice>}
+    </div>}
     <label className="check"><input type="checkbox" checked={consent} onChange={event => {
       clearManualCheck(); live.current.allowed = false; generation.current++; setConsent(event.target.checked);
     }} /> I consent to selected camera images being sent to {session.camera_provider} for this cooking session.</label>

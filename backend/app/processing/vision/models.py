@@ -25,6 +25,9 @@ class CameraComparison(ContractModel):
     reason: str = Field(min_length=1, max_length=240)
 
 
+CameraHint = Literal["grate", "slice", "chop", "peel", "other_step", "unrelated", "unclear", "show_step"]
+
+
 class VisionObservation(ContractModel):
     """A model observation tied only to frame IDs supplied in this request."""
 
@@ -34,6 +37,7 @@ class VisionObservation(ContractModel):
     confidence: Confidence
     supporting_frame_ids: list[ContractId] = Field(min_length=1, max_length=5)
     uncertainty: str | None = Field(default=None, min_length=1, max_length=240)
+    camera_hint: CameraHint | None = None
     camera_comparison: CameraComparison | None = None
     gesture: GestureKind | None = None
     candidate_checkpoint_ids: list[ContractId] = Field(default_factory=list, max_length=20)

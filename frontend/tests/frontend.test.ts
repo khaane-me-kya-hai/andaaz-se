@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { ApiError, createApi } from "../lib/api";
 import { readExpertAnswer } from "../lib/answers";
 import type { SuggestionState, Clarification, Draft, JobDetail, Recipe } from "../lib/contracts";
-import { currentCameraFeedback, primaryCameraAssessment, selectCookingAction, type ActionState, type CameraAssessment, type CookingSession, eventDescription } from "../lib/cooksync";
+import { cameraCoach, currentCameraFeedback, primaryCameraAssessment, selectCookingAction, type ActionState, type CameraAssessment, type CookingSession, eventDescription } from "../lib/cooksync";
 import { fitFrameDimensions, downsampleGrayscale, frameDifferenceFraction, shouldSendFrame } from "../lib/frame-sampling";
 import { formatMeasurement, readCalibration } from "../lib/translation";
 import { boundedPlayback, actionPlayback, needsPlaybackRefresh, restorePlayback, seekVideo } from "../lib/video";
@@ -399,4 +399,16 @@ test("CookSync opens the POST result once, isolated by login, and restores fresh
   assert.deepEqual(calls, ["POST", "GET", "GET"]);
   await api.startCooking(command);
   assert.equal((await api.openCooking("other-id", signal)).version, 2);
+});
+
+test("Camera coaching separates optional prep from recorded instructions", () => {
+  const step = "घी डालें";
+  const tip = cameraCoach(step, { description: "साबुत गाजर दिख रही है।", camera_hint: "grate" });
+  assert.equal(tip.lang, "hi-IN");
+  assert.match(tip.message, /कद्दूकस/);
+  assert.ok(tip.message.endsWith(step));
+  assert.doesNotMatch(tip.current, /कद्दूकस/);
+  assert.match(cameraCoach("Mix flour", {description: "A phone", camera_hint: "unrelated"}).message, /Show the pan/);
+  assert.match(cameraCoach("Mix flour", undefined).message, /good light/);
+  assert.match(cameraCoach("Mix flour", {description: "Liquid"}, "possible_deviation").message, /different step/);
 });

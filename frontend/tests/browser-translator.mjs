@@ -199,6 +199,17 @@ try {
   assert.equal(await guidance.getByRole("button", { name: "Check Progress", exact: true }).isDisabled(), true);
   await family.getByRole("button", { name: "Resume observation" }).click();
   await family.getByLabel("Original cooking video").evaluate(video => { video.pause(); video.currentTime = 0.8; window.__referenceBeforeCamera = video; });
+  await family.evaluate(() => {
+    window.__tips = [];
+    Object.defineProperty(window, "speechSynthesis", { configurable: true, value: {
+      cancel() {}, getVoices() { return []; }, speak(line) { window.__tips.push(line.text); }
+    } });
+    Object.defineProperty(window, "SpeechSynthesisUtterance", { configurable: true, value: class {
+      constructor(text) { this.text = text; }
+    } });
+  });
+  await guidance.getByLabel(/Speak the current step/).check();
+  await family.waitForFunction(() => window.__tips.length === 1);
   const manualCheck = guidance.getByRole("button", { name: "Check Progress", exact: true });
   await manualCheck.click();
   await guidance.getByRole("status").filter({ hasText: /Capturing in/ }).waitFor();
@@ -220,6 +231,10 @@ try {
   await feedback.getByText("Pale onion pieces are visible in the pan.", { exact: true }).first().waitFor();
   await guidance.getByText(/2 camera checks remaining/).waitFor();
   assert.equal(checks, 2, "Exactly two explicit checks including failed inference");
+  await family.waitForFunction(() => window.__tips.length === 2);
+  await feedback.getByRole("button", { name: "Read tip aloud" }).click();
+  assert.equal(await family.evaluate(() => window.__tips.length), 3);
+  await guidance.getByLabel(/Speak the current step/).uncheck();
   assert.equal(await family.getByLabel("Original cooking video").evaluate(video => video === window.__referenceBeforeCamera && Math.abs(video.currentTime - 0.8) < 0.1 && !video.muted), true,
     "Camera observations must preserve the original player, position and voice");
   assert.equal(await guidance.getByLabel(/Optional automatic checks/).isChecked(), false);

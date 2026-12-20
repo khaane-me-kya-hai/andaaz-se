@@ -8,7 +8,7 @@ from pydantic import AwareDatetime, Field
 from app.agents.contracts import ClaimId
 from app.processing.graph.contracts import ActionPrerequisites, StateTransition
 from app.processing.translation import Translation
-from app.processing.vision.models import CameraComparison
+from app.processing.vision.models import CameraComparison, CameraHint
 from app.schemas import Confidence, ContractId, ContractModel, EvidenceReference, MediaSeconds
 from app.schemas.calibration import CalibrationBasis
 
@@ -80,6 +80,7 @@ class ManualCorrection(ContractModel):
 
 
 class CameraFinding(ContractModel):
+    camera_hint: CameraHint | None = None
     camera_comparison: CameraComparison | None = None
     kind: Literal["ingredient", "utensil", "action", "gesture", "ingredient_state", "colour_texture",
                   "consistency", "cooking_condition", "other"]

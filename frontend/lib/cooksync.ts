@@ -16,10 +16,12 @@ export type SessionObservation =
   | { source: "manual_correction"; value: { kind: "correct"; event_id: string; reason: string } }
   | { source: "camera"; value: CameraPerception; request_fingerprint?: string; uncertainty?: string };
 
+export type CameraHint = "grate" | "slice" | "chop" | "peel" | "other_step" | "unrelated" | "unclear" | "show_step";
+
 export interface CameraPerception {
   focus_action_id?: string | null; focus_run_id?: string | null;
   request_id: string; session_id: string; recipe_revision_id: string; frame_id: string; frame_sha256: string;
-  findings: { kind: string; description: string; confidence: number; certainty: "visible" | "uncertain";
+  findings: { camera_hint?: CameraHint | null; kind: string; description: string; confidence: number; certainty: "visible" | "uncertain";
     frame_id: string; candidate_checkpoint_ids: string[]; uncertainty: string | null;
     camera_comparison?: { checkpoint_id: string; status: CameraAssessment["status"]; confidence: number; reason: string } | null }[];
   provider: string; model_id: string; processed_at: string; request_count: number; input_tokens: number | null;
@@ -169,4 +171,28 @@ export function currentCameraFeedback(session: CookingSession, focus?: ActionSta
     (perception?.focus_action_id != null && (perception.focus_action_id !== focus?.id || perception.focus_run_id !== focus?.run_id)) ||
     (perception?.focus_action_id == null && assessments.some(item => item.action_id) && !assessments.some(item => item.action_id === focus?.id)));
   return { perception, assessments, stale, primary: stale ? undefined : primaryCameraAssessment(assessments, focus) };
+}
+
+export function cameraCoach(step: string, finding?: Pick<CameraPerception["findings"][number], "description" | "camera_hint">,
+                            status?: CameraAssessment["status"]) {
+  const hindi = /[\u0900-\u097f]/.test(step);
+  const hint = finding?.camera_hint;
+  const tips: Record<CameraHint, [string, string]> = {
+    grate: ["Prep tip: if it’s still whole, you could grate it first.", "तैयारी का सुझाव। अगर यह अभी साबुत है, तो पहले इसे कद्दूकस कर सकते हैं।"],
+    slice: ["Prep tip: if it’s still whole, you could slice it first.", "तैयारी का सुझाव। अगर यह साबुत है, तो पहले इसे पतले टुकड़ों में काट सकते हैं।"],
+    chop: ["Prep tip: if it’s still whole, you could chop it first.", "तैयारी का सुझाव। अगर यह साबुत है, तो पहले इसे छोटे टुकड़ों में काट सकते हैं।"],
+    peel: ["Prep tip: if the skin is still on, you could peel it first.", "तैयारी का सुझाव। अगर छिलका है, तो पहले इसे छील सकते हैं।"],
+    other_step: ["This may be a different step. Compare it with the original clip.", "यह कोई दूसरा चरण लग रहा है। मूल वीडियो से मिलाकर देखिए।"],
+    unrelated: ["I can’t see the current step. Show the pan or the ingredients.", "अभी का चरण दिखाई नहीं दे रहा। बर्तन या सामग्री दिखाइए।"],
+    unclear: ["I can’t tell yet. Show the ingredients in good light.", "साफ़ नहीं दिख रहा। थोड़ी रोशनी में सामग्री दिखाइए।"],
+    show_step: ["Compare the appearance with the original before confirming.", "पुष्टि करने से पहले मूल वीडियो से मिलाकर देखिए।"],
+  };
+  const advice = !finding || hint === "unclear" ? "unclear" : hint === "unrelated" ? hint :
+    hint && ["grate", "slice", "chop", "peel"].includes(hint) ? hint :
+    status === "possible_deviation" ? "other_step" : status === "irrelevant_observation" ? "unrelated" :
+    hint ?? (status === "uncertain" ? "unclear" : "show_step");
+  const observed = advice === "unclear" ? "" : finding?.description.trim().slice(0, 160);
+  const current = (hindi ? "अभी रेसिपी में। " : "Current recipe step. ") + step;
+  return { lang: hindi ? "hi-IN" : "en-IN", current,
+    message: [observed, tips[advice][hindi ? 1 : 0], current].filter(Boolean).join(" ") };
 }
