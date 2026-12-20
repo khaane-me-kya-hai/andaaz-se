@@ -1,5 +1,9 @@
 # Development log
 
+## Carrot halwa quantity suggestion
+
+The reader uses a highlighted, source-linked mawa ratio outside the verified recipe. A mobile fixture checks the missing quantity, repeated step, original wording and Hinglish question. Local checks passed 583 backend and 15 frontend tests, both browser journeys, Python compilation, TypeScript, production build and the isolated main trial. No live inference or AWS services were used.
+
 ## Cookbook and Studio review
 
 The reader uses the authenticated instructions route for a compact published snapshot, defers recording sources, and offers original wording and literal ingredient hints. Studio owns draft and processing history. CookSync retains manual confirmations and adds local timers. No migrations, extra provider calls or changes to publication and storage permissions were introduced.
