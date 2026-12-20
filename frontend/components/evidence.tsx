@@ -53,12 +53,16 @@ export function OriginalVideo({ recipeId, revision, seek }: {
   const handledSeek = useRef<SeekRequest | null>(null);
   const clip = useRef<{ start: number; end: number } | null>(null);
   const [media, setMedia] = useState<{ url: string; expiresAt: number; version: number }>();
+  const [local, setLocal] = useState<string>();
+  useEffect(() => () => { if (local) URL.revokeObjectURL(local); }, [local]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   const refresh = useCallback(async () => {
     const signal = lifetime.current?.signal;
     if (!signal || signal.aborted || refreshing.current) return;
+    setLocal(undefined);
+    setMedia(previous => previous?.url.startsWith("blob:") ? undefined : previous);
     refreshing.current = true;
     setError("");
     setBusy(true);
@@ -118,7 +122,8 @@ export function OriginalVideo({ recipeId, revision, seek }: {
   }
 
   return <section className="stack reference" aria-label="Original reference video">
-    <h2>Original recording</h2>
+    <h2>{local ? "Local video · unverified" : "Original recording"}</h2>
+    {local && <p className="muted">Playing your selected file on this device. Step links assume the same recording and edit.</p>}
     {media && <video key={media.version} ref={element} className="video" controls playsInline preload="metadata"
       aria-label="Original cooking video"
       src={media.url}
@@ -148,7 +153,7 @@ export function OriginalVideo({ recipeId, revision, seek }: {
       onError={() => {
         if (refreshing.current) return;
         pending.current ??= { ...lastPosition.current };
-        if (automaticRetry.current) {
+        if (local || automaticRetry.current) {
           setError("The original recording could not be played. Refresh its private link or try a browser that supports the video format.");
         } else {
           automaticRetry.current = true;
@@ -157,9 +162,24 @@ export function OriginalVideo({ recipeId, revision, seek }: {
       }}
     />}
     {busy && <Notice>{media ? "Refreshing the private video link…" : "Opening the original recording…"}</Notice>}
-    {error && <><Notice error>Video unavailable. You can still follow the written steps.</Notice><details><summary>Video help</summary><p>{error}</p></details><button onClick={() => {
+    {error && <>
+      <Notice error>Video unavailable. You can still follow the written steps.</Notice>
+      <details><summary>Video help</summary><p>{error}</p></details>
+      <label>Open a local copy of the recording
+        <input type="file" accept="video/*" onChange={event => {
+          const file = event.target.files?.[0];
+          if (!file) return;
+          const url = URL.createObjectURL(file);
+          setLocal(url);
+          setError("");
+          setMedia(previous => ({ url, version: (previous?.version ?? 0) + 1, expiresAt: Infinity }));
+        }} />
+      </label>
+      <small>For playback only. Nothing is uploaded or saved.</small>
+    </>}
+    {(error || local) && <button onClick={() => {
       automaticRetry.current = false;
       void refresh();
-    }}>Refresh video link</button></>}
+    }}>{local ? "Retry private recording" : "Refresh video link"}</button>}
   </section>;
 }

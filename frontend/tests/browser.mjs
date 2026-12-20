@@ -180,10 +180,20 @@ try {
 
   const phone = await context.newPage();
   await phone.setViewportSize({ width: 390, height: 844 });
+  await phone.route("**/api/media/download-url", route => route.fulfill({
+    status: 503, json: { detail: "Private storage is unavailable." },
+  }));
   await phone.goto(recipeUrl);
   await signIn(phone, owner);
   await phone.getByRole("heading", { name: "Cooking instructions" }).waitFor();
   assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await phone.getByLabel("Open a local copy of the recording").setInputFiles(videoFile);
+  await phone.getByText("Local video · unverified").waitFor();
+  await phone.waitForFunction(() => document.querySelector("video")?.readyState >= 1);
+  assert.ok((await phone.locator("video").getAttribute("src")).startsWith("blob:"));
+  await phone.getByRole("button", {name: /Watch step/}).first().click();
+  await phone.waitForFunction(() => document.querySelector("video").currentTime > 0);
+  await phone.evaluate(() => window.scrollTo(0,0));
   await screenshot("recipe-overview-mobile", phone);
   await phone.close();
 
