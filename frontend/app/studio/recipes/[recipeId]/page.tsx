@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ClarificationCard } from "../../../../components/clarification";
+import { needsObject, stepText } from "../../../../lib/workflow";
 import { EvidenceList, OriginalVideo, type SeekRequest } from "../../../../components/evidence";
 import { useApi } from "../../../../components/session";
 import { SourceUtensilFields } from "../../../../components/translator";
@@ -76,8 +77,8 @@ function DraftView({ recipeId }: { recipeId: string }) {
   const overview = "/recipes/" + encodeURIComponent(recipeId);
 
   return <div className="page-stack">
-    <PageHeading eyebrow="Recipe Studio · Draft" title="Review the extraction">
-      <p>Check the original recording, then have a family expert resolve the claims TacitVerify flagged.</p>
+    <PageHeading eyebrow="Recipe Studio · Draft" title="Review the recipe">
+      <p>Compare the steps with the recording and ask the cook about missing details.</p>
     </PageHeading>
     {error && <Notice error>{error}</Notice>}
     {message && <Notice>{message}</Notice>}
@@ -89,6 +90,8 @@ function DraftView({ recipeId }: { recipeId: string }) {
       const current = cases.filter((item) => item.revision_id === draft.id && ["pending", "answered", "approved"].includes(item.status));
       const historical = cases.filter((item) => !current.includes(item));
       const applicable = current.filter((item) => item.status === "approved" && item.submission?.answer.kind !== "unknown");
+      const steps = draft.extraction.claims.filter(item => item.kind === "action")
+        .sort((a,b) => (a.start_seconds ?? Infinity) - (b.start_seconds ?? Infinity));
       const eligible = canRequestPublication(recipe, draft, cases);
       const checked = approval?.revision_id === draft.id && eligible ? approval : undefined;
       const selectedSources = sources?.revision === draft.id ? sources.values : {};
@@ -98,9 +101,21 @@ function DraftView({ recipeId }: { recipeId: string }) {
       return <div className="editor-grid">
         <div className="stack">
           <section className="panel stack">
-            <p className="eyebrow">TacitVerify</p>
+            <p className="eyebrow">Recipe checks</p>
             <h2>{draft.parent_id ? "Revalidation" : "Validation"} · {label(draft.validation.status)}</h2>
-            <p className="muted">Revision <code title={draft.id}>{draft.id.split(":").at(-1)?.slice(0, 12)}</code></p>
+            {!!steps.length && <details open>
+              <summary>Preview {steps.length} cooking steps</summary>
+              <ol className="draft-steps">{steps.map(item => <li key={item.id}>
+                {stepText(item.source_text)}
+                {needsObject(item.source_text) && <Notice>Check what should be added here.</Notice>}
+              </li>)}</ol>
+            </details>}
+            {!!draft.step_ingredients?.length && <div className="inset">
+              <h3>Check the ingredient list</h3>
+              <p>These appear in the steps but have no separate ingredient entry.</p>
+              <ul>{draft.step_ingredients.map(item => <li key={item.name}>{item.name} · {item.wording ?? "Ask the cook how much"}</li>)}</ul>
+            </div>}
+            <details><summary>Revision details</summary><code>{draft.id}</code></details>
             {draft.validation.processing_failures.map((failure, index) =>
               <Notice key={failure.error_type + index} error>{failure.message}</Notice>)}
             {draft.validation.issues.length ? <ul className="text-list">{draft.validation.issues.map((issue) =>
@@ -145,9 +160,11 @@ function DraftView({ recipeId }: { recipeId: string }) {
             <p>Publishing adds this revision to the private family cookbook.</p>
             {recipe.published?.revision_id === draft.id ? <Link href={overview}>Open the published recipe</Link> :
               !recipe.can_manage ? <p className="muted">Only the recipe owner can approve and publish this revision.</p> :
+              !eligible && !current.length && draft.validation.status === "failed" ?
+                <Notice>This revision is blocked. <Link href={"/studio/jobs/" + encodeURIComponent(recipeId)}>Check processing and retry options</Link></Notice> :
               !eligible ? <Notice>This revision is blocked. Complete expert review, apply any approved corrections, and resolve validation findings.</Notice> :
               <>
-                <p>Validation is ready for publication review. The server checks the exact revision when you approve and publish.</p>
+                <p>Check the ingredients and steps, then give the dish its full name before approving.</p>
                 <form className="form-stack" onSubmit={(event) => {
                   event.preventDefault();
                   const name = title.trim() || recipe.published?.title;
@@ -162,7 +179,7 @@ function DraftView({ recipeId }: { recipeId: string }) {
                   }, false);
                 }}><fieldset disabled={busy}>
                   <label>Recipe title<input value={title}
-                    placeholder={recipe.published?.title} onChange={(event) => { setTitle(event.target.value); setApproval(undefined); }}
+                    placeholder={recipe.published?.title ?? "Name of the finished dish"} onChange={(event) => { setTitle(event.target.value); setApproval(undefined); }}
                     maxLength={600} required={!recipe.published?.title} /></label>
                   {!!sourceClaims.length && <SourceUtensilFields claims={sourceClaims} values={selectedSources}
                     onChange={(values) => { setSources({ revision: draft.id, values }); setApproval(undefined); }} />}

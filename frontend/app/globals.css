@@ -309,3 +309,7 @@ input[type=file]::file-selector-button {
 .dropzone:hover, .dropzone:focus-within { border-color: var(--clay); }
 .dropzone input[type=file] { border: 0; background: transparent; }
 progress { accent-color: var(--clay); width: 100%; }
+
+.draft-steps { list-style: decimal; padding-inline-start: 1.6rem; }
+.draft-steps li { padding-block: .35rem; }
+.draft-steps li::marker { color: var(--clay); font-weight: 650; }
