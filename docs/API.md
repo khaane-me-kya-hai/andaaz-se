@@ -29,6 +29,7 @@ Use the existing AWS settings from [PERSISTENCE.md](PERSISTENCE.md). For a brows
 | `POST /recipes/{recipe_id}/revisions/{revision_id}/corrections` | Apply approved cases and return a new draft revision with revalidation. |
 | `GET /recipes/{recipe_id}/published` | Current private published recipe summary. Its revision is independent of later draft edits. |
 | `GET /recipes/{recipe_id}/instructions` | Published actions with their source claims, prerequisites, checkpoints, parallel actions and transitions. Use `?include_reader=true` for the publication summary, claim nodes, quantity links and unresolved candidates from the same revision. The existing graph and evidence endpoints retain full detail. |
+| `POST /recipes/{recipe_id}/quantity-suggestions` | Owner-only request for one batch of missing quantities on the current published revision. See below. |
 | `GET /recipes/{recipe_id}/graph` | CookGraph for the published revision by default. An explicit `?revision_id=...` can select an authorized draft revision. |
 | `GET /recipes/{recipe_id}/evidence` | Timestamped references and media availability for the published revision or an explicit authorized revision. |
 | `POST /media/download-url` | Short-lived private S3 GET for a registered original or authorized recipe evidence. |
@@ -125,3 +126,11 @@ Quantity scaling reuses the Translator output and existing confirmed source and 
 ### Reviewing ingredients from steps
 
 Draft and instruction responses include `step_ingredients`. Each entry has a recognized ingredient name, an `action_id` and optional literal measurement `wording`. These are review hints derived from stated or observed actions where a standalone ingredient was missing. The vocabulary is limited. A missing entry does not establish that the list is complete. The reader never scales these hints, adds them to CookGraph or changes publication approval. No additional inference is requested.
+
+### AI quantity suggestions
+
+Read `reader.suggestions` from `GET /recipes/{recipe_id}/instructions?include_reader=true`. Opening a recipe never invokes a model. A null state indicates no eligible missing amounts or no permission to generate. The owner can use **Suggest missing amounts** when the status is `available` or `failed`. The client submits the published `revision_id`, the displayed `provider` and `model_id`, and `consent: true`. Gemini requires explicit permission to send the text to Google. The server checks ownership and revision, derives targets from CookGraph and recognized action mentions, and sends only recipe text and indexed targets. The client cannot supply a prompt or change the selected provider.
+
+The existing Strands adapter gets a single bounded turn for the whole batch. A successful `ready` state contains `batch.servings` and `batch.estimates` with a positive numeric `amount`, a permitted `unit` and an `index` into `missing`. A model can omit uncertain items. The server rejects duplicate and unrequested indices. The UI displays estimates separately from verified evidence. A failed call requires an explicit retry. There is no provider fallback.
+
+The existing owner partition stores a separate `QUANTITY_TIPS#1#<recipe hash>#<revision hash>` row. Conditional writes reserve the batch before inference. A concurrent request sees `pending` and can reload to check progress. Interrupted reservations expire after 15 minutes. Ready batches, including empty results, persist across restarts and are reused by authorized readers. A new revision starts fresh. Inference can incur provider charges once per uncached attempt, plus ordinary DynamoDB reads and conditional writes. No new infrastructure or changes to existing records are required.

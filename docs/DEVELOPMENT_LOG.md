@@ -1,5 +1,11 @@
 # Development log
 
+## Dynamic quantity estimates
+
+Replaced the carrot halwa reference rule with one opt-in Strands request per missing-amount batch. The existing model provider, private recipe access checks, graph queries and owner-scoped DynamoDB table handle generation and caching. Eligible ingredients come from graph claims and recognized step mentions. The UI keeps estimates separate from original measurements. See [API details](API.md#ai-quantity-suggestions).
+
+The isolated main trial passed 585 backend tests including FFmpeg and API checks, Python compilation, 16 frontend tests, TypeScript, production build and both browser journeys. Tests cover concurrent requests, provider failure and explicit retry, authorization, serving count, mobile highlights, multiple missing ingredients and cache reuse. Providers and AWS were mocked. Hosted CI and live model quality remain unverified.
+
 ## Carrot halwa quantity suggestion
 
 The reader uses a highlighted, source-linked mawa ratio outside the verified recipe. A mobile fixture checks the missing quantity, repeated step, original wording and Hinglish question. Local checks passed 583 backend and 15 frontend tests, both browser journeys, Python compilation, TypeScript, production build and the isolated main trial. No live inference or AWS services were used.
