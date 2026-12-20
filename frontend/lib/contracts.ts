@@ -127,6 +127,7 @@ export interface Playback { url: string; expires_in_seconds: number }
 export interface UploadIntent { source_video_id: string; url: string; fields: Record<string, string> }
 export interface EvidenceItem { reference: Evidence; has_media: boolean }
 export interface Instructions {
+  reader?: (Graph & { recipe: Published }) | null;
   step_ingredients?: StepIngredient[];
   revision_id: string;
   actions: {

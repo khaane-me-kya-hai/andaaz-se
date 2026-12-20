@@ -10,7 +10,6 @@ import { useApi } from "../../../components/session";
 import { RecipeMeasurements } from "../../../components/translator";
 import { Empty, Notice, PageHeading, dateLabel, label } from "../../../components/ui";
 import { ApiError, errorMessage } from "../../../lib/api";
-import type { Claim } from "../../../lib/contracts";
 import { displayTitle, needsObject, stepText } from "../../../lib/workflow";
 import { useLoad } from "../../../lib/use-load";
 
@@ -25,15 +24,21 @@ export default function RecipeOverview() {
   const reference = useRef<HTMLDivElement>(null);
   const load = useCallback(async (signal: AbortSignal) => {
     for (let attempt = 0; attempt < 2; attempt++) {
+      const instructions = await api.instructions(recipeId, signal);
+      if (instructions.reader) return { instructions, recipe: instructions.reader.recipe, graph: instructions.reader };
+      // Older API versions omit the compact reader projection.
       const recipe = await api.published(recipeId, signal);
-      const [instructions, graph] = await Promise.all([
-        api.instructions(recipeId, signal), api.graph(recipeId, recipe.revision_id, signal),
-      ]);
+      const graph = await api.graph(recipeId, recipe.revision_id, signal);
       if (instructions.revision_id === recipe.revision_id) return { recipe, instructions, graph };
     }
     throw new ApiError(409, "The published recipe changed while loading. Refresh to open the current revision.");
   }, [api, recipeId]);
   const { data, error, loading, reload } = useLoad(load);
+
+  const revision = data?.recipe.revision_id;
+  const sourcesQuery = useLoad(useCallback((signal: AbortSignal) =>
+    sources && revision ? api.evidence(recipeId, revision, signal) : Promise.resolve([]),
+  [api, recipeId, revision, sources]));
 
   function selectEvidence(seconds: number) {
     setSeek({ seconds });
@@ -64,7 +69,7 @@ export default function RecipeOverview() {
   return <div className="page-stack recipe-reader">
     <Link href="/">← Family cookbook</Link>
     <PageHeading eyebrow="Published · Private family recipe" title={displayTitle(recipe.title)}>
-      <p>{instructions.actions.length} steps · Added {dateLabel(recipe.published_at)}</p>
+      <p>{instructions.actions.length} {instructions.actions.length === 1 ? "step" : "steps"} · Added {dateLabel(recipe.published_at)}</p>
     </PageHeading>
     <nav className="reader-nav" aria-label="Recipe shortcuts">
       <Link className="primary" href={"/cooksync/start/" + encodeURIComponent(recipeId)}>Start cooking</Link>
@@ -126,13 +131,15 @@ export default function RecipeOverview() {
       </div>
       <div className="stack editor-aside">
         <div ref={reference} id="recording">
-        <OriginalVideo key={recipe.recipe_id + recipe.revision_id} recipeId={recipeId} revision={recipe.revision_id} seek={seek} />
+          <OriginalVideo key={recipe.recipe_id + recipe.revision_id} recipeId={recipeId} revision={recipe.revision_id} seek={seek} />
         </div>
         <div id="ask"><RecipeQuestion recipeId={recipeId} revisionId={recipe.revision_id} onSeek={selectEvidence} /></div>
         <RecipeRelay key={recipe.revision_id} recipeId={recipeId} revision={recipe.revision_id} />
         <details className="panel compact" onToggle={event => setSources(event.currentTarget.open)}>
           <summary>Recording sources</summary>
-          {sources && <EvidenceList evidence={graph.nodes.flatMap(node => node.type === "evidence" ? [node.reference] : [])} onSeek={selectEvidence} />}
+          {sources && sourcesQuery.loading && <Notice>Loading sources…</Notice>}
+          {sources && sourcesQuery.error !== undefined && <button onClick={sourcesQuery.reload}>Retry loading sources</button>}
+          {sources && sourcesQuery.data && <EvidenceList evidence={sourcesQuery.data.map(item => item.reference)} onSeek={selectEvidence} />}
         </details>
       </div>
     </div>

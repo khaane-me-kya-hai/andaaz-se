@@ -11,7 +11,8 @@ from app.agents.grounding import parse_quantity_expression
 from app.processing.alignment.vocabulary import food_mentions
 from app.processing.clarification import DraftRevision, ExpertAnswer
 from app.processing.clarification.contracts import Wording
-from app.processing.graph.contracts import ActionPrerequisites, StateTransition
+from app.processing.graph.contracts import ActionPrerequisites, ClaimNode, ProceduralEdge, StateTransition
+from app.processing.evidence import ClarificationCandidate
 from app.processing.orchestration import ProcessingFailure
 from app.schemas import ContractId, ContractModel, EvidenceReference, ProcessingJobStatus, ProcessingStage
 from app.schemas.calibration import SourceSelection
@@ -222,7 +223,15 @@ class CookingAction(ContractModel):
     transitions: list[StateTransition]
 
 
+class RecipeReader(ContractModel):
+    recipe: PublishedSummary
+    nodes: list[ClaimNode]
+    edges: list[ProceduralEdge]
+    unresolved_candidates: list[ClarificationCandidate]
+
+
 class CookingInstructions(ContractModel):
+    reader: RecipeReader | None = None
     revision_id: ContractId
     entry_action_ids: list[ContractId]
     actions: list[CookingAction]

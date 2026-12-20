@@ -409,6 +409,11 @@ def test_complete_upload_clarification_and_private_publication(api, video_bytes)
     assert api.request("GET", recipe + "/published", actor="outsider").status_code == 404
     assert api.request("GET", recipe + "/graph").json()["id"] == corrected["graph"]["id"]
     assert api.request("GET", recipe + "/instructions").json()["actions"][0]["claim"]["id"] == "stir"
+    overview = api.request("GET", recipe + "/instructions?include_reader=true").json()
+    assert overview["reader"]["recipe"] == published
+    assert all(node["type"] == "claim" for node in overview["reader"]["nodes"])
+    assert "s3://" not in str(overview)
+    assert api.request("GET", recipe + "/instructions?include_reader=true", actor="outsider").status_code == 404
     evidence = api.request("GET", recipe + "/evidence").json()
     ref = next(item["reference"] for item in evidence if item["has_media"] and item["reference"]["source_kind"] == "visual")
     assert ref["uri"] is None and ref["start_seconds"] > 0

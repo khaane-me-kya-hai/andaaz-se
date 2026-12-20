@@ -112,7 +112,7 @@ export function createApi(token: string, onUnauthorized: () => void = () => {}, 
         } }[]; related_claim_ids: string[]; uncertainties: string[]; session_event_ids: string[] }>(recipePath(id) + "/ask", signal, { body }),
     graph: (id: string, revision: string, signal?: AbortSignal) =>
       request<Graph>(recipePath(id) + "/graph" + revisionQuery(revision), signal),
-    instructions: (id: string, signal?: AbortSignal) => request<Instructions>(recipePath(id) + "/instructions", signal),
+    instructions: (id: string, signal?: AbortSignal) => request<Instructions>(recipePath(id) + "/instructions?include_reader=true", signal),
     evidence: (id: string, revision: string, signal?: AbortSignal) =>
       request<EvidenceItem[]>(recipePath(id) + "/evidence" + revisionQuery(revision), signal),
     utensils: (signal?: AbortSignal) => request<Calibration[]>("/utensils", signal),

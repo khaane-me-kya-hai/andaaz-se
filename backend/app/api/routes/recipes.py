@@ -7,7 +7,7 @@ from app.api.relay import router as relay_router
 from app.api.contracts import (
     AnswerRequest, ApiId, ApplyRequest, ApprovalReceipt, ApprovePublicationRequest, CookingAction,
     CookingInstructions, DraftRevisionResponse, EvidenceItem, PublishedSummary, PublishRequest,
-    RecipeSummary, ReviewRequest, draft_response, private_response, step_ingredients,
+    RecipeReader, RecipeSummary, ReviewRequest, draft_response, private_response, step_ingredients,
 )
 from app.api.errors import PRIVATE_ERRORS, PrivateRoute
 from app.api.recipes import RecipeAccess, recipe_access
@@ -127,13 +127,21 @@ def get_evidence(recipe_id: ApiId, actor: Authenticated, pipeline: Pipeline, rev
 
 
 @router.get("/{recipe_id}/instructions", response_model=CookingInstructions)
-def get_instructions(recipe_id: ApiId, actor: Authenticated, pipeline: Pipeline):
-    revision_id, document = _graph(recipe_access(pipeline, actor, recipe_id), None)
+def get_instructions(recipe_id: ApiId, actor: Authenticated, pipeline: Pipeline, include_reader: bool = False):
+    access = recipe_access(pipeline, actor, recipe_id)
+    publication = access.published()
+    revision_id, document = _graph(access, publication.revision_id)
     graph = ProceduralCookGraph(document)
-    claims = [node.claim for node in document.nodes if isinstance(node, ClaimNode) and node.claim.kind == "action"]
+    nodes = [node for node in document.nodes if isinstance(node, ClaimNode)]
+    claims = [node.claim for node in nodes if node.claim.kind == "action"]
     claims.sort(key=lambda claim: (claim.start_seconds is None, claim.start_seconds or 0, claim.id))
     return private_response(CookingInstructions(
-        step_ingredients=step_ingredients([node.claim for node in document.nodes if isinstance(node, ClaimNode)]),
+        reader=RecipeReader(
+            recipe=PublishedSummary.from_record(publication), nodes=nodes,
+            edges=[edge for edge in document.edges if edge.relation == "has_quantity"],
+            unresolved_candidates=document.unresolved_candidates,
+        ) if include_reader else None,
+        step_ingredients=step_ingredients([node.claim for node in nodes]),
         revision_id=revision_id, entry_action_ids=[claim.id for claim in graph.entry_actions()],
         actions=[
             CookingAction(
