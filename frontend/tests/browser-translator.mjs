@@ -36,6 +36,7 @@ try {
     await page.getByRole("link", { name: "My utensils" }).click();
     await page.getByRole("heading", { level: 1, name: "My utensils" }).waitFor();
     await page.getByText("You have no saved utensils.").waitFor();
+    await page.getByRole("button", { name: "Add a utensil" }).click();
     await page.getByLabel("Utensil name").fill(name);
     await page.getByLabel("Aliases, separated by commas").fill(aliases);
     await page.getByLabel("Capacity", { exact: true }).fill(capacity);

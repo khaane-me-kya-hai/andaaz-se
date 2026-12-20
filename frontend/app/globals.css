@@ -313,3 +313,7 @@ progress { accent-color: var(--clay); width: 100%; }
 .draft-steps { list-style: decimal; padding-inline-start: 1.6rem; }
 .draft-steps li { padding-block: .35rem; }
 .draft-steps li::marker { color: var(--clay); font-weight: 650; }
+
+dialog { background: var(--paper); width: min(92vw, 34rem); max-height: 90dvh; margin: auto; border-radius: 1rem; }
+dialog::backdrop { background: #24171188; }
+.utensil-card svg { color: var(--clay); }
