@@ -403,7 +403,7 @@ def test_gemini_extraction_requires_consent_and_key_without_invocation(source):
         aws_config=Settings(ai_provider="gemini", gemini_api_key="test-key"), agent_factory=factory,
     ).extract(source)
     missing_key = ExtractionService(
-        aws_config=Settings(ai_provider="gemini"), agent_factory=factory,
+        aws_config=Settings(ai_provider="gemini", gemini_api_key=None), agent_factory=factory,
     ).extract(source, external_ai_consent=True)
 
     assert no_consent.status == "external_consent_required"
@@ -439,7 +439,7 @@ def test_strands_model_provider_is_explicit_and_keeps_bedrock_default():
     assert gemini.client_args["http_options"]["timeout"] == 60_000
     assert gemini.client_args["http_options"]["retry_options"] == {"attempts": 1}
     with pytest.raises(Exception, match="API key"):
-        create_strands_model(Settings(ai_provider="gemini"), 256)
+        create_strands_model(Settings(ai_provider="gemini", gemini_api_key=None), 256)
 
 
 def test_real_strands_gemini_structured_tool_finish(source, monkeypatch):
