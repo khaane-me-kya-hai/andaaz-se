@@ -127,6 +127,8 @@ export interface Playback { url: string; expires_in_seconds: number }
 export interface UploadIntent { source_video_id: string; url: string; fields: Record<string, string> }
 export interface EvidenceItem { reference: Evidence; has_media: boolean }
 export interface SuggestionState {
+  failure?: string | null;
+  gemini_retry_model?: string | null;
   status: "available" | "pending" | "ready" | "failed" | "unavailable";
   provider: string;
   model_id: string;

@@ -172,6 +172,10 @@ function QuantityRequest({ state, recipeId, revision, hindi, onResult, onRefresh
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [consent, setConsent] = useState(false);
+  const [useGemini, setUseGemini] = useState(false);
+  const alternate = state.status === "failed" && state.provider === "bedrock" && state.gemini_retry_model;
+  const model = useGemini && alternate ? alternate : state.model_id;
+  const external = state.provider === "gemini" || Boolean(useGemini && alternate);
   if (state.status === "ready") return state.batch?.estimates.length ? null :
     <Notice>No reliable starting amounts were suggested. Please check with the cook.</Notice>;
   if (state.status === "pending" || state.status === "unavailable") return <div className="inset stack">
@@ -179,29 +183,40 @@ function QuantityRequest({ state, recipeId, revision, hindi, onResult, onRefresh
     <button onClick={onRefresh}>Check again</button>
   </div>;
   async function request() {
-    if (busy) return;
+    if (busy || (external && !consent)) return;
     setBusy(true);
     setError("");
     try {
-      onResult(await api.suggestQuantities(recipeId, revision, state.provider, state.model_id));
+      onResult(await api.suggestQuantities(recipeId, revision, external ? "gemini" : state.provider, model));
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
       setBusy(false);
+      setConsent(false);
+      setUseGemini(false);
     }
   }
-  const external = state.provider === "gemini";
   return <div className="inset stack">
     <strong>{hindi ? "मात्रा की जानकारी अधूरी है" : "Missing amounts"} · {state.missing.map(item => item.name).join(", ")}</strong>
+    {state.status === "failed" && !busy && <Notice error>{state.failure ??
+      "The previous request failed before a reason was saved. Your original measurements are unchanged."}</Notice>}
+    {alternate && <label>Retry with
+      <select disabled={busy} value={useGemini ? "gemini" : "bedrock"} onChange={event => {
+        setUseGemini(event.target.value === "gemini");
+        setConsent(false);
+      }}>
+        <option value="bedrock">Amazon Bedrock · {state.model_id}</option>
+        <option value="gemini">Google Gemini · {alternate}</option>
+      </select>
+    </label>}
     <small>One {external ? "Gemini" : "Bedrock"} request uses the recipe title, ingredients and steps. Estimates are saved separately for this version. Provider charges may apply.</small>
     {external && <label className="consent-box">
       <input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} />
-      I authorize Google Gemini ({state.model_id}) to process this recipe text. I can share it and it contains no sensitive or personal information. Unpaid requests may be reviewed and used to improve Google products.
+      I authorize Google Gemini ({model}) to process this recipe text. I can share it and it contains no sensitive or personal information. Unpaid requests may be reviewed and used to improve Google products.
     </label>}
-    {state.status === "failed" && !busy && <Notice error>AI estimates were unavailable. The original recipe is unchanged.</Notice>}
     {error && <Notice error>{error}</Notice>}
     <button disabled={busy || (external && !consent)} onClick={request}>
-      {busy ? "Estimating…" : hindi ? "AI से मात्रा सुझाएँ" : "Suggest missing amounts"}
+      {busy ? "Estimating…" : hindi ? "AI से मात्रा सुझाएँ" : state.status === "failed" ? "Retry estimates" : "Suggest missing amounts"}
     </button>
   </div>;
 }

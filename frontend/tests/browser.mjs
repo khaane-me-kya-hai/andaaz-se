@@ -201,7 +201,8 @@ try {
   // Simulate the published Hindi steps without touching stored recipes or calling a model.
   let batches = 0;
   const suggestionState = {
-    status: "available", provider: "gemini", model_id: "fixture", batch: null,
+    status: "failed", provider: "bedrock", model_id: "default", batch: null,
+    failure: "Bedrock denied this request.", gemini_retry_model: "fixture",
     missing: [
       { name: "मावा", action_id: "demo2", aliases: ["mawa", "khoya"] },
       { name: "गाजर", action_id: "demo1", aliases: ["carrot"] },
@@ -209,6 +210,9 @@ try {
   };
   await phone.route("**/quantity-suggestions", async route => {
     assert.equal(route.request().postDataJSON().consent, true);
+    assert.equal(route.request().postDataJSON().provider, "gemini");
+    assert.equal(route.request().postDataJSON().model_id, "fixture");
+    Object.assign(suggestionState, {provider: "gemini", model_id: "fixture", failure: null, gemini_retry_model: null});
     batches++;
     suggestionState.status = "ready";
     suggestionState.batch = { servings: 4, estimates: [
@@ -236,7 +240,10 @@ try {
   }}));
   await phone.reload();
   await signIn(phone, owner);
-  const generate = phone.getByRole("button", { name: "Suggest missing amounts" });
+  await phone.getByText("Bedrock denied this request.").waitFor();
+  await phone.getByLabel("Retry with").selectOption("gemini");
+  assert.equal(batches, 0);
+  const generate = phone.getByRole("button", { name: /Suggest missing amounts|Retry estimates/ });
   await generate.waitFor();
   assert.equal(await generate.isDisabled(), true);
   await phone.getByLabel(/I authorize Google Gemini/).check();
