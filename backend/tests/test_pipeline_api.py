@@ -848,3 +848,39 @@ def test_gemini_estimate_single_turn(monkeypatch):
                                   [module.MissingIngredient(name="onion", action_id=None, aliases=[])])
     assert result.model_dump() == payload
     assert len(calls) == 1
+
+
+def test_actionless_failed_draft_can_retry_saved_evidence(api, video_bytes):
+    source = api.upload(video_bytes)
+    api.require_quantity = False
+    start = f"/jobs/{source}/start"
+    original_extract = api.pipeline.extractor.extract
+
+    def actionless(outcome, **kwargs):
+        result = original_extract(outcome, **kwargs)
+        return result.model_copy(update={"claims": [c for c in result.claims if c.kind == "ingredient"]})
+
+    api.pipeline.extractor.extract = actionless
+    assert api.request("POST", start).status_code == 202
+    owner = api.pipeline.owner("owner")
+    jobs = DynamoProcessingJobRepository(owner)
+    drafts = DynamoClarificationRepository(owner)
+    failed = jobs.get(source)
+    old = drafts.get_current_revision(source)
+    assert failed.job.error_code == "validation_blocked"
+    assert old.extraction.status == "draft"
+    assert any(issue.rule_id == "procedure.no_actions" for issue in old.validation.issues)
+    assert api.job(source)["retryable"]
+    assert api.request("POST", start, actor="outsider", json={"retry": True}).status_code == 404
+    before = (api.transcribe.calls, api.bedrock.calls)
+    api.pipeline.extractor.extract = original_extract
+    response = api.request("POST", start, json={"retry": True})
+    assert response.status_code == 202, response.text
+    final = api.job(source)
+    assert final["status"] == "completed", final
+    assert final["attempt"] == 2 and not final["retryable"]
+    assert (api.transcribe.calls, api.bedrock.calls) == before
+    assert jobs.get(source).outcome_artifact == failed.outcome_artifact
+    assert drafts.get_revision(source, old.id) == old
+    current = drafts.get_current_revision(source)
+    assert current.parent_id == old.id and any(c.kind == "action" for c in current.extraction.claims)

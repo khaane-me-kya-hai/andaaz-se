@@ -321,3 +321,19 @@ def test_local_name_does_not_match_substrings_or_connect_unrelated_steps():
                             confidence=.9, certainty="visible")
     for text in ["grinder", "stone grinders", "stone"]:
         assert not align_events("video-1", [speech(text=text)], [visual(text=name)], observations=[obj]).matches
+
+
+def test_uncertainty_is_local_to_observation_not_shared_frame():
+    a = visual("v1", "Onion", time=1.5, confidence=.95)
+    b = visual("v2", "Uncertain observation: obscured pan", time=1.5, confidence=.4)
+    b.evidence = a.evidence
+    observations = [
+        VisionObservation(kind="ingredient", description="Onion", certainty="visible", confidence=.95,
+                          supporting_frame_ids=["frame-v1"]),
+        VisionObservation(kind="utensil", description="obscured pan", certainty="uncertain", confidence=.4,
+                          supporting_frame_ids=["frame-v1"]),
+    ]
+    result = align_events("video-1", [], [a, b], observations=observations)
+    assessment = {group.visual_event_ids[0]: item for group, item in zip(result.aligned_events, result.sufficiency)}
+    assert assessment["v1"].sufficient
+    assert not assessment["v2"].sufficient

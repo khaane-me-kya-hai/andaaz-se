@@ -783,3 +783,78 @@ def test_retry_uses_only_revalidated_prior_grounded_claims_as_hints(source):
     hints = factory.calls[1][0]["source_data"]["prior_grounded_claims"]
     assert [item["source_text"] for item in hints] == ["cumin"]
     assert "evidence_ids" not in hints[0] and "uri" not in hints[0]
+
+
+@pytest.mark.parametrize("kind,certainty,two_frames,expected", [
+    ("action", "visible", True, "observed"),
+    ("action", "uncertain", False, "unresolved"),
+    ("instruction", "visible", False, "observed"),
+])
+def test_visual_procedure_recovery_from_literal_typed_evidence(source, kind, certainty, two_frames, expected):
+    from app.processing.vision.models import VisionObservation
+    from app.processing.graph import build_cookgraph
+    from app.processing.verification import validate_cookgraph
+    from app.agents.grounding import collect_evidence
+
+    source.transcription = None
+    source.alignment = None
+    source.unresolved = []
+    text = "Fold the dough over the filling"
+    action = _visual("fold", ("Uncertain observation: " if certainty == "uncertain" else "") + text, 8)
+    if two_frames:
+        action.evidence.append(action.evidence[0].model_copy(update={
+            "id": "frame-fold-later", "start_seconds": 9, "end_seconds": 9,
+        }))
+        action.end_seconds = 9
+    utensil = _visual("bowl", "Mixing bowl", 8)
+    utensil.evidence = [action.evidence[0]]
+    ingredient = _visual("dough", "Dough", 8)
+    ingredient.evidence = [action.evidence[0]]
+    # A separate uncertain detail in the same image cannot poison the
+    # confirmed ingredient, utensil, or multi-frame action.
+    source.vision.visual_events = [utensil, ingredient, action, _visual("unclear", "Uncertain observation: hidden filling", 8)]
+    source.vision.visual_events[-1].evidence = [action.evidence[0]]
+    source.vision.observations = [
+        VisionObservation(kind="utensil", description="Mixing bowl", certainty="visible", confidence=.9,
+                          supporting_frame_ids=[action.evidence[0].id]),
+        VisionObservation(kind="ingredient", description="Dough", certainty="visible", confidence=.9,
+                          supporting_frame_ids=[action.evidence[0].id]),
+        VisionObservation(kind=kind, description=text, certainty=certainty, confidence=.9 if two_frames else .4,
+                          supporting_frame_ids=[ref.id for ref in action.evidence]),
+        VisionObservation(kind="ingredient_state", description="hidden filling", certainty="uncertain", confidence=.3,
+                          supporting_frame_ids=[action.evidence[0].id]),
+    ]
+    _, records = collect_evidence(source)
+    assert not records[0].uncertain and not records[1].uncertain
+    assert records[2].observation_kind == kind
+    agent_response = {"claims": [claim("bowl", "utensil", "Mixing bowl", ["record:1"], basis="observed")]}
+    factory = FakeAgentFactory(agent_response, agent_response)
+    result = ExtractionService(config=ExtractionConfig(require_actions=True), agent_factory=factory,
+        aws_config=Settings(ai_provider="gemini", gemini_api_key="test")).extract(source, external_ai_consent=True)
+    assert result.status == "draft", result.issue
+    procedure, = [c for c in result.claims if c.kind == "action"]
+    assert procedure.basis == expected and procedure.source_text == text
+    assert procedure.evidence == action.evidence
+    assert any(c.kind == "ingredient" and c.source_text == "Dough" for c in result.claims)
+    assert factory.calls[0][0]["source_data"]["records"][2]["observation_kind"] == kind
+    verify = validate_cookgraph(build_cookgraph(result))
+    assert "procedure.no_actions" not in {issue.rule_id for issue in verify.issues}
+    if expected == "unresolved":
+        assert any(q.claim_id == procedure.id for q in verify.clarification_requests)
+    assert len(factory.calls) == (2 if expected == "unresolved" else 1)
+
+
+def test_visual_recovery_does_not_turn_an_object_into_an_action(source):
+    from app.processing.vision.models import VisionObservation
+    source.transcription = None
+    source.alignment = None
+    source.unresolved = []
+    source.vision.visual_events = [_visual("bowl", "Mixing bowl", 1)]
+    source.vision.observations = [VisionObservation(kind="utensil", description="Mixing bowl",
+        certainty="visible", confidence=.9, supporting_frame_ids=["frame-bowl"])]
+    response = {"claims": [claim("bowl", "utensil", "Mixing bowl", ["record:1"], basis="observed")]}
+    result = ExtractionService(config=ExtractionConfig(require_actions=True),
+        agent_factory=FakeAgentFactory(response, response),
+        aws_config=Settings(ai_provider="gemini", gemini_api_key="test")).extract(source, external_ai_consent=True)
+    assert [c.kind for c in result.claims] == ["utensil"]
+    assert "No supported cooking actions" in result.issue

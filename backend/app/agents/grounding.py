@@ -6,6 +6,7 @@ from decimal import Decimal
 import unicodedata
 
 from app.processing.orchestration import ProcessingOutcome
+from app.processing.vision.models import observation_types
 from app.schemas import EvidenceReference, Quantity
 
 from .contracts import ClaimDraft, ExtractedClaim, ModelDraft
@@ -20,6 +21,7 @@ class SourceRecord:
     uncertain: bool = False
     gesture: str | None = None
     include_in_prompt: bool = True
+    observation_kind: str | None = None
 
     def model_data(self) -> dict:
         return {
@@ -78,20 +80,16 @@ def collect_evidence(outcome: ProcessingOutcome) -> tuple[dict[str, EvidenceRefe
                         event.id, "speech", event.original_text, event.evidence, include_in_prompt=include,
                     ))
     if outcome.vision is not None:
-        uncertain_ids = {
-            frame_id for observation in outcome.vision.observations if observation.certainty == "uncertain"
-            for frame_id in observation.supporting_frame_ids
-        }
+        typed = observation_types(outcome.vision.visual_events, outcome.vision.observations)
         for event in outcome.vision.visual_events:
             register(event.evidence)
             if any(ref.source_kind != "visual" for ref in event.evidence):
                 raise ValueError("Visual events require visual evidence")
             if event.evidence and event.description.strip():
-                uncertain = event.description.startswith("Uncertain observation:") or any(
-                    ref.id in uncertain_ids for ref in event.evidence
-                )
+                observation_kind, uncertain = typed[event.id]
                 records.append(SourceRecord(
                     event.id, "visual", event.description, event.evidence, uncertain, event.gesture,
+                    observation_kind=observation_kind,
                 ))
     if outcome.alignment is not None:
         for event in outcome.alignment.aligned_events:
@@ -196,6 +194,9 @@ def ground_claims(
         speech = [record for record in matching if record.kind == "speech"]
         visible = [record for record in matching if record.kind == "visual" and not record.uncertain]
         if not matching or (claim.basis == "stated" and not speech) or (claim.basis == "observed" and not visible):
+            raise ValueError("A claim's quote or basis is unsupported by its cited source")
+        if (claim.kind == "action" and claim.basis == "observed"
+                and not any(record.observation_kind not in {"ingredient", "utensil"} for record in visible)):
             raise ValueError("A claim's quote or basis is unsupported by its cited source")
         if claim.kind == "gesture" and claim.basis == "observed" and not any(record.gesture for record in visible):
             raise ValueError("Observed gestures require a supported visual gesture event")

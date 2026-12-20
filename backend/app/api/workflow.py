@@ -156,7 +156,7 @@ class Workflow:
     @staticmethod
     def _extraction_retry_candidate(current: StoredProcessingJob) -> bool:
         job = current.job
-        return (job.status == Status.FAILED and job.error_code in {"partial", "invalid_output"}
+        return (job.status == Status.FAILED and job.error_code in {"partial", "invalid_output", "validation_blocked"}
                 and job.attempt < MAX_JOB_ATTEMPTS and current.outcome_artifact is not None
                 and current.extraction_artifact is not None and current.evidence_job is not None
                 and current.evidence_job.status == Status.COMPLETED)
@@ -172,9 +172,9 @@ class Workflow:
         return bool(outcome and not outcome.failures and outcome.job.status == Status.COMPLETED)
 
     def retry_view(self, current: StoredProcessingJob, owner: OwnerStorage) -> StoredProcessingJob:
-        # Legacy failed partial jobs were persisted with retryable=False. Project
+        # Legacy failed partial/actionless jobs were persisted with retryable=False. Project
         # eligibility without mutating their history or starting any inference.
-        if current.job.status == Status.FAILED and current.job.error_code in {"partial", "invalid_output"}:
+        if current.job.status == Status.FAILED and current.job.error_code in {"partial", "invalid_output", "validation_blocked"}:
             return current.model_copy(update={"job": current.job.model_copy(update={
                 "retryable": self.extraction_retry_available(current, owner),
             })})
@@ -189,7 +189,7 @@ class Workflow:
             raise KeyError("Processing job not found")
         job = current.job
         extraction_only = self.extraction_retry_available(current, jobs._owner)
-        can_retry = extraction_only if job.error_code in {"partial", "invalid_output"} else job.retryable
+        can_retry = extraction_only if job.error_code in {"partial", "invalid_output", "validation_blocked"} else job.retryable
         if job.status == Status.FAILED and (not retry or not can_retry):
             raise WorkflowConflict("This job requires an explicit retry or has no retries available")
         if job.status not in {Status.QUEUED, Status.FAILED}:

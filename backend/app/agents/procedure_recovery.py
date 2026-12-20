@@ -5,7 +5,7 @@ from hashlib import sha256
 from app.processing.orchestration import ProcessingOutcome
 
 from .contracts import ClaimDraft, ExtractionOutcome, ModelDraft
-from .grounding import collect_evidence, ground_claims
+from .grounding import SourceRecord, collect_evidence, ground_claims
 
 
 def supplement_actions(
@@ -90,3 +90,60 @@ def supplement_actions(
         "issue": "Review required. Added prior grounded cooking actions and their linked claims. "
                  "No previously excluded claims were restored.",
     }, deep=True)
+
+
+def visual_procedure_draft(
+    draft: ModelDraft, records: list[SourceRecord], *, allow_uncertain: bool,
+) -> ModelDraft:
+    """Recover literal procedural observations omitted by the extraction model.
+
+    Only typed action/instruction records can provide new actions. A single
+    still suggesting motion is unresolved, never a confirmed action. We do not
+    invent quantities, links, ordering, state transitions or missing steps.
+    """
+    if any(c.kind == "action" and c.basis in {"stated", "observed"} for c in draft.claims):
+        return draft
+    candidates = []
+    occupied = {c.id for c in draft.claims}
+    known = {(c.kind, c.source_text, frozenset(c.evidence_ids)) for c in draft.claims}
+    # Keep procedure ahead of object inventory under the existing draft limit.
+    selected = sorted(records, key=lambda r: (
+        r.observation_kind not in {"action", "instruction"},
+        min((ref.start_seconds or 0.0 for ref in r.evidence), default=0.0),
+        r.id,
+    ))
+    for record in selected:
+        if record.kind != "visual" or record.observation_kind not in {"action", "instruction", "ingredient", "utensil"}:
+            continue
+        is_action = record.observation_kind in {"action", "instruction"}
+        kind = "action" if is_action else record.observation_kind
+        distinct_times = {ref.start_seconds for ref in record.evidence if ref.start_seconds is not None}
+        uncertain = record.uncertain or (record.observation_kind == "action" and len(distinct_times) < 2)
+        if uncertain and (not is_action or not allow_uncertain):
+            continue
+        text = record.text.removeprefix("Uncertain observation:").strip()
+        if not text or len(text) > 600 or not record.evidence:
+            continue
+        ids = [ref.id for ref in record.evidence]
+        signature = (kind, text, frozenset(ids))
+        if signature in known:
+            continue
+        # A narrower existing literal from this event already represents it.
+        if any(c.kind == kind and set(c.evidence_ids) == set(ids) and c.source_text in text
+               for c in draft.claims):
+            continue
+        key = "visual-" + sha256(record.id.encode()).hexdigest()[:32]
+        while key in occupied:
+            key = "visual-" + sha256(key.encode()).hexdigest()[:32]
+        occupied.add(key)
+        known.add(signature)
+        candidates.append(ClaimDraft(id=key, kind=kind, basis="unresolved" if uncertain else "observed",
+                                     source_text=text, evidence_ids=ids))
+    candidates = candidates[:150 - len(draft.claims)]
+    if not any(c.kind == "action" for c in candidates):
+        return draft
+    # Unverified model interpretations must not escape the clarification gate
+    # just because an independent visual step was restored.
+    existing = [c.model_copy(update={"basis": "unresolved"}) if c.kind == "action" and c.basis == "inferred" else c
+                for c in draft.claims]
+    return ModelDraft(claims=existing + candidates)

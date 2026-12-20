@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Literal
 
 from pydantic import Field, field_validator
@@ -11,7 +12,7 @@ from app.schemas import ContractId, ContractModel, Confidence, GestureKind, Visu
 
 ObservationKind = Literal[
     "ingredient", "utensil", "action", "gesture", "ingredient_state",
-    "colour_texture", "consistency", "cooking_condition", "other",
+    "colour_texture", "consistency", "cooking_condition", "instruction", "other",
 ]
 
 
@@ -70,3 +71,37 @@ class VisionAnalysisResult(ContractModel):
     cache_hit: bool = False
     cache_key: str
     evidence_uploaded_count: int = Field(default=0, ge=0)
+
+
+def observation_types(
+    events: Sequence[VisualEvent], observations: Sequence[VisionObservation],
+) -> dict[str, tuple[str | None, bool]]:
+    """Bind observation kind and uncertainty to the exact event and its frames.
+
+    Multiple independent observations can share an image. Ambiguous or legacy
+    records retain conservative uncertainty, but a matched visible observation
+    is not contaminated by an unrelated uncertain observation of the same frame.
+    """
+    index: dict[tuple, set[tuple[str, bool]]] = {}
+    uncertain_frames = set()
+    for obs in observations:
+        frames = frozenset(obs.supporting_frame_ids)
+        uncertain = obs.certainty == "uncertain"
+        if uncertain:
+            uncertain_frames.update(frames)
+        index.setdefault((obs.description, frames), set()).add((obs.kind, uncertain))
+    result = {}
+    for event in events:
+        prefix = "Uncertain observation:"
+        marked = event.description.startswith(prefix)
+        description = event.description[len(prefix):].strip() if marked else event.description
+        frames = frozenset(ref.id for ref in event.evidence if ref.source_kind == "visual")
+        matches = index.get((description, frames), set())
+        kinds = {kind for kind, _ in matches}
+        uncertain = marked or (any(flag for _, flag in matches) if matches else bool(frames & uncertain_frames))
+        kind = next(iter(kinds)) if len(kinds) == 1 else None
+        if kind in {"action", "gesture"} and len({ref.start_seconds for ref in event.evidence
+                                                  if ref.start_seconds is not None}) < 2:
+            uncertain = True
+        result[event.id] = (kind, uncertain)
+    return result

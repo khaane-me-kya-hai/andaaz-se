@@ -296,7 +296,13 @@ class DynamoClarificationRepository:
     @staticmethod
     def can_recover_extraction(draft: ClarificationDraft | None) -> bool:
         """Only untouched, unpublished failed extraction revisions are eligible."""
-        return bool(draft and draft.current_revision.extraction.status in {"partial", "invalid_output"}
+        if draft is None:
+            return False
+        current = draft.current_revision
+        actionless = (current.extraction.status == "draft"
+                      and not any(claim.kind == "action" for claim in current.extraction.claims)
+                      and any(issue.rule_id == "procedure.no_actions" for issue in current.validation.issues))
+        return bool((current.extraction.status in {"partial", "invalid_output"} or actionless)
                     and not draft.current_revision.extraction.processing_failures
                     and draft.current_revision.validation.status == TacitVerifyStatus.FAILED
                     and not any(revision.corrections for revision in draft.revisions)

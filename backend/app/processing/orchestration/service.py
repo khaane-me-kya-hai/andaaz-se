@@ -45,6 +45,7 @@ class ProcessingOutcome(ContractModel):
     failures: list[ProcessingFailure] = Field(default_factory=list)
     video_metadata: VideoMetadata | None = None
     transcription: TranscriptionResult | None = None
+    transcription_skipped_reason: str | None = None
     vision: VisionAnalysisResult | None = None
     alignment: AlignmentResult | None = None
     retrieval: EvidenceRetrievalOutcome | None = None
@@ -160,7 +161,7 @@ class ProcessingOrchestrator:
             _advance(outcome, ProcessingStage.COMPLETED, 100)
         return outcome
 
-    def _initial_sampling_config(self, vision: VisionService) -> SamplingConfig:
+    def _initial_sampling_config(self, vision: VisionService, *, duration_seconds: float | None = None) -> SamplingConfig:
         cfg = self._retrieval_config
         request_limit = min(cfg.total_inference_request_budget, vision.max_requests)
         batches = request_limit // (vision.max_retries + 1)
@@ -170,8 +171,15 @@ class ProcessingOrchestrator:
         available_frames = min(cfg.total_frame_budget, vision.max_frames)
         initial_batches = max(1, batches - cfg.max_attempts)
         initial_frames = max(1, available_frames - cfg.max_attempts)
+        short_visual = self._config.ai_provider == "gemini" and duration_seconds is not None and 10 <= duration_seconds <= 90
+        if short_visual:
+            # Fast edited clips benefit more from up-front coverage. Reserve
+            # one whole additional batch where possible; never exceed the same
+            # configured request, retry, frame and candidate bounds.
+            initial_batches = max(initial_batches, batches - min(1, cfg.max_attempts))
         return self._sampling_config.model_copy(update={
             "frame_budget": min(self._sampling_config.frame_budget, initial_frames, initial_batches * vision.batch_size),
+            "interval_seconds": min(1.0, self._sampling_config.interval_seconds) if short_visual else self._sampling_config.interval_seconds,
         })
 
     def _analyze_visuals(
@@ -202,10 +210,13 @@ class ProcessingOrchestrator:
         with ThreadPoolExecutor(max_workers=2, thread_name_prefix="andaaz-evidence") as workers:
             speech = None
             try:
-                if media.audio_path is None:
-                    raise AudioInputError("The source video has no audio stream to transcribe")
-                service = self._transcription if self._transcription is not None else TranscriptionService(storage=self._storage)
-                speech = workers.submit(service.transcribe_audio, media.audio_path, source_id)
+                if media.audio_path is None and not media.video_metadata.has_audio:
+                    outcome.transcription_skipped_reason = "The source video has no audio stream."
+                else:
+                    if media.audio_path is None:
+                        raise AudioInputError("The audio stream could not be extracted")
+                    service = self._transcription if self._transcription is not None else TranscriptionService(storage=self._storage)
+                    speech = workers.submit(service.transcribe_audio, media.audio_path, source_id)
             except Exception as error:
                 _record_failure(outcome, ProcessingStage.TRANSCRIBING, error)
 
@@ -216,7 +227,7 @@ class ProcessingOrchestrator:
                 )
                 if hasattr(vision, "external_ai_consent"):
                     vision.external_ai_consent = external_ai_consent
-                config = self._initial_sampling_config(vision)
+                config = self._initial_sampling_config(vision, duration_seconds=media.video_metadata.duration_seconds)
                 visual = workers.submit(self._analyze_visuals, video, source_id, workspace / "frames", vision, config)
                 sampling, outcome.vision = visual.result()
             except Exception as error:
@@ -233,9 +244,16 @@ class ProcessingOrchestrator:
         if outcome.failures:
             return
 
-        assert outcome.transcription is not None and outcome.vision is not None
+        assert outcome.vision is not None
+        # Alignment accepts an empty speech collection. This local adapter is
+        # never persisted as a real AWS Transcribe job or asserted as speech.
+        transcription = outcome.transcription
+        if transcription is None:
+            assert outcome.transcription_skipped_reason is not None
+            transcription = TranscriptionResult(source_video_id=source_id, audio_sha256="", language=None,
+                                                job_name="", audio_s3_key="", result_s3_key="", cache_hit=False)
         _advance(outcome, ProcessingStage.ALIGNING, 65, on_stage)
-        outcome.alignment = align_results(outcome.transcription, outcome.vision)
+        outcome.alignment = align_results(transcription, outcome.vision)
         if not outcome.alignment.aligned_events:
             raise ValueError("The source yielded no speech or visual events to align")
         outcome.unresolved = [
@@ -249,7 +267,7 @@ class ProcessingOrchestrator:
         _advance(outcome, ProcessingStage.RETRIEVING_EVIDENCE, 80, on_stage)
         result = run_adaptive_retrieval(
             video, workspace / "frames", media.video_metadata.duration_seconds,
-            outcome.transcription, sampling, outcome.vision, vision, alignment=outcome.alignment,
+            transcription, sampling, outcome.vision, vision, alignment=outcome.alignment,
             config=self._retrieval_config, sample_window=self._window_sampler, persist_evidence=True,
         )
         outcome.retrieval = result

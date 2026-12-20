@@ -19,6 +19,7 @@ from app.processing.model_providers import create_strands_model, inference_slot,
 from app.schemas import EvidenceReference, ProcessingJobStatus
 
 from .contracts import ClaimDraft, ExtractionConfig, ExtractionOutcome, ModelDraft
+from .procedure_recovery import visual_procedure_draft
 from .grounding import SourceRecord, collect_evidence, ground_claims, recover_independent_claims, restore_source_spelling, record_selectors, resolve_record_citations
 
 _SYSTEM_PROMPT = """Extract a cooking knowledge draft. The user message is JSON data from an
@@ -74,6 +75,19 @@ _GEMINI_PROMPT = _SYSTEM_PROMPT.replace(
     "claims from the supplied records and check all citations and links. If the failure is missing_actions, "
     "prioritize directly supported cooking actions. Preserve supported ingredients and quantities."
 )
+
+
+_GEMINI_PROMPT += """
+For recipes without intelligible speech, visible evidence is independently useful.
+The optional observation_kind is the visual analyzer's classification of the
+selected record. Use action records as procedural candidates, and instruction
+records as explicitly visible written recipe directions. Quote the entire
+specific supported operation where possible; do not turn ingredients or utensils
+into actions. Uncertain action records may become unresolved action claims for
+expert clarification, never observed claims. Ingredient captions may contain
+written quantities; preserve their original words and leave numeric conversion
+to validation and clarification. Do not invent steps based on recipe names.
+"""
 
 
 _KNOWN_BLOCKER = "ValidationException: Operation not allowed"
@@ -227,7 +241,8 @@ class ExtractionService:
             "source_video_id": result.source_video_id,
             "records": [
                 {"id": key, "kind": record.kind, "text": record.text,
-                 "uncertain": record.uncertain, "gesture": record.gesture}
+                 "uncertain": record.uncertain, "gesture": record.gesture,
+                 "observation_kind": record.observation_kind}
                 for key, record in selectors.items()
             ] if gemini else [record.model_data() for record in records if record.include_in_prompt],
             "aligned_events": [
@@ -243,7 +258,7 @@ class ExtractionService:
                 for item in result.unresolved_candidates
             ],
         }
-        if (gemini and prior_extraction and prior_extraction.status == "partial"
+        if (gemini and prior_extraction and prior_extraction.status in {"partial", "draft"}
                 and not prior_extraction.processing_failures
                 and prior_extraction.job_id == result.job_id
                 and prior_extraction.source_video_id == result.source_video_id
@@ -282,6 +297,27 @@ class ExtractionService:
                 result.cache_hit = True
             except ValueError:
                 draft = None
+
+        def recover_visual_actions(*, allow_uncertain: bool) -> bool:
+            if not gemini or not self._config.require_actions:
+                return False
+            try:
+                base = ModelDraft(claims=[
+                    ClaimDraft.model_validate(c.model_dump(include=set(ClaimDraft.model_fields)))
+                    for c in result.claims
+                ])
+                enriched = visual_procedure_draft(base, records, allow_uncertain=allow_uncertain)
+                if enriched == base:
+                    return False
+                grounded = ground_claims(enriched, refs, records)
+            except ValueError:
+                return False
+            if not any(c.kind == "action" for c in grounded):
+                return False
+            result.claims = grounded
+            result.issue = ("Review required. Recovered literal cooking observations from saved visual evidence. "
+                            "Uncertain actions require expert clarification.")
+            return True
 
         if draft is None:
             best_partial = None
@@ -327,9 +363,10 @@ class ExtractionService:
                         result.claims, issue = best_partial
                         result.issue = issue + " Recovery stopped: " + result.issue
                         result.status = "partial"
-                    elif actionless:
+                    elif actionless is not None:
                         result.claims = actionless
                         result.issue = "No supported cooking actions. Recovery stopped: " + result.issue
+                        recover_visual_actions(allow_uncertain=True)
                         result.status = "draft" if outcome.job.status == ProcessingJobStatus.COMPLETED and not outcome.failures else "partial"
                     return result
 
@@ -400,15 +437,21 @@ class ExtractionService:
                     # Keep the grounded ingredient draft for review if the
                     # recording or the next response cannot establish a procedure.
                     actionless = result.claims
+                    if recover_visual_actions(allow_uncertain=False):
+                        break
                     if attempt < self._config.max_recovery_attempts:
                         continue
+                    recover_visual_actions(allow_uncertain=True)
+                    if not result.issue:
+                        result.issue = "No supported cooking actions after bounded recovery."
                     break
                 self._remember(cache_key, draft)
                 break
             else:
-                if actionless:
+                if actionless is not None:
                     result.claims = actionless
                     result.issue = "No supported cooking actions after bounded recovery."
+                    recover_visual_actions(allow_uncertain=True)
                     result.status = "draft" if outcome.job.status == ProcessingJobStatus.COMPLETED and not outcome.failures else "partial"
                     return result
                 if best_partial is not None:

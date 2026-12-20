@@ -331,3 +331,29 @@ def test_same_source_cannot_run_twice_at_once(pipeline, monkeypatch):
             release.set()
         assert run.result(timeout=30).job.status == ProcessingJobStatus.COMPLETED
     assert transcribe.calls == bedrock.calls == 1
+
+
+def test_no_audio_stream_keeps_visual_evidence_without_fake_transcribe_job(pipeline, tmp_path):
+    runner, job, key, s3, transcribe, bedrock, _ = pipeline(["supported"] * 10)
+    silent = tmp_path / "silent.mp4"
+    subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=10:duration=4",
+                    "-an", "-pix_fmt", "yuv420p", "-y", str(silent)],
+                   check=True, capture_output=True, timeout=30)
+    s3.objects[key] = (silent.read_bytes(), {})
+    result = runner.run(job, key)
+    assert result.job.status == ProcessingJobStatus.COMPLETED, result.failures
+    assert transcribe.calls == 0 and bedrock.calls >= 1
+    assert result.transcription is None and result.transcription_skipped_reason
+    assert result.vision.visual_events and result.alignment.aligned_events
+
+
+def test_short_gemini_video_has_denser_initial_coverage_inside_existing_budget(pipeline):
+    runner, _, _, _, _, _, _ = pipeline(["supported"])
+    runner._config = Settings(ai_provider="gemini", gemini_api_key="test-key")
+    vision = SimpleNamespace(max_frames=30, max_requests=10, batch_size=4, max_retries=2)
+    short = runner._initial_sampling_config(vision, duration_seconds=31)
+    long = runner._initial_sampling_config(vision, duration_seconds=407)
+    assert short.frame_budget == 8 and short.interval_seconds == 1.0
+    assert long.frame_budget == 4 and long.interval_seconds == 2.0
+    assert (short.frame_budget // vision.batch_size + 1) * (vision.max_retries + 1) <= vision.max_requests

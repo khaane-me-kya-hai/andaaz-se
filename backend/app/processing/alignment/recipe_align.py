@@ -12,6 +12,7 @@ from typing import Literal, Sequence
 from pydantic import Field
 
 from app.processing.transcription.service import TranscriptionResult
+from app.processing.vision.models import observation_types
 from app.processing.vision.models import VisionAnalysisResult, VisionObservation
 from app.schemas import (
     AlignedEvent, ContractId, ContractModel, EvidenceReference,
@@ -203,7 +204,7 @@ def align_events(
     _source_video_ok(source_video_id, [*speech, *word_events], visual)
     if len({e.id for e in speech}) != len(speech) or len({e.id for e in visual}) != len(visual):
         raise AlignmentError("Duplicate event IDs")
-    uncertain_frames = {frame_id for obs in observations if obs.certainty == "uncertain" for frame_id in obs.supporting_frame_ids}
+    typed = observation_types(visual, observations)
     by_word = sorted(word_events, key=lambda e: (e.start_seconds, e.id))
     matches: list[MatchExplanation] = []
     rejected: list[MatchExplanation] = []
@@ -234,7 +235,7 @@ def align_events(
                 ))
                 continue
             temporal = 1.0 if distance == 0 else max(0.0, 1.0 - distance / max(cfg.tolerance_seconds, 1e-9))
-            uncertain = any(ref.id in uncertain_frames for ref in v.evidence) or v.description.startswith("Uncertain observation:")
+            uncertain = typed[v.id][1]
             relation, semantic, reason = _relationship(
                 spoken, visual_terms[v.id], uncertain=uncertain,
                 negative=negative or v.id in visual_negative, unknown_target=unknown_target,
@@ -341,7 +342,7 @@ def assess_evidence_sufficiency(result: AlignmentResult, *, speech_events: Seque
     cfg = config or AlignmentConfig()
     speech = {e.id: e for e in speech_events}
     visual = {e.id: e for e in visual_events}
-    uncertain_ids = {fid for o in observations if o.certainty == "uncertain" for fid in o.supporting_frame_ids}
+    typed = observation_types(visual_events, observations)
     assessments: list[EvidenceSufficiencyResult] = []
     recommendations: list[RetrievalRecommendation] = []
     supported = defaultdict(set)
@@ -365,9 +366,12 @@ def assess_evidence_sufficiency(result: AlignmentResult, *, speech_events: Seque
             for sid, terms in zip(event.speech_event_ids, spoken, strict=True)
         ):
             issues.append(("partial visual support for narrated ingredients, states or actions", "visual", "high"))
-        if not event.speech_event_ids and any(_visual_terms(visual[vid]) & ACTIONS for vid in event.visual_event_ids):
+        if not event.speech_event_ids and any(
+            _visual_terms(visual[vid]) & ACTIONS and typed[vid][0] not in {"action", "instruction"}
+            for vid in event.visual_event_ids
+        ):
             issues.append(("missing narrated action", "speech", "medium"))
-        if any(ref.id in uncertain_ids for ref in event.evidence) or "Uncertain observation:" in vision_text:
+        if any(typed[vid][1] for vid in event.visual_event_ids):
             issues.append(("uncertain visual or gesture identity", "visual", "medium"))
         if any(pair.relationship == "contradictory" and (pair.speech_event_id in event.speech_event_ids or pair.visual_event_id in event.visual_event_ids) for pair in result.rejected_pairs):
             issues.append(("conflicting speech and visual observations", "clarification", "high"))
