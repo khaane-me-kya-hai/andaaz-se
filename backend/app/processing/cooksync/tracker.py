@@ -278,6 +278,46 @@ class Tracker:
             # including any camera proposal made while that progress was active.
             progress = self.replay([item for item in events[:index] if item.id not in retracted])
             for finding in perception.findings:
+                comparison = finding.camera_comparison
+                if comparison is not None:
+                    # Provider proposes a multilingual comparison; graph ownership,
+                    # evidence, observability and confidence remain deterministic gates.
+                    linked = [(key, cp) for key in progress.runs for cp in self.checkpoints[key]
+                              if cp.id == comparison.checkpoint_id]
+                    if linked:
+                        action_id, checkpoint = linked[0]
+                        refs = self.evidence.get(checkpoint.id, [])
+                        status = comparison.status
+                        reason = comparison.reason
+                        if checkpoint.id not in self.camera_observable_checkpoints or checkpoint.basis in _UNCERTAIN:
+                            status, reason = "not_observable", "This recipe checkpoint needs a manual check."
+                        elif not refs or comparison.confidence < 0.75:
+                            status, reason = "uncertain", "There is insufficient visual or original evidence for a reliable comparison."
+                        assessments.append(CameraAssessment(
+                            status=status, source_event_id=event.id, frame_id=finding.frame_id,
+                            action_id=action_id, checkpoint_id=checkpoint.id,
+                            expected_state=checkpoint.source_text, observed_state=finding.description,
+                            reason=reason, uncertainty=finding.uncertainty,
+                            original_evidence=refs[:8], requires_user_confirmation=True,
+                        ))
+                        continue
+                if finding.frame_id.startswith("camera-"):
+                    # Production stills without a supported comparison are observations,
+                    # never keyword-based checkpoint decisions.
+                    current = next(iter(progress.runs), None)
+                    refs = self.evidence.get(current, []) if current else []
+                    no_checkpoint = current is not None and not self.checkpoints[current]
+                    assessments.append(CameraAssessment(
+                        status="not_observable" if no_checkpoint else "uncertain",
+                        source_event_id=event.id, frame_id=finding.frame_id, action_id=current,
+                        expected_state=self.claims[current].source_text if current else None,
+                        observed_state=finding.description,
+                        reason="No visual checkpoint is recorded for this instruction. Follow the original step and check manually."
+                        if no_checkpoint else "Reposition the camera to show the pan contents clearly, or check manually.",
+                        uncertainty=finding.uncertainty or "A single image cannot confirm cooking progress.",
+                        original_evidence=refs[:8],
+                    ))
+                    continue
                 observed_tokens = _meaningful_tokens(finding.description)
                 if (finding.kind == "ingredient" and finding.certainty == "visible"
                         and finding.confidence >= 0.75 and "added" in observed_tokens):

@@ -19,7 +19,8 @@ export type SessionObservation =
 export interface CameraPerception {
   request_id: string; session_id: string; recipe_revision_id: string; frame_id: string; frame_sha256: string;
   findings: { kind: string; description: string; confidence: number; certainty: "visible" | "uncertain";
-    frame_id: string; candidate_checkpoint_ids: string[]; uncertainty: string | null }[];
+    frame_id: string; candidate_checkpoint_ids: string[]; uncertainty: string | null;
+    camera_comparison?: { checkpoint_id: string; status: CameraAssessment["status"]; confidence: number; reason: string } | null }[];
   provider: string; model_id: string; processed_at: string; request_count: number; input_tokens: number | null;
   output_tokens: number | null; cache_hit: boolean; uncertainty: string | null;
 }

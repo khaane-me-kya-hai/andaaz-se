@@ -4,6 +4,7 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 from uuid import UUID
@@ -25,7 +26,7 @@ from app.processing.cooksync.tracker import InvalidProgress, Tracker
 from app.processing.cooksync.context import published_context
 from app.processing.graph import CookGraphDocument
 from app.processing.translation import BatchScale, translate_recipe
-from app.processing.vision import VisionService
+from app.processing.vision import VisionService, VisionError, VisionResponseError
 from app.processing.model_providers import provider_identity
 from app.schemas import ContractModel
 from app.schemas.calibration import CalibrationBasis, CalibrationRef
@@ -33,6 +34,8 @@ from app.storage.calibrations import CalibrationRepository
 from app.storage.cooking_sessions import CookingSessions
 from app.storage.dynamodb import PersistenceConflict, PersistenceError
 from app.storage.publication import PublishedRecipeMetadata
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/cooking-sessions", tags=["cooksync"], route_class=PrivateRoute, responses=PRIVATE_ERRORS)
 
@@ -220,20 +223,25 @@ def observe_camera(session_id: UUID, command: CameraFrameRequest, actor: Authent
     progress = tracker.replay(record.events)
     if progress.status != "cooking":
         raise HTTPException(409, "Camera observations are available only during an active cooking session.")
-    checkpoint_ids = sorted(tracker.manual_checkpoints)[:20]
     action_views = [tracker.action_view(action_id, progress) for action_id in tracker.actions]
     active_actions = [item for item in action_views if item.phase == "active"][:2]
     next_actions = [item for item in action_views if item.phase == "available"][:2]
     focus_actions = active_actions or next_actions
-    evidence_refs = [ref for action in focus_actions for ref in tracker.evidence.get(action.id, [])][:8]
+    checkpoint_ids = list(dict.fromkeys(cp.id for item in focus_actions for cp in item.checkpoints))[:20]
+    evidence_refs = [ref for action in focus_actions for key in [action.id, *[cp.id for cp in action.checkpoints]]
+                     for ref in tracker.evidence.get(key, [])][:8]
     context = {
         "recipe_title": publication.title,
-        "current_actions": [{"id": item.id, "text": item.text} for item in focus_actions],
-        "expected_checkpoints": [{"id": cp.id, "text": cp.text} for item in focus_actions
-                                 for cp in item.checkpoints if cp.required][:12],
+        "current_actions": [{"id": item.id, "text": item.text, "prerequisites": item.prerequisites.model_dump()} for item in focus_actions],
+        "expected_checkpoints": [{"id": cp.id, "text": cp.text, "visually_observable": cp.id in tracker.camera_observable_checkpoints,
+                                  "evidence": [{"excerpt": ref.excerpt, "kind": ref.source_kind} for ref in cp.evidence][:3]} for item in focus_actions
+                                 for cp in item.checkpoints][:12],
         "permitted_next_actions": [{"id": item.id, "text": item.text} for item in next_actions],
         "relevant_original_evidence": [{"kind": ref.source_kind, "start_seconds": ref.start_seconds,
                                         "excerpt": ref.excerpt} for ref in evidence_refs],
+        "ingredient_states": [{"ingredient": tracker.claims[key].source_text,
+                               "states": [state.source_text for state in tracker.ingredient_states[key]]}
+                              for key in sorted({key for action in focus_actions for key in action.ingredient_ids})][:12],
         "checkpoint_ids": checkpoint_ids,
         "instruction": "Report only directly visible candidate findings. Never claim a checkpoint is completed. Unknown or occluded details must remain uncertain.",
     }
@@ -248,6 +256,7 @@ def observe_camera(session_id: UUID, command: CameraFrameRequest, actor: Authent
         repository.save(reserved, previous=record.version)
     except (InvalidProgress, PersistenceConflict) as exc:
         raise HTTPException(409, str(exc)) from None
+    result = None
     try:
         service = VisionService(
             config=config, cache_dir=".cache/cooksync-camera", max_frames=1, batch_size=1,
@@ -262,7 +271,7 @@ def observe_camera(session_id: UUID, command: CameraFrameRequest, actor: Authent
             kind=item.kind, description=item.description, confidence=item.confidence,
             certainty="uncertain", frame_id=frame_id,
             candidate_checkpoint_ids=[cid for cid in item.candidate_checkpoint_ids if cid in checkpoint_ids],
-            uncertainty=item.uncertainty,
+            uncertainty=item.uncertainty, camera_comparison=item.camera_comparison,
         ) for item in result.observations]
         uncertainty = "No supported observable finding was returned." if not findings else None
         perception = CameraPerception(
@@ -273,9 +282,18 @@ def observe_camera(session_id: UUID, command: CameraFrameRequest, actor: Authent
             input_tokens=result.input_tokens, output_tokens=result.output_tokens,
             cache_hit=result.cache_hit, uncertainty=uncertainty,
         )
-    except Exception:
-        _settle_camera_reservation(repository, session_id, command.request_id, config, None, 1)
-        raise HTTPException(503, "Camera perception is temporarily unavailable. The reserved usage remains counted.") from None
+    except Exception as exc:
+        # Categories only: no exception text/tracebacks, images, prompts or responses.
+        category = "provider_response" if isinstance(exc, VisionResponseError) else "provider" if isinstance(exc, VisionError) else "internal_mapping"
+        logger.warning("CookSync camera failure category=%s exception_type=%s", category, type(exc).__name__)
+        _settle_camera_reservation(repository, session_id, command.request_id, config,
+                                   result.output_tokens if result is not None else None,
+                                   result.request_count if result is not None else 1)
+        status = 502 if category == "provider_response" else 503 if category == "provider" else 500
+        message = {502: "The camera provider returned an invalid observation.",
+                   503: "The camera provider is temporarily unavailable.",
+                   500: "The camera observation could not be processed."}[status]
+        raise HTTPException(status, message + " Refresh the session and try again; manual cooking remains available.") from None
     settled = _settle_camera_reservation(repository, session_id, command.request_id, config,
                                          result.output_tokens, result.request_count)
     if settled.version != reserved.version + 1:

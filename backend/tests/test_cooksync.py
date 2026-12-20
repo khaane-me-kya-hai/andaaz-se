@@ -353,6 +353,8 @@ def test_private_api_pins_revision_and_calibration_and_recovers_progress(api, vi
 
 
 def test_camera_endpoint_requires_explicit_consents_and_feature_flag(api, video_bytes):
+    api.pipeline_config.cooksync_camera_enabled = False
+    api.pipeline = api.new_workflow()
     published = _published_with_measure(api, video_bytes)
     session = api.request("POST", "/cooking-sessions", actor="expert", json={
         "session_id": str(uuid4()), "recipe_id": published["recipe_id"], "revision_id": published["revision_id"],
@@ -474,3 +476,148 @@ def test_camera_budget_refunds_provider_quota_cache_hits(procedure):
     assert settled.camera_usage.frames_used == 1
     assert settled.camera_usage.requests_used == 0
     assert settled.camera_usage.output_tokens_reserved == 0
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_real_camera_parser_endpoint_persists_and_recovers(api, video_bytes, monkeypatch, tmp_path, empty):
+    import json
+    import re
+    import cv2
+    import numpy as np
+    from app.api.routes import cooksync
+    from app.processing.vision import VisionService, VisionError
+
+    published = _published_with_measure(api, video_bytes)
+    api.pipeline_config.cooksync_camera_enabled = True
+    api.pipeline = api.new_workflow()
+    session = api.request("POST", "/cooking-sessions", actor="expert", json={
+        "session_id": str(uuid4()), "recipe_id": published["recipe_id"], "revision_id": published["revision_id"],
+    }).json()
+    url = f"/cooking-sessions/{session['id']}"
+    started = api.request("POST", url + "/observations", actor="expert", json={
+        "event_id": str(uuid4()), "version": session["version"],
+        "observation": {"source": "manual_confirmation", "value": {"kind": "start_action", "action_id": "stir"}},
+    }).json()
+    class Provider:
+        fail = True
+        def converse(self, **request):
+            if self.fail:
+                self.fail = False
+                raise VisionError("synthetic private provider failure")
+            text = " ".join(part.get("text", "") for part in request["messages"][0]["content"])
+            frame_id = re.search(r"Selected camera frame ID: ([^.]+)", text).group(1)
+            assert "Family onions" in text and "relevant_original_evidence" in text
+            observation = {"kind": "colour_texture", "description": "Golden onion edges. " * 40,
+                "certainty": "visible", "confidence": 0.95, "supporting_frame_ids": [frame_id]}
+            return {"output": {"message": {"content": [{"text": json.dumps({"observations": [] if empty else [observation]})}]}},
+                    "usage": {"inputTokens": 10, "outputTokens": 24}}
+    provider = Provider()
+    class LocalVision(VisionService):
+        def __init__(self, **kwargs):
+            super().__init__(**{**kwargs, "bedrock_client": provider, "cache_dir": tmp_path / "camera"})
+    monkeypatch.setattr(cooksync, "VisionService", LocalVision)
+    ok, encoded = cv2.imencode(".jpg", np.zeros((320, 180, 3), dtype=np.uint8))
+    assert ok
+    body = {"request_id": str(uuid4()), "version": started["version"], "image_base64": b64encode(encoded).decode(),
+            "camera_processing_consent": True, "provider_consent": True}
+    for consent in ("camera_processing_consent", "provider_consent"):
+        assert api.request("POST", url + "/camera-observations", actor="expert", json={**body, consent: False}).status_code == 422
+    failed = api.request("POST", url + "/camera-observations", actor="expert", json=body)
+    assert failed.status_code == 503
+    latest = api.request("GET", url, actor="expert").json()
+    assert latest["version"] > started["version"] and latest["camera_usage"]["requests_used"] == 1
+    assert api.request("POST", url + "/camera-observations", actor="expert", json={**body, "request_id": str(uuid4())}).status_code == 409
+    result = api.request("POST", url + "/camera-observations", actor="expert", json={**body, "version": latest["version"], "request_id": str(uuid4())})
+    assert result.status_code == 200, result.text
+    view = result.json()
+    assert view["confirmed_progress_version"] == started["confirmed_progress_version"]
+    assert view["camera_usage"]["requests_used"] == 2
+    findings = view["events"][-1]["observation"]["value"]["findings"]
+    assert len(findings) == (0 if empty else 1)
+    if not empty:
+        assert len(findings[0]["description"]) > 500
+        assert view["camera_assessments"][-1]["status"] == "not_observable"
+        assert view["camera_assessments"][-1]["observed_state"] == findings[0]["description"]
+    assert api.request("GET", url, actor="expert").json() == view
+    # Manual completion still works after failed and successful camera requests.
+    assert api.request("POST", url + "/observations", actor="expert", json={"version": view["version"],
+        "event_id": str(uuid4()), "observation": {"source": "manual_confirmation", "value": {
+            "kind": "complete_action", "action_id": "stir", "run_id": started["actions"][0]["run_id"], "transition_ids": []}}}).status_code == 200
+
+
+@pytest.mark.parametrize("status", ["checkpoint_met", "checkpoint_not_yet_met", "possible_deviation", "uncertain", "not_observable", "irrelevant_observation"])
+def test_camera_parser_comparisons_are_advisory_without_word_overlap(procedure, tmp_path, status):
+    from test_vision import FakeBedrock, _response, _config
+    from app.processing.vision import VisionService
+    cooking = Cooking(procedure)
+    cooking.finish("prep", cooking.start("prep"))
+    cooking.add("ingredient_state", state_id="raw")
+    cooking.start("stir-first")
+    payload = {"kind": "colour_texture", "description": "प्याज के किनारे पारदर्शी दिख रहे हैं",
+        "certainty": "visible", "confidence": 0.95, "supporting_frame_ids": ["camera-test"],
+        "camera_comparison": {"checkpoint_id": "visible", "status": status, "confidence": 0.9, "reason": "Visible appearance compared with the original cue."}}
+    result = VisionService(bedrock_client=FakeBedrock([_response([payload])]), config=_config(), cache_dir=tmp_path).analyze_camera_image(
+        b"synthetic", session_id="session", frame_id="camera-test", context={}, checkpoint_ids=["visible"])
+    item = result.observations[0]
+    assert item.certainty == "uncertain" and item.confidence <= 0.49
+    event_id = uuid4()
+    perception = CameraPerception(request_id=event_id, session_id=cooking.record.id, recipe_revision_id="revision", frame_id="camera-test",
+        frame_sha256="a" * 64, provider="bedrock", model_id="mock", processed_at=datetime.now(timezone.utc), request_count=1,
+        findings=[CameraFinding(kind=item.kind, description=item.description, confidence=item.confidence, certainty=item.certainty,
+            frame_id="camera-test", camera_comparison=item.camera_comparison, uncertainty=item.uncertainty)])
+    event = SessionEvent(id=event_id, session_id=cooking.record.id, observed_at=datetime.now(timezone.utc), observation=CameraObservation(source="camera", value=perception))
+    assessment, = procedure.assess_camera_events([*cooking.record.events, event])
+    assert assessment.status == status and assessment.original_evidence
+    assert procedure.replay([*cooking.record.events, event]) == cooking.state
+
+
+@pytest.mark.parametrize("status", ["checkpoint_met", "checkpoint_not_yet_met", "possible_deviation", "uncertain", "not_observable", "irrelevant_observation"])
+def test_authenticated_camera_endpoint_returns_graph_grounded_comparisons(api, video_bytes, monkeypatch, tmp_path, status):
+    import json
+    import re
+    import cv2
+    import numpy as np
+    from app.agents.contracts import ExtractedClaim
+    from app.api.routes import cooksync
+    from app.processing.vision import VisionService
+    original = api.pipeline.extractor.extract
+    def extract(*args, **kwargs):
+        result = original(*args, **kwargs)
+        ref = next(ref for ref in result.evidence if ref.source_kind == "visual")
+        checkpoint = ExtractedClaim(id="visible-onion", kind="checkpoint", basis="observed", source_text="onion",
+            related_claim_ids=["stir"], evidence_ids=[ref.id], evidence=[ref],
+            source_event_ids=[event_id for event in result.aligned_events if any(item.id == ref.id for item in event.evidence) for event_id in event.visual_event_ids],
+            start_seconds=ref.start_seconds, end_seconds=ref.end_seconds)
+        return result.model_copy(update={"claims": [*result.claims, checkpoint]})
+    monkeypatch.setattr(api.pipeline.extractor, "extract", extract)
+    published = _published_with_measure(api, video_bytes)
+    api.pipeline_config.cooksync_camera_enabled = True
+    api.pipeline = api.new_workflow()
+    session = api.request("POST", "/cooking-sessions", actor="expert", json={"session_id": str(uuid4()),
+        "recipe_id": published["recipe_id"], "revision_id": published["revision_id"]}).json()
+    url = f"/cooking-sessions/{session['id']}"
+    session = api.request("POST", url + "/observations", actor="expert", json={"version": session["version"],
+        "event_id": str(uuid4()), "observation": {"source": "manual_confirmation", "value": {"kind": "start_action", "action_id": "stir"}}}).json()
+    class Provider:
+        def converse(self, **request):
+            text = " ".join(part.get("text", "") for part in request["messages"][0]["content"])
+            assert '"checkpoint_ids":["visible-onion"]' in text
+            frame_id = re.search(r"Selected camera frame ID: ([^.]+)", text).group(1)
+            observation = {"kind": "ingredient_state", "description": "प्याज दिखाई दे रहे हैं", "certainty": "visible", "confidence": 0.95,
+                "supporting_frame_ids": [frame_id], "camera_comparison": {"checkpoint_id": "visible-onion", "status": status,
+                "confidence": 0.9, "reason": "Visible appearance compared with the original cue."}}
+            return {"output": {"message": {"content": [{"text": json.dumps({"observations": [observation]})}]}},
+                    "usage": {"inputTokens": 10, "outputTokens": 35}}
+    class LocalVision(VisionService):
+        def __init__(self, **kwargs):
+            super().__init__(**{**kwargs, "bedrock_client": Provider(), "cache_dir": tmp_path})
+    monkeypatch.setattr(cooksync, "VisionService", LocalVision)
+    _, encoded = cv2.imencode(".jpg", np.zeros((180, 320, 3), dtype=np.uint8))
+    response = api.request("POST", url + "/camera-observations", actor="expert", json={"request_id": str(uuid4()),
+        "version": session["version"], "image_base64": b64encode(encoded).decode(), "provider_consent": True, "camera_processing_consent": True})
+    assert response.status_code == 200, response.text
+    view = response.json()
+    assert view["camera_assessments"][-1]["status"] == status
+    assert view["camera_assessments"][-1]["original_evidence"]
+    assert view["confirmed_progress_version"] == session["confirmed_progress_version"]
+    assert view["actions"] == session["actions"]

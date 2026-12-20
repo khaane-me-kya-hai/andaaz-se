@@ -40,13 +40,26 @@ def run(root: Path, *, translator: bool):
 
     if translator:
         from app.api.routes import cooksync
-        from app.processing.vision.models import VisionAnalysisResult
-        class MockCameraVision:
+        import json
+        import re
+        from app.processing.vision import VisionService, VisionError
+        class CameraProvider:
+            calls = 0
+            def converse(self, **request):
+                self.calls += 1
+                if self.calls == 1:
+                    raise VisionError("Synthetic provider outage")
+                text = " ".join(part.get("text", "") for part in request["messages"][0]["content"])
+                frame_id = re.search(r"Selected camera frame ID: ([^.]+)", text).group(1)
+                findings = [{"kind": "colour_texture", "description": "Pale onion pieces are visible in the pan.",
+                    "certainty": "visible", "confidence": 0.92, "supporting_frame_ids": [frame_id]}]
+                return {"output": {"message": {"content": [{"text": json.dumps({"observations": findings})}]}},
+                        "usage": {"inputTokens": 10, "outputTokens": 35}}
+        camera_provider = CameraProvider()
+        class MockCameraVision(VisionService):
             def __init__(self, **kwargs):
                 assert kwargs["max_frames"] == 1 and kwargs["max_requests"] == 1 and kwargs["max_retries"] == 0
-            def analyze_camera_image(self, image_bytes, **kwargs):
-                return VisionAnalysisResult(source_video_id=kwargs["session_id"], frames_analyzed=1,
-                    request_count=1, output_tokens=18, cache_key="browser-camera", observations=[], visual_events=[])
+                super().__init__(**{**kwargs, "bedrock_client": camera_provider, "cache_dir": root / "camera"})
         cooksync.VisionService = MockCameraVision
 
     issue = harness.media.generate_presigned_post

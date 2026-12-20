@@ -4,7 +4,7 @@ import { ApiError, createApi } from "../lib/api";
 import { readExpertAnswer } from "../lib/answers";
 import type { SuggestionState, Clarification, Draft, JobDetail, Recipe } from "../lib/contracts";
 import { eventDescription } from "../lib/cooksync";
-import { downsampleGrayscale, frameDifferenceFraction, shouldSendFrame } from "../lib/frame-sampling";
+import { fitFrameDimensions, downsampleGrayscale, frameDifferenceFraction, shouldSendFrame } from "../lib/frame-sampling";
 import { formatMeasurement, readCalibration } from "../lib/translation";
 import { needsPlaybackRefresh, restorePlayback, seekVideo } from "../lib/video";
 import { canRequestPublication, evidenceTime, watchJob, needsObject, stepText, quantityTips, tipForQuestion } from "../lib/workflow";
@@ -302,4 +302,11 @@ test("one opt-in API call requests a revision batch without client-provided ingr
   await api.suggestQuantities("recipe", "rev", "gemini", "test");
   assert.deepEqual(calls, [["/api/recipes/recipe/quantity-suggestions", "POST",
     {revision_id: "rev", provider: "gemini", model_id: "test", consent: true}]]);
+});
+
+
+test("Camera frames fit both portrait and landscape bounds proportionally", () => {
+  assert.deepEqual(fitFrameDimensions(1080, 1920, 1280, 720), { width: 405, height: 720 });
+  assert.deepEqual(fitFrameDimensions(1920, 1080, 1280, 720), { width: 1280, height: 720 });
+  assert.deepEqual(fitFrameDimensions(640, 360, 1280, 720), { width: 640, height: 360 });
 });

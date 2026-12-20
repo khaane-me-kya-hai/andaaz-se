@@ -23,3 +23,10 @@ export function shouldSendFrame(
 ): boolean {
   return previousSentAt === 0 || difference >= threshold || now - previousSentAt >= maxQuietMs;
 }
+
+/** Fit portrait and landscape captures without distortion or exceeding either bound. */
+export function fitFrameDimensions(width: number, height: number, maxWidth: number, maxHeight: number) {
+  if (Math.min(width, height, maxWidth, maxHeight) <= 0) throw new RangeError("Invalid frame dimensions");
+  const scale = Math.min(1, maxWidth / width, maxHeight / height);
+  return { width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)) };
+}

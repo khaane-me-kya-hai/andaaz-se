@@ -15,6 +15,15 @@ ObservationKind = Literal[
 ]
 
 
+class CameraComparison(ContractModel):
+    """Tentative visual comparison, never a cooking-progress confirmation."""
+
+    checkpoint_id: ContractId
+    status: Literal["checkpoint_met", "checkpoint_not_yet_met", "possible_deviation", "uncertain", "not_observable", "irrelevant_observation"]
+    confidence: Confidence
+    reason: str = Field(min_length=1, max_length=240)
+
+
 class VisionObservation(ContractModel):
     """A model observation tied only to frame IDs supplied in this request."""
 
@@ -23,6 +32,8 @@ class VisionObservation(ContractModel):
     certainty: Literal["visible", "uncertain"]
     confidence: Confidence
     supporting_frame_ids: list[ContractId] = Field(min_length=1, max_length=5)
+    uncertainty: str | None = Field(default=None, min_length=1, max_length=240)
+    camera_comparison: CameraComparison | None = None
     gesture: GestureKind | None = None
     candidate_checkpoint_ids: list[ContractId] = Field(default_factory=list, max_length=20)
 

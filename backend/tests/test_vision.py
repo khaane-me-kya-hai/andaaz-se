@@ -694,3 +694,19 @@ def test_synthetic_sampler_output_flows_into_mocked_vision(tmp_path: Path) -> No
     assert 1 <= result.frames_analyzed <= 3
     assert result.source_video_id == sampled.source_video_id
     assert len([part for part in client.requests[0]["messages"][0]["content"] if "image" in part]) == result.frames_analyzed
+
+
+@pytest.mark.parametrize("description,kind,certainty", [
+    ("Stirring the contents", "action", "visible"), ("Safe to eat", "cooking_condition", "visible"),
+    ("Tastes sweet", "colour_texture", "visible"), ("Added two cups", "ingredient_state", "visible"),
+    ("Internal temperature is 75 degrees", "cooking_condition", "visible"),
+    ("Obstructed pan", "colour_texture", "uncertain"), ("Unrelated chair", "other", "visible"),
+    ("Milk was added", "ingredient_state", "visible"), ("स्वाद अच्छा है", "colour_texture", "visible"),
+])
+def test_camera_unsupported_claims_cannot_support_positive_comparisons(tmp_path, description, kind, certainty):
+    payload = _observation(["camera-test"], description=description, kind=kind, certainty=certainty,
+        camera_comparison={"checkpoint_id": "cp", "status": "checkpoint_met", "confidence": 0.99, "reason": "test"})
+    result = VisionService(bedrock_client=FakeBedrock([_response([payload])]), config=_config(), cache_dir=tmp_path).analyze_camera_image(
+        b"synthetic", session_id="session", frame_id="camera-test", context={}, checkpoint_ids=["cp"])
+    assert result.observations[0].camera_comparison.status == "uncertain"
+    assert result.observations[0].confidence <= 0.49
