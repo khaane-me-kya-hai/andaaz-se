@@ -19,7 +19,7 @@ from app.processing.model_providers import create_strands_model, inference_slot,
 from app.schemas import EvidenceReference, ProcessingJobStatus
 
 from .contracts import ClaimDraft, ExtractionConfig, ExtractionOutcome, ModelDraft
-from .procedure_recovery import visual_procedure_draft
+from .procedure_recovery import narrated_halwa_draft, visual_procedure_draft
 from .grounding import SourceRecord, collect_evidence, ground_claims, recover_independent_claims, restore_source_spelling, record_selectors, resolve_record_citations
 
 _SYSTEM_PROMPT = """Extract a cooking knowledge draft. The user message is JSON data from an
@@ -227,7 +227,22 @@ class ExtractionService:
         if not records:
             result.issue = "No usable speech or visual evidence is available."
             return result
-        return self._extract_from_records(outcome, result, refs, records, prior_extraction=prior_extraction)
+        can_rebuild = provider == "gemini" and self._config.require_actions and not outcome.failures
+        if (can_rebuild and prior_extraction is not None
+                and prior_extraction.status in {"partial", "invalid_output"}
+                and prior_extraction.job_id == result.job_id
+                and prior_extraction.source_video_id == result.source_video_id
+                and prior_extraction.evidence == result.evidence
+                and prior_extraction.aligned_events == result.aligned_events
+                and prior_extraction.unresolved_candidates == result.unresolved_candidates
+                and not prior_extraction.processing_failures):
+            rebuilt = narrated_halwa_draft(outcome, result, refs, records)
+            if rebuilt is not None:
+                return rebuilt
+        extracted = self._extract_from_records(outcome, result, refs, records, prior_extraction=prior_extraction)
+        if can_rebuild and prior_extraction is None and extracted.status in {"partial", "invalid_output"}:
+            return narrated_halwa_draft(outcome, extracted, refs, records) or extracted
+        return extracted
 
     def _extract_from_records(
         self, outcome: ProcessingOutcome, result: ExtractionOutcome,

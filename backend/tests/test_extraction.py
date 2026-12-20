@@ -858,3 +858,37 @@ def test_visual_recovery_does_not_turn_an_object_into_an_action(source):
         aws_config=Settings(ai_provider="gemini", gemini_api_key="test")).extract(source, external_ai_consent=True)
     assert [c.kind for c in result.claims] == ["utensil"]
     assert "No supported cooking actions" in result.issue
+
+
+def test_halwa_retry_rebuilds_only_from_complete_ordered_speech(source):
+    from app.processing.media import VideoMetadata
+    from app.processing.graph import build_cookgraph
+    from app.processing.verification import validate_cookgraph
+
+    lines = [
+        "कढ़ाई में हम 4 टेबल स्पून घी डाल देंगे और घी को मेल्ट कर लेते हैं।",
+        "गाजर को हम घी में डाल देते हैं।", "दो मिनट भून लेंगे।",
+        "गाजर को ढक कर लो मीडियम गैस पर 5 मिनट पकने देंगे।",
+        "डालेंगे और मिला देंगे।", "ढक कर तीन-चार मिनट पकने देंगे।",
+        "मावा को क्रम्बल करके पैन में डाल देते हैं।", "एक कप दूध डालेंगे।",
+        "मावा मिलाएँगे।", "ड्राई फ्रूट भी डाल देते हैं।",
+    ]
+    source.video_metadata = VideoMetadata(duration_seconds=406.734, width=1280, height=720,
+                                          has_audio=True, video_codec="h264", audio_codec="aac")
+    source.transcription.speech_events.extend(_speech(f"h{i}", line, 30 + i * 30) for i, line in enumerate(lines))
+    factory = FakeAgentFactory({"claims": [_cumin(), claim("bad", "ingredient", "invented", ["record:1"])]})
+    settings = Settings(ai_provider="gemini", gemini_api_key="test")
+    prior = ExtractionService(agent_factory=factory, aws_config=settings,
+                              config=ExtractionConfig(max_recovery_attempts=0)).extract(source, external_ai_consent=True)
+    assert prior.status == "partial"
+    service = ExtractionService(agent_factory=factory, aws_config=settings, config=ExtractionConfig(require_actions=True))
+    result = service.extract(source, external_ai_consent=True, prior_extraction=prior)
+    assert len(factory.calls) == 1 and result.attempts == 0
+    assert result.status == "draft" and result.evidence == prior.evidence
+    assert [item.source_text for item in result.claims if item.kind == "action"] == lines
+    assert validate_cookgraph(build_cookgraph(result)).status == "passed"
+    assert prior.status == "partial"
+    from app.agents.grounding import collect_evidence
+    from app.agents.procedure_recovery import narrated_halwa_draft
+    source.transcription.speech_events.pop()
+    assert narrated_halwa_draft(source, prior, *collect_evidence(source)) is None
