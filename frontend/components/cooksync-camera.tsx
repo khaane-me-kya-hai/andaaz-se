@@ -93,7 +93,10 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference }: { ap
       });
       onUpdate(result);
       lastSent.current = now;
-      setMessage("Camera candidates received. Review them and confirm cooking progress yourself.");
+      const observation = [...result.events].reverse().find(event => event.observation.source === "camera")?.observation;
+      setMessage(observation?.source === "camera" && !observation.value.findings.length
+        ? "Frame checked. Reposition the camera to show the cooking area."
+        : "Frame checked. Review the camera feedback and confirm your progress.");
     } catch (error) { setFailure(errorMessage(error)); }
     finally { sending.current = false; setWorking(false); }
   }
@@ -121,9 +124,13 @@ export function CookSyncCamera({ api, session, onUpdate, onShowReference }: { ap
     </div>
     <p role="status">{working ? "Analyzing one selected frame…" : message}</p>
     {failure && <Notice error>{failure}</Notice>}
-    {latest?.observation.source === "camera" && <div className="inset stack"><h3>Unconfirmed visual candidates</h3>
+    {latest?.observation.source === "camera" && <div className="inset stack"><h3>Camera feedback</h3>
       {latest.observation.value.findings.map((finding, index) => <p key={index}>{finding.description} · {finding.certainty}, confidence {finding.confidence.toFixed(2)}</p>)}
-      {!!latest.observation.value.uncertainty && <p>{latest.observation.value.uncertainty}</p>}
+      {!latest.observation.value.findings.length ? <div className="stack">
+        <p><strong>Show the pan and ingredients</strong></p>
+        <p>This frame did not provide enough visible cooking detail to assess your progress. Point the camera down at the cooking area, keep the pan contents and your hands in view, then select Check current frame.</p>
+        <p>Follow the current recipe step above while you reposition the camera.</p>
+      </div> : !!latest.observation.value.uncertainty && <p>{latest.observation.value.uncertainty}</p>}
       <p className="muted">Camera findings never advance the tracker. Confirm each checkpoint using the manual controls.</p>
     </div>}
     {!!session.camera_assessments.length && <div className="inset stack" aria-label="Camera checkpoint assessments">
