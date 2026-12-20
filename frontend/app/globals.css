@@ -298,7 +298,8 @@ input[type=file]::file-selector-button {
 .card-cover .bowl { color: var(--clay); transform: scale(1.65); }
 .card-cover img { position: absolute; inset: 0; }
 .recipe-card { position: relative; }
-.recipe-card a::after { content: ""; position: absolute; inset: 0; }
+.recipe-card h3 a::after { content: ""; position: absolute; inset: 0; }
+.recipe-card .primary { position: relative; z-index: 1; }
 #activity { border-top: 1px solid var(--line); padding-top: 2rem; }
 
 .studio-steps { display: flex; gap: .5rem; color: var(--muted); }
