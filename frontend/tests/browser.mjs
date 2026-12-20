@@ -187,6 +187,9 @@ try {
   await signIn(phone, owner);
   await phone.getByRole("heading", { name: "Cooking instructions" }).waitFor();
   assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await phone.getByRole("button", {name: /Switch recipe controls/}).click();
+  await phone.getByRole("heading", {name: "बनाने की विधि"}).waitFor();
+  await phone.getByRole("button", {name: /Switch recipe controls/}).click();
   await phone.getByLabel("Open a local copy of the recording").setInputFiles(videoFile);
   await phone.getByText("Local video · unverified").waitFor();
   await phone.waitForFunction(() => document.querySelector("video")?.readyState >= 1);

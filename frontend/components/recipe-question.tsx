@@ -18,8 +18,8 @@ type Answer = {
     id: string; source_kind: string; start_seconds: number | null; end_seconds: number | null; excerpt: string | null;
   } }[];
 };
-export function RecipeQuestion({ recipeId, revisionId, sessionId, quantityScale = 1, onSeek }: {
-  recipeId: string; revisionId: string; sessionId?: string; quantityScale?: number;
+export function RecipeQuestion({ recipeId, revisionId, sessionId, quantityScale = 1, ingredient, onSeek }: {
+  recipeId: string; revisionId: string; sessionId?: string; quantityScale?: number; ingredient?: string;
   onSeek: (seconds: number) => void;
 }) {
   const api = useApi();
@@ -70,13 +70,14 @@ export function RecipeQuestion({ recipeId, revisionId, sessionId, quantityScale 
     ? ["Show me that part.", "And after that?", "What about double?"]
     : sessionId
       ? ["What should I do next?", "Have I missed anything?", "Show me that part."]
-      : ["How much should I add?", "When should I add this?", "Show me where it happened."];
+      : ingredient ? ["How much " + ingredient + "?", "When do I add " + ingredient + "?"]
+      : [];
   return <section className="panel stack" aria-label="Ask about this recipe">
     <h2>Ask about this recipe</h2>
     <form className="stack" onSubmit={ask}>
       <label htmlFor={"recipe-question-" + recipeId}>Ask in English, Hindi, or Hinglish</label>
       <input id={"recipe-question-" + recipeId} value={question} maxLength={500}
-        onChange={event => setQuestion(event.target.value)} placeholder="How much salt did she add?" />
+        onChange={event => setQuestion(event.target.value)} placeholder={ingredient ? "How much " + ingredient + "?" : "Ask about an ingredient or step"} />
       <label htmlFor={"recipe-question-language-" + recipeId}>Answer language</label>
       <select id={"recipe-question-language-" + recipeId} value={language}
         onChange={event => setLanguage(event.target.value as typeof language)}>
@@ -90,9 +91,9 @@ export function RecipeQuestion({ recipeId, revisionId, sessionId, quantityScale 
           {calibrations.map(item => <option key={item.id} value={item.id}>{item.name} · {item.capacity} {item.unit}</option>)}
         </select>
       </label>}
-      <div className="button-row" aria-label="Suggested recipe questions">{suggestions.map(item =>
+      {!!suggestions.length && <div className="button-row" aria-label="Suggested recipe questions">{suggestions.map(item =>
         <button key={item} type="button" className="secondary" disabled={busy}
-          onClick={() => setQuestion(item)}>{item}</button>)}</div>
+          onClick={() => setQuestion(item)}>{item}</button>)}</div>}
       <button type="submit" disabled={!question.trim()}>{busy ? "Checking recipe evidence…" : "Ask"}</button>
     </form>
     {error && <Notice error>{error}</Notice>}

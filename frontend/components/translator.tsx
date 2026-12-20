@@ -52,8 +52,8 @@ function AdaptedQuantity({ result, target, onSeek }: {
   </div>;
 }
 
-export function RecipeMeasurements({ recipe, ingredients, mentions = [], utensils, onSeek, onReloadRecipe }: {
-  recipe: Published; ingredients: Ingredient[]; mentions?: StepIngredient[]; utensils: Claim[];
+export function RecipeMeasurements({ recipe, ingredients, hindi = false, mentions = [], utensils, onSeek, onReloadRecipe }: {
+  recipe: Published; ingredients: Ingredient[]; mentions?: StepIngredient[]; hindi?: boolean; utensils: Claim[];
   onSeek: (seconds: number) => void; onReloadRecipe: () => void;
 }) {
   const api = useApi();
@@ -69,10 +69,10 @@ export function RecipeMeasurements({ recipe, ingredients, mentions = [], utensil
   const choices = saved.data?.filter((item) => item.confirmed) ?? [];
 
   return <section className="panel stack">
-    <h2>Ingredients</h2>
+    <h2>{hindi ? "सामग्री" : "Ingredients"}</h2>
     <div className="button-row" role="group" aria-label="Andaaz Translator">
-      <button type="button" aria-pressed={!adapted} onClick={() => setAdapted(false)}>Original measurements</button>
-      <button type="button" aria-pressed={adapted} onClick={() => setAdapted(true)}>Adapted measurements</button>
+      <button type="button" aria-pressed={!adapted} onClick={() => setAdapted(false)}>{hindi ? "मूल माप" : "Original measurements"}</button>
+      <button type="button" aria-pressed={adapted} onClick={() => setAdapted(true)}>{hindi ? "अपने बर्तन से मापें" : "Adapted measurements"}</button>
     </div>
     {adapted && <div className="stack">
       <label>Adapt to<select disabled={saved.loading} value={target?.id ?? ""}
@@ -108,10 +108,10 @@ export function RecipeMeasurements({ recipe, ingredients, mentions = [], utensil
       </li>)}
     </ul> : !mentions.length && <Empty>No ingredients were documented.</Empty>}
     {!!mentions.length && <div>
-      <p className="eyebrow">From the steps · check before cooking</p>
+      <p className="eyebrow">{hindi ? "विधि में बताई गई सामग्री · पहले जाँच लें" : "From the steps · check before cooking"}</p>
       <ul className="ingredient-list">{mentions.map(item => <li key={item.name}>
         <a href={"#step-" + item.action_id}>{item.name}</a>
-        <span>{item.wording ? "“" + item.wording + "”" : "Check amount with the cook"}</span>
+        <span>{item.wording ? "“" + item.wording + "”" : hindi ? "मात्रा पूछ लें" : "Check amount with the cook"}</span>
       </li>)}</ul>
       {adapted && <small>Only confirmed quantities can be converted.</small>}
     </div>}

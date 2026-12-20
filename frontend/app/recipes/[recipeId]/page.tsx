@@ -17,6 +17,7 @@ import { useLoad } from "../../../lib/use-load";
 export default function RecipeOverview() {
   const { recipeId } = useParams<{ recipeId: string }>();
   const api = useApi();
+  const [hindi, setHindi] = useState(false);
   const [original, setOriginal] = useState(false);
   const [showReview, setShowReview] = useState(false);
   const [sources, setSources] = useState(false);
@@ -67,22 +68,27 @@ export default function RecipeOverview() {
   }
 
   return <div className="page-stack recipe-reader">
-    <Link href="/">← Family cookbook</Link>
-    <PageHeading eyebrow="Published · Private family recipe" title={displayTitle(recipe.title)}>
-      <p>{instructions.actions.length} {instructions.actions.length === 1 ? "step" : "steps"} · Added {dateLabel(recipe.published_at)}</p>
+    <div className="method-head">
+      <Link href="/">← {hindi ? "परिवार की रसोई" : "Family cookbook"}</Link>
+      <button aria-label="Switch recipe controls between Hindi and English" onClick={() => setHindi(!hindi)}>
+        {hindi ? "English" : "हिन्दी"}
+      </button>
+    </div>
+    <PageHeading eyebrow={hindi ? "परिवार की निजी रेसिपी" : "Published · Private family recipe"} title={displayTitle(recipe.title)}>
+      <p>{instructions.actions.length} {hindi ? "चरण" : instructions.actions.length === 1 ? "step" : "steps"} · {hindi ? "जोड़ा गया" : "Added"} {dateLabel(recipe.published_at)}</p>
     </PageHeading>
     <nav className="reader-nav" aria-label="Recipe shortcuts">
-      <Link className="primary" href={"/cooksync/start/" + encodeURIComponent(recipeId)}>Start cooking</Link>
-      <a href="#method">Steps</a><a href="#recording">Video</a><a href="#ask">Ask</a>
+      <Link className="primary" href={"/cooksync/start/" + encodeURIComponent(recipeId)}>{hindi ? "बनाना शुरू करें" : "Start cooking"}</Link>
+      <a href="#method">{hindi ? "विधि" : "Steps"}</a><a href="#recording">{hindi ? "वीडियो" : "Video"}</a><a href="#ask">{hindi ? "पूछें" : "Ask"}</a>
     </nav>
     <div className="editor-grid overview-grid">
       <div className="stack">
         <RecipeMeasurements key={recipe.recipe_id + recipe.revision_id} recipe={recipe}
-          mentions={instructions.step_ingredients} ingredients={ingredients.map((claim) => ({ claim, quantities: quantities(claim.id) }))}
+          hindi={hindi} mentions={instructions.step_ingredients} ingredients={ingredients.map((claim) => ({ claim, quantities: quantities(claim.id) }))}
           utensils={utensils} onSeek={selectEvidence} onReloadRecipe={reload} />
         <section id="method" className="stack">
-          <div className="method-head"><h2>Cooking instructions</h2>
-            <button aria-pressed={original} onClick={() => setOriginal(!original)}>{original ? "Show short steps" : "Cook’s words"}</button>
+          <div className="method-head"><h2>{hindi ? "बनाने की विधि" : "Cooking instructions"}</h2>
+            <button aria-pressed={original} onClick={() => setOriginal(!original)}>{original ? (hindi ? "संक्षिप्त विधि" : "Show short steps") : (hindi ? "मूल शब्द" : "Cook’s words")}</button>
           </div>
           {instructions.actions.length ? <ol className="steps">{instructions.actions.map(({ claim, checkpoint_ids, prerequisites, parallel_action_ids }, index) => {
             const seconds = claim.start_seconds ?? claim.evidence.find((item) => item.start_seconds !== null &&
@@ -91,8 +97,8 @@ export default function RecipeOverview() {
             return <li key={claim.id} id={"step-" + claim.id} className="method-step">
               <span className="step-num" aria-label={"Step " + (index + 1)}>{index + 1}</span>
               <h3>{original ? claim.source_text : stepText(claim.source_text)}</h3>
-              {seconds !== null && <button className="watch" aria-label={"Watch step " + (index + 1)}
-                onClick={() => selectEvidence(seconds)}>▶ Watch step</button>}
+              {seconds !== null && <button className="watch" aria-label={(hindi ? "चरण देखें " : "Watch step ") + (index + 1)}
+                onClick={() => selectEvidence(seconds)}>▶ {hindi ? "वीडियो देखें" : "Watch step"}</button>}
               {(needsObject(claim.source_text) || ["unresolved", "unobservable"].includes(claim.basis)) &&
                 <p className="notice">{needsObject(claim.source_text) ? "What goes in here? Check with the cook." : "Check this step with the cook."}</p>}
               {!!prerequisites.action_ids.length && <p><strong>After</strong> · {claimList(prerequisites.action_ids)}</p>}
@@ -133,7 +139,7 @@ export default function RecipeOverview() {
         <div ref={reference} id="recording">
           <OriginalVideo key={recipe.recipe_id + recipe.revision_id} recipeId={recipeId} revision={recipe.revision_id} seek={seek} />
         </div>
-        <div id="ask"><RecipeQuestion recipeId={recipeId} revisionId={recipe.revision_id} onSeek={selectEvidence} /></div>
+        <div id="ask"><RecipeQuestion ingredient={ingredients[0]?.source_text} recipeId={recipeId} revisionId={recipe.revision_id} onSeek={selectEvidence} /></div>
         <RecipeRelay key={recipe.revision_id} recipeId={recipeId} revision={recipe.revision_id} />
         <details className="panel compact" onToggle={event => setSources(event.currentTarget.open)}>
           <summary>Recording sources</summary>
