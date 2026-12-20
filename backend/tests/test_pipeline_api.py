@@ -411,6 +411,7 @@ def test_complete_upload_clarification_and_private_publication(api, video_bytes)
     assert api.request("GET", recipe + "/instructions").json()["actions"][0]["claim"]["id"] == "stir"
     overview = api.request("GET", recipe + "/instructions?include_reader=true").json()
     assert overview["reader"]["recipe"] == published
+    assert overview["reader"]["suggestions"] is None
     assert all(node["type"] == "claim" for node in overview["reader"]["nodes"])
     assert "s3://" not in str(overview)
     assert api.request("GET", recipe + "/instructions?include_reader=true", actor="outsider").status_code == 404
@@ -701,3 +702,98 @@ def test_step_ingredients_keep_literal_amounts_separate_from_graph_claims():
         ("घी", "4 टेबल स्पून"), ("गाजर", None), ("मावा", None), ("ड्राई फ्रूट", None),
         ("water", None), ("coconut milk", None),
     ]
+
+def test_quantity_suggestions_owner_consent_revision_cache_and_retry(api, video_bytes, monkeypatch):
+    from app.agents import quantity_suggestions as module
+
+    api.require_quantity = False
+    source = api.upload(video_bytes)
+    api.config.api_reviewer_grants = {"expert": {source: "owner"}}
+    recipe = f"/recipes/{source}"
+    api.request("POST", f"/jobs/{source}/start")
+    revision = api.request("GET", recipe + "/draft").json()["id"]
+    final = recipe + "/revisions/" + revision
+    approval = api.request("POST", final + "/publication-approval", json={"title": "Onions"}).json()
+    assert api.request("POST", final + "/publish", json={"approval_id": approval["id"]}).status_code == 200
+    path = recipe + "/quantity-suggestions"
+    reader = recipe + "/instructions?include_reader=true"
+    calls = []
+    monkeypatch.setattr(module, "create_strands_model", lambda *args, **kwargs: object())
+
+    class FakeAgent:
+        def __init__(self, **kwargs):
+            assert not kwargs["tools"] and kwargs["retry_strategy"] is None
+
+        def __call__(self, message, *, limits):
+            assert limits == {"turns": 1}
+            calls.append(json.loads(message))
+            assert api.request("POST", path, json=body).json()["status"] == "pending"
+            if len(calls) == 1:
+                raise RuntimeError("secret endpoint")
+            from types import SimpleNamespace
+            return SimpleNamespace(stop_reason="end_turn", structured_output=module.EstimateBatch(
+                servings=2, estimates=[module.Estimate(index=0, unit="g", amount=80)],
+            ))
+
+    monkeypatch.setattr(module, "Agent", FakeAgent)
+    state = api.request("GET", reader).json()["reader"]["suggestions"]
+    assert state["status"] == "available" and state["missing"][0]["name"] == "onion"
+    body = dict(provider=state["provider"], model_id=state["model_id"], revision_id=revision, consent=True)
+    assert api.request("POST", path, json=body, actor="outsider").status_code == 404
+    assert api.request("POST", path, json=body, actor="expert").status_code == 403
+    for patch in ({"revision_id": "old"}, {"consent": False}, {"model_id": "other"}):
+        assert api.request("POST", path, json={**body, **patch}).status_code == 409
+    assert not calls
+    failure = api.request("POST", path, json=body)
+    assert failure.json()["status"] == "failed" and "secret" not in failure.text
+    success = api.request("POST", path, json=body).json()
+    assert success["batch"]["estimates"][0]["amount"] == 80
+    api.pipeline = api.new_workflow()
+    assert api.request("POST", path, json=body).json() == success
+    assert api.request("GET", reader, actor="expert").json()["reader"]["suggestions"] == success
+    assert len(calls) == 2 and calls[-1]["missing"] == [{"index": 0, "name": "onion"}]
+    assert "s3://" not in str(calls)
+    assert "estimates" not in api.request("GET", recipe + "/graph").text
+
+
+def test_estimate_batch_multiple_ingredients_unknown_names_and_invalid_results(monkeypatch):
+    from types import SimpleNamespace
+    from app.agents import quantity_suggestions as module
+    from app.agents.contracts import ExtractedClaim
+
+    def claim(key, kind, text):
+        return ExtractedClaim(id=key, kind=kind, source_text=text, basis="stated",
+                              evidence_ids=["e"], source_event_ids=[], evidence=[])
+
+    items = [claim("a", "action", "कढ़ाई में हम 4 टेबल स्पून घी डाल देंगे"),
+             claim("b", "action", "मावा मिलाएँगे।"), claim("c", "action", "खोया डालें"),
+             claim("d", "ingredient", "sumac"), claim("e", "ingredient", "salt"),
+             claim("f", "ingredient", "ghee")]
+    graph = SimpleNamespace(quantities_for_ingredient=lambda key: [claim("q", "quantity", "pinch")] if key == "e" else [],
+                            actions_for_ingredient=lambda key: [])
+    missing = module.missing_ingredients(items, graph)
+    assert [(m.name, m.action_id) for m in missing] == [("sumac", None), ("मावा", "b")]
+    assert "khoya" in missing[1].aliases
+    calls = []
+    response = {"servings": 3, "estimates": [{"index": 0, "amount": 1, "unit": "tsp"},
+                                             {"index": 1, "amount": 20, "unit": "g"}]}
+
+    class Result:
+        stop_reason = "end_turn"
+
+        def __str__(self):
+            return json.dumps(response)
+
+    def invoke(message, *, limits):
+        calls.append(json.loads(message))
+        return Result()
+
+    monkeypatch.setattr(module, "Agent", lambda **kwargs: invoke)
+    monkeypatch.setattr(module, "create_strands_model", lambda *args, **kwargs: object())
+    config = Settings(ai_provider="bedrock")
+    assert len(module.suggest_batch(config, "Dish", items, missing).estimates) == 2
+    assert len(calls) == 1 and len(calls[0]["missing"]) == 2
+    for invalid in ({"index": 9}, {"index": 0}, {"amount": -1}, {"unit": "unsafe"}):
+        response["estimates"][1] = {"index": 1, "amount": 5, "unit": "g", **invalid}
+        with pytest.raises(ValueError):
+            module.suggest_batch(config, "Dish", items, missing)

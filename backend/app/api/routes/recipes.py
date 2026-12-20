@@ -2,12 +2,13 @@
 
 from fastapi import APIRouter, HTTPException
 
+from app.agents.quantity_suggestions import SuggestionState, missing_ingredients, suggest_batch
 from app.api.auth import Authenticated
 from app.api.relay import router as relay_router
 from app.api.contracts import (
     AnswerRequest, ApiId, ApplyRequest, ApprovalReceipt, ApprovePublicationRequest, CookingAction,
     CookingInstructions, DraftRevisionResponse, EvidenceItem, PublishedSummary, PublishRequest,
-    RecipeReader, RecipeSummary, ReviewRequest, draft_response, private_response, step_ingredients,
+    RecipeReader, RecipeSummary, ReviewRequest, SuggestionRequest, draft_response, private_response, step_ingredients,
 )
 from app.api.errors import PRIVATE_ERRORS, PrivateRoute
 from app.api.recipes import RecipeAccess, recipe_access
@@ -22,7 +23,9 @@ from app.storage.calibrations import CalibrationRepository
 from app.processing.cooksync.context import published_context
 from app.processing.translation import translate_recipe
 from app.schemas.calibration import CalibrationBasis
-from app.storage.dynamodb import PersistenceError
+from app.processing.model_providers import provider_identity
+from app.storage.quantity_suggestions import SuggestionCache
+from app.storage.dynamodb import PersistenceConflict, PersistenceError
 from app.processing.graphrag import RecipeQuestion, RecipeAnswer, answer_question, interpret, requested_quantity_scale
 
 router = APIRouter(prefix="/recipes", tags=["recipes"], route_class=PrivateRoute, responses=PRIVATE_ERRORS)
@@ -126,6 +129,52 @@ def get_evidence(recipe_id: ApiId, actor: Authenticated, pipeline: Pipeline, rev
     ]
 
 
+def _suggestions(access, publication, config, graph, nodes, request: SuggestionRequest | None = None):
+    cache = SuggestionCache(access.drafts.owner, publication.draft_id, publication.revision_id)
+    cached, version = cache.read()
+    if cached and cached.status in {"ready", "pending"}:
+        return cached
+    if not access.is_owner:
+        return None
+    claims = [node.claim for node in nodes]
+    missing = missing_ingredients(claims, graph)
+    if not missing:
+        return None
+    provider, model_id = provider_identity(config)
+    state = SuggestionState(status="failed" if cached else "available", provider=provider,
+                            model_id=model_id, missing=missing)
+    if request is None:
+        return state
+    if not request.consent or (request.provider, request.model_id) != (provider, model_id):
+        raise HTTPException(409, "Confirm the current processing provider before requesting estimates.")
+    state.status = "pending"
+    try:
+        lease = cache.save(state, version)
+    except PersistenceConflict:
+        return cache.read()[0]
+    try:
+        state.batch = suggest_batch(config, publication.title, claims, missing)
+        state.status = "ready"
+    except Exception:
+        # Do not return model output, provider errors or private prompts to the browser.
+        state.status = "failed"
+    cache.save(state, lease)
+    return state
+
+
+@router.post("/{recipe_id}/quantity-suggestions", response_model=SuggestionState | None)
+def generate_suggestions(recipe_id: ApiId, request: SuggestionRequest, actor: Authenticated, pipeline: Pipeline):
+    access = recipe_access(pipeline, actor, recipe_id)
+    if not access.is_owner:
+        raise PermissionError
+    publication = access.published()
+    if request.revision_id != publication.revision_id:
+        raise HTTPException(409, "The published recipe changed. Reload before requesting estimates.")
+    _, document = _graph(access, publication.revision_id)
+    return _suggestions(access, publication, pipeline.config, ProceduralCookGraph(document),
+                        [node for node in document.nodes if isinstance(node, ClaimNode)], request)
+
+
 @router.get("/{recipe_id}/instructions", response_model=CookingInstructions)
 def get_instructions(recipe_id: ApiId, actor: Authenticated, pipeline: Pipeline, include_reader: bool = False):
     access = recipe_access(pipeline, actor, recipe_id)
@@ -135,9 +184,16 @@ def get_instructions(recipe_id: ApiId, actor: Authenticated, pipeline: Pipeline,
     nodes = [node for node in document.nodes if isinstance(node, ClaimNode)]
     claims = [node.claim for node in nodes if node.claim.kind == "action"]
     claims.sort(key=lambda claim: (claim.start_seconds is None, claim.start_seconds or 0, claim.id))
+    suggestions = None
+    if include_reader:
+        try:
+            suggestions = _suggestions(access, publication, pipeline.config, graph, nodes)
+        except PersistenceError:
+            # The optional cache must not prevent reading a published recipe.
+            suggestions = SuggestionState(status="unavailable", provider="", model_id="", missing=[])
     return private_response(CookingInstructions(
         reader=RecipeReader(
-            recipe=PublishedSummary.from_record(publication), nodes=nodes,
+            recipe=PublishedSummary.from_record(publication), nodes=nodes, suggestions=suggestions,
             edges=[edge for edge in document.edges if edge.relation == "has_quantity"],
             unresolved_candidates=document.unresolved_candidates,
         ) if include_reader else None,
