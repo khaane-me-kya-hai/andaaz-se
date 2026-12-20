@@ -317,3 +317,9 @@ progress { accent-color: var(--clay); width: 100%; }
 dialog { background: var(--paper); width: min(92vw, 34rem); max-height: 90dvh; margin: auto; border-radius: 1rem; }
 dialog::backdrop { background: #24171188; }
 .utensil-card svg { color: var(--clay); }
+
+.step-timer { align-items: center; }
+.step-timer input { width: 8rem; }
+.step-timer [role=timer] { color: var(--clay); font-size: 2rem; font-variant-numeric: tabular-nums; }
+.cook .page-heading { gap: .5rem; }
+.cook .camera-reference-grid { grid-template-columns: 1fr; }

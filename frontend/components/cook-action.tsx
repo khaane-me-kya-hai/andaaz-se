@@ -1,8 +1,40 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ActionState, SessionObservation } from "../lib/cooksync";
+import { stepText } from "../lib/workflow";
 import { SourceNotes } from "./evidence";
+
+function StepTimer() {
+  const [minutes, setMinutes] = useState("");
+  const [deadline, setDeadline] = useState<number>();
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    if (!deadline) return;
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setSeconds(remaining);
+      if (!remaining) clearInterval(interval);
+    };
+    const interval = setInterval(tick, 500);
+    tick();
+    return () => clearInterval(interval);
+  }, [deadline]);
+  return <div className="button-row step-timer">
+    {deadline ? <>
+      {seconds ? <span role="timer">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</span> :
+        <strong role="status">Time’s up. Check the food.</strong>}
+      <button onClick={() => setDeadline(undefined)}>Clear timer</button>
+    </> : <>
+      <input aria-label="Timer minutes" placeholder="Minutes" type="number" min="0.1" max="1440"
+        value={minutes} onChange={event => setMinutes(event.target.value)} />
+      <button disabled={!(Number(minutes) >= 0.1 && Number(minutes) <= 1440)} onClick={() => {
+        setSeconds(Math.ceil(Number(minutes) * 60));
+        setDeadline(Date.now() + Number(minutes) * 60000);
+      }}>Start timer</button>
+    </>}
+  </div>;
+}
 
 export function CookAction({ action, names, editable, onObserve, onReference, onSeek }: {
   action: ActionState;
@@ -21,7 +53,7 @@ export function CookAction({ action, names, editable, onObserve, onReference, on
     onObserve({ source: "manual_confirmation", value });
 
   return <article className="panel stack">
-    <h3>{action.text}</h3>
+    <h3>{stepText(action.text)}</h3>
     {action.completed_count > 0 && <p className="muted">Completed {action.completed_count} {action.completed_count === 1 ? "time" : "times"}</p>}
     {!!action.parallel_action_ids.length &&
       <p>Can run alongside · {action.parallel_action_ids.map((id) => names.get(id)).join(" · ")}</p>}
@@ -29,6 +61,7 @@ export function CookAction({ action, names, editable, onObserve, onReference, on
       <p>Branch · {action.prerequisites.conditional_ids.map((id) => names.get(id)).join(" · ")}</p>}
     {!!action.blockers.length && <ul className="text-list">{action.blockers.map((text, index) => <li key={index}>{text}</li>)}</ul>}
     {action.phase === "active" && <>
+      <StepTimer />
       {action.reference ? <button type="button" onClick={() => onReference(action, true)}>Use this action’s reference</button> :
         <p className="muted">This action has no timestamped reference.</p>}
       {!!action.checkpoints.length && <section className="stack">

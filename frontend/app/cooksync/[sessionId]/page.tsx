@@ -6,7 +6,7 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CookAction } from "../../../components/cook-action";
 import { CookSyncCamera } from "../../../components/cooksync-camera";
-import { EvidenceList, OriginalVideo, type SeekRequest } from "../../../components/evidence";
+import { SourceNotes, OriginalVideo, type SeekRequest } from "../../../components/evidence";
 import { RecipeQuestion } from "../../../components/recipe-question";
 import { useApi } from "../../../components/session";
 import { Empty, Notice, PageHeading } from "../../../components/ui";
@@ -17,7 +17,6 @@ import {
 } from "../../../lib/cooksync";
 import { formatMeasurement, adaptationReasons } from "../../../lib/translation";
 import { useLoad } from "../../../lib/use-load";
-import { evidenceTime } from "../../../lib/workflow";
 
 export default function CookingPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
@@ -180,9 +179,9 @@ function Session({ sessionId }: { sessionId: string }) {
   return <div className="page-stack cook">
     <Link href={"/recipes/" + encodeURIComponent(session.recipe_id)}>← Recipe Overview</Link>
     <PageHeading eyebrow="CookSync · Manual cooking mode" title={session.title}>
-      <p>Progress comes from your confirmations. The recording provides reference guidance.</p>
+      <p>{finished.length} of {actions.length} steps completed</p>
+      {!!actions.length && <progress aria-label="Completed steps" value={finished.length} max={actions.length} />}
     </PageHeading>
-    <RecipeQuestion recipeId={session.recipe_id} revisionId={session.revision_id} sessionId={sessionId} quantityScale={quantityScale} onSeek={seekTo} />
     <div className="panel stack">
       <h2 aria-live="polite">{statuses[session.status]}</h2>
       {open && <div className="button-row">
@@ -198,14 +197,16 @@ function Session({ sessionId }: { sessionId: string }) {
     {!open && <ReproductionSummary key={session.id} session={session} />}
     <div className="editor-grid">
       <div className="stack">
-        <section className="stack">
-          <h2>Active actions</h2>
-          {active.length ? active.map(card) : <Empty>No actions are active.</Empty>}
-        </section>
-        <section className="stack">
-          <h2>Available next</h2>
-          {available.length ? available.map(card) : <Empty>No new actions are available.</Empty>}
-        </section>
+        {!!active.length && <section className="stack">
+          <h2>Cooking now</h2>
+          {active.map(card)}
+        </section>}
+        {!!available.length && <section className="stack">
+          <h2>{active.length ? "Also ready" : "Next step"}</h2>
+          {available.map(card)}
+        </section>}
+        {!active.length && !available.length && open && !session.can_complete &&
+          <Notice>Check the conditions and ingredient states below to continue.</Notice>}
         {!!session.conditions.length && <section className="panel stack">
           <h2>Conditions and branches</h2>
           {session.conditions.map((condition) => {
@@ -251,13 +252,12 @@ function Session({ sessionId }: { sessionId: string }) {
           <CookSyncCamera api={api} session={session} onUpdate={updateCameraSession} onShowReference={seekTo} />
         </div>
         {reference?.start_seconds != null && <div className="panel stack">
-          <p>Action reference · {evidenceTime(reference.start_seconds)}</p>
           <button onClick={() => setSeek({
             seconds: reference.start_seconds!,
             endSeconds: reference.end_seconds ?? undefined,
             play: true,
           })}>Replay action reference</button>
-          <EvidenceList evidence={reference.evidence} onSeek={seekTo} />
+          <SourceNotes evidence={reference.evidence} onSeek={seekTo} />
         </div>}
         <section className="panel stack">
           <h2>{focusIngredients.size ? "Ingredients for these actions" : "Recipe ingredients"}</h2>
@@ -289,6 +289,7 @@ function Session({ sessionId }: { sessionId: string }) {
         </section>
       </div>
     </div>
+    <RecipeQuestion recipeId={session.recipe_id} revisionId={session.revision_id} sessionId={sessionId} quantityScale={quantityScale} onSeek={seekTo} />
     <section className="panel stack">
       <h2>Session history</h2>
       {!session.events.length && <Empty>Confirmed progress will appear here.</Empty>}

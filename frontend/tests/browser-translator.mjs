@@ -178,6 +178,10 @@ try {
   await family.getByText("Adapted · 1.5 of My cups", { exact: true }).waitFor();
   assert.equal(await family.getByRole("button", { name: "Finish session" }).isDisabled(), true);
   await family.getByRole("button", { name: "Start action" }).click();
+  await family.getByLabel("Timer minutes").fill("2");
+  await family.getByRole("button", { name: "Start timer" }).click();
+  await family.getByRole("timer").waitFor();
+  await family.getByRole("button", { name: "Clear timer" }).click();
   await family.getByLabel("Original cooking video").evaluate((video) => {
     video.addEventListener("playing", () => { video.dataset.referencePlayed = "true"; }, { once: true });
   });
